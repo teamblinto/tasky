@@ -1,0 +1,5 @@
+# Single package. pnpm 10 settings live here.
+onlyBuiltDependencies:
+  - esbuild
+  - sharp
+  - unrs-resolver

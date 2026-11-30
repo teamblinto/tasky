@@ -1,0 +1,24 @@
+{
+  // Compiles the custom server (server.ts) and the modules it imports to dist/.
+  // Next never compiles server.ts (architecture.md §2.1). Relative imports are
+  // written with .ts extensions and rewritten to .js in the output.
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2023"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "rewriteRelativeImportExtensions": true,
+    "allowImportingTsExtensions": true,
+    "verbatimModuleSyntax": true,
+    "outDir": "dist",
+    "rootDir": ".",
+    "types": ["node"],
+    "noEmit": false,
+    "incremental": false
+  },
+  "include": ["server.ts", "server/**/*.ts", "db/**/*.ts"],
+  "exclude": ["**/*.test.ts", "db/seed/**"]
+}
