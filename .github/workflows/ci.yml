@@ -1,0 +1,127 @@
+# CI for every push and pull request (implementation-plan §4 Phase 1, §5).
+# Third-party actions are pinned to commit SHAs; Dependabot keeps them current.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NEXT_TELEMETRY_DISABLED: "1"
+  TZ: UTC
+
+jobs:
+  checks:
+    name: typecheck, lint, unit + DB tests, audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: tasky
+          POSTGRES_PASSWORD: tasky
+          POSTGRES_DB: tasky_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U tasky" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      # A throwaway CI database, not a secret.
+      DATABASE_URL: postgres://tasky:tasky@localhost:5432/tasky_test
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          submodules: recursive
+          # vendor/tasky-app (the prototype) is a private repo: a read-only
+          # deploy key or fine-grained PAT stored as a repo secret.
+          token: ${{ secrets.PROTOTYPE_REPO_TOKEN }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4 (version from packageManager)
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Generated files are current (hex allow-list, seed, icons)
+        run: |
+          node scripts/extract-hex.ts --check
+          pnpm seed:export --check
+          pnpm exec tsx scripts/extract-icons.ts --check
+      - run: pnpm typecheck
+      - run: pnpm lint
+      - run: pnpm db:migrate
+      - name: Vitest (unit, lint rules, seed → Postgres → JSON round-trip)
+        run: pnpm test
+        env:
+          REQUIRE_DB: "1"
+      - name: Selector parity (seed in Postgres vs prototype renderVals)
+        run: pnpm db:seed fixtures/seed.json --reset && pnpm parity:selectors
+      - name: Dependency audit (SEC-25)
+        run: pnpm audit --prod
+
+  e2e:
+    name: Playwright (parity + guards)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: tasky
+          POSTGRES_PASSWORD: tasky
+          POSTGRES_DB: tasky_e2e
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U tasky" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://tasky:tasky@localhost:5432/tasky_e2e
+      E2E_DATABASE_URL: postgres://tasky:tasky@localhost:5432/tasky_e2e
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          submodules: recursive
+          token: ${{ secrets.PROTOTYPE_REPO_TOKEN }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Playwright version
+        id: pw
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      # One pinned Chromium (the one @playwright/test pins), cached per version.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.pw.outputs.version }}
+      - run: pnpm exec playwright install --with-deps chromium
+      # The prototype build depends only on its pinned commit.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .parity/prototype
+          key: prototype-07e43a7-${{ runner.os }}-${{ runner.arch }}-node22
+      - run: node parity/prototype.mjs prepare
+      # Builds run one at a time; the servers only start them.
+      - run: pnpm build:test
+      - run: pnpm build
+      - name: Playwright (pixel compares on; CI=true)
+        run: pnpm test:e2e
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+            .parity/live/
+          retention-days: 7

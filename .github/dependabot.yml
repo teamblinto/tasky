@@ -1,0 +1,20 @@
+# SEC-25: dependency updates. Exact pins in package.json stay exact.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10
+    versioning-strategy: increase
+    groups:
+      next-react:
+        patterns: ["next", "eslint-config-next", "react", "react-dom", "@types/react", "@types/react-dom"]
+      tailwind:
+        patterns: ["tailwindcss", "@tailwindcss/*"]
+      drizzle:
+        patterns: ["drizzle-orm", "drizzle-kit"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
