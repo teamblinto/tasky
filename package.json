@@ -19,6 +19,7 @@
     "db:migrate": "drizzle-kit migrate",
     "db:seed": "tsx scripts/db-seed.ts",
     "seed:export": "TZ=UTC node scripts/export-seed.ts",
+    "hex:extract": "node scripts/extract-hex.ts",
     "parity:selectors": "TZ=UTC node --no-warnings parity/selectors/run.ts",
     "build:test": "TASKY_TEST_BUILD=1 next build && tsc -p tsconfig.server.json"
   },
