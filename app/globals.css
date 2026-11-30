@@ -1,26 +1,3392 @@
-@import "tailwindcss";
+@layer theme, base, components, utilities;
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/utilities.css" layer(utilities);
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
+/* The design does not use Tailwind's preflight reset. */
+
+@theme {
+  --font-sans: "Inter", system-ui, sans-serif;
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+/* Inter, extracted from the design file */
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-display: swap;
+  font-weight: 400;
+  src: url("/fonts/inter-400.woff2") format("woff2");
+}
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-display: swap;
+  font-weight: 500;
+  src: url("/fonts/inter-500.woff2") format("woff2");
+}
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-display: swap;
+  font-weight: 600;
+  src: url("/fonts/inter-600.woff2") format("woff2");
+}
+@font-face {
+  font-family: Inter;
+  font-style: normal;
+  font-display: swap;
+  font-weight: 700;
+  src: url("/fonts/inter-700.woff2") format("woff2");
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+/* Tasky component styles */
+[role="dialog"][tabindex="-1"]:focus {
+  outline: none;
+}
+.zt-pjdrag {
+  opacity: 0;
+}
+.zt-pjrow:hover .zt-pjdrag,
+.zt-pjdrag:focus-visible {
+  opacity: 1;
+}
+[data-sort-handle] {
+  touch-action: none;
+}
+.zt-sort-overlay {
+  border-radius: 8px;
+  box-shadow: 0 8px 24px #11182729;
+}
+.zt-sort-overlay .zt-pjdrag,
+.zt-sort-overlay .zt-grip {
+  opacity: 1;
+}
+.zt-sorting,
+.zt-sorting * {
+  cursor: grabbing !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
+.zt-sorting [role="tooltip"] {
+  display: none;
+}
+.zt-scroll > section,
+.zt-scroll > .zt-row {
+  flex-shrink: 0;
+}
+.zt-nav:hover {
+  text-decoration: none;
+  box-shadow: inset 0 0 0 999px #1118270d;
+}
+a.zt-favorite,
+a.zt-favorite:hover,
+.zt-pmenu a.zt-opt {
+  color: #374151;
+  text-decoration: none;
+}
+a.zt-project,
+a.zt-project:hover {
+  text-decoration: none;
+}
+.zt-row:hover {
+  background: #fafbfc;
+}
+.zt-icon:hover {
+  color: #111827;
+  box-shadow: inset 0 0 0 999px #1118270f;
+}
+.zt-xcl:hover {
+  box-shadow: none;
+}
+.zt-tab:hover {
+  color: #111827 !important;
+}
+.zt-addav:hover {
+  color: #0070c9 !important;
+  background: #f0f7ff !important;
+  border-color: #0091ff !important;
+}
+.zt-pjmore {
+  opacity: 0;
+}
+.zt-pjrow:hover .zt-pjmore,
+.zt-pjmore:focus-visible {
+  opacity: 1 !important;
+}
+/* Sidebar space / folder rows: "⋯" and "+" show on hover, keyboard focus,
+   or while their menu is open. */
+.zt-rowbtn {
+  opacity: 0;
+}
+.zt-sprow:hover .zt-rowbtn,
+.zt-sprow:has(:focus-visible) .zt-rowbtn,
+.zt-rowbtn[aria-expanded="true"] {
+  opacity: 1;
+}
+@media (hover: none) {
+  .zt-rowbtn,
+  .zt-pjmore,
+  .zt-pjdrag {
+    opacity: 1;
   }
 }
-
+.zt-fchip:hover {
+  border-color: #b3dbff !important;
+}
+.zt-fchip:focus-within {
+  box-shadow: 0 0 0 2px #0091ff40;
+}
+.zt-fs {
+  border: 0;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+.zt-fs:disabled {
+  pointer-events: none;
+}
+.zt-fs:disabled .zt-avcam,
+.zt-fs:disabled .zt-rmph {
+  display: none !important;
+}
+.zt-fs:disabled input,
+.zt-fs:disabled textarea {
+  -webkit-text-fill-color: #111827;
+  color: #111827 !important;
+  background: #f9fafb !important;
+}
+.zt-ro .zt-edit {
+  display: none !important;
+}
+.zt-ro .zt-rolebtn {
+  pointer-events: none;
+  border-color: #0000 !important;
+  padding-left: 0 !important;
+}
+.zt-ro .zt-rolebtn svg {
+  display: none;
+}
+.zt-rolero .zt-rolebtn {
+  pointer-events: none;
+  border-color: #0000 !important;
+  padding-left: 0 !important;
+}
+.zt-rolero .zt-rolebtn svg {
+  display: none;
+}
+.zt-tcard:hover {
+  box-shadow: 0 2px 8px #1118270f;
+  border-color: #b3dbff !important;
+}
+.zt-scroll > * {
+  flex-shrink: 0;
+}
+.zt-hbtn:hover {
+  color: #111827 !important;
+  background: #f3f4f6 !important;
+}
+/* Header page buttons (Notes, Settings): marked while their page is open. */
+.zt-hbtn[aria-current="page"] {
+  color: #111827;
+  background: #f1f3f5;
+}
+/* Profile menu: opens on click only (avatar + chevron button). */
+.zt-pmenu {
+  display: none;
+}
+.zt-pm[data-profile-open="true"] .zt-pmenu {
+  display: flex;
+}
+.zt-pav:hover,
+.zt-pav[aria-expanded="true"] {
+  color: #374151;
+  background: #f3f4f6;
+}
+.zt-pav-chev {
+  transition: transform 0.15s ease;
+}
+.zt-pav[aria-expanded="true"] .zt-pav-chev {
+  transform: rotate(180deg);
+}
+.zt-xcl:hover {
+  color: #111827 !important;
+  background: #f3f4f6 !important;
+}
+.zt-grip {
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.zt-prow:hover .zt-grip,
+.zt-deptrow:hover .zt-grip,
+.zt-deptrow .zt-grip:focus-visible,
+.zt-mrow:hover .zt-grip {
+  opacity: 1;
+}
+.zt-name:hover {
+  text-decoration: none;
+}
+.zt-sechead:hover {
+  box-shadow: inset 0 0 0 999px #1118270d;
+}
+.zt-title:hover {
+  border-color: #e5e7eb !important;
+}
+.zt-val:hover {
+  background: #f3f4f6 !important;
+}
+.zt-time-field {
+  text-align: left;
+  flex-shrink: 0;
+  width: 140px;
+  min-width: 140px;
+}
+.zt-stat:hover {
+  background: #1118270f !important;
+}
+.zt-dept:hover .zt-dchip {
+  filter: brightness(0.95);
+}
+.zt-dept:hover .zt-dempty {
+  background: #f3f4f6;
+}
+.zt-valin:focus {
+  background: #fff !important;
+  border-color: #0091ff !important;
+}
+/* Global search: same blue border as other fields when it has focus. */
+/* Every search field gets the same blue border while typing: the header
+   search, task list search, project/people/task pickers… (the box may be
+   the input itself or the label/div wrapping it). */
+.zt-search:focus-within,
+label:has(> input[type="search"], > input[aria-label^="Search"]):focus-within,
+input[type="search"]:focus,
+input[aria-label^="Search"]:focus {
+  border-color: #0091ff !important;
+}
+/* Task rows and board cards reached with J / K / arrows (or Tab). */
+[data-task-id][role="button"]:focus-visible {
+  outline: 2px solid #0091ff;
+  outline-offset: -2px;
+}
+.zt-row[data-task-id]:focus-visible {
+  background: #f5faff;
+}
+/* Task description / blocked reason: a quieter light-blue border on focus. */
+.zt-soft-focus:focus-within {
+  border-color: #99c9f0 !important;
+}
+.zt-valin[aria-invalid="true"]:focus {
+  border-color: #dc2626 !important;
+}
+.zt-valin::placeholder,
+.zt-ct-title::placeholder {
+  color: #9ca3af;
+}
+.zt-ct-title:focus {
+  box-shadow: none;
+  outline: none;
+}
+.zt-ct-title:focus:not([aria-invalid="true"]) {
+  border-color: #0091ff !important;
+}
+.zt-title:focus {
+  background: #fff !important;
+  border-color: #0091ff !important;
+}
+.zt-flx:hover {
+  color: #0060ad !important;
+  background: #d6ecff !important;
+}
+.zt-like:hover {
+  background: #f9fafb !important;
+  border-color: #d1d5db !important;
+}
+.zt-note:hover {
+  background: #f7f9fb !important;
+}
+/* Comment reply button: shows on hover or keyboard focus (always on touch screens). */
+.zt-creply {
+  opacity: 0;
+}
+.zt-comment:hover .zt-creply,
+.zt-comment:focus-within .zt-creply {
+  opacity: 1;
+}
+@media (hover: none) {
+  .zt-creply {
+    opacity: 1;
+  }
+}
+.zt-reply-quote:hover {
+  background: #f3f4f6 !important;
+}
+/* A comment opened from a link or a reply's quote lights up briefly. */
+.zt-comment-flash {
+  animation: 1.8s ease-out zt-comment-flash;
+}
+@keyframes zt-comment-flash {
+  0%,
+  35% {
+    background-color: #e6f4ff;
+    box-shadow: 0 0 0 2px #0091ff55;
+  }
+}
+.zt-actions {
+  opacity: 0;
+  pointer-events: none;
+}
+.zt-note:hover .zt-actions,
+.zt-note:focus-within .zt-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.zt-note:hover .zt-time,
+.zt-note:focus-within .zt-time {
+  visibility: hidden;
+}
+.zt-clearbtn:hover {
+  filter: brightness(0.92);
+}
+.zt-btn:hover {
+  text-decoration: none;
+  background: #f9fafb !important;
+}
+.zt-cell:hover {
+  box-shadow: inset 0 0 0 999px #1118270d;
+}
+.zt-danger:hover {
+  color: #b91c1c !important;
+  background: #fef2f2 !important;
+}
+.zt-del:hover {
+  color: #dc2626 !important;
+  background: #fef2f2 !important;
+}
+.zt-opt:hover {
+  background: #f3f4f6 !important;
+}
+.zt-avup:hover .zt-avcam {
+  color: #111827 !important;
+  background: #f3f4f6 !important;
+}
+.zt-avup:focus-within .zt-avcam {
+  border-color: #0091ff !important;
+}
+.zt-dname:hover {
+  border-color: #e5e7eb !important;
+}
+.zt-dname:focus {
+  background: #fff !important;
+  border-color: #0091ff !important;
+}
+.zt-tscell:hover {
+  color: #0060ad !important;
+  background: #f0f7ff !important;
+}
+.zt-tsin::placeholder {
+  color: #b8bec6;
+  opacity: 1;
+  font-weight: 400;
+}
+.zt-tsclock {
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.zt-tsc:hover .zt-tsclock,
+.zt-tsclock:focus-visible {
+  opacity: 1;
+}
+.zt-tshint:hover {
+  color: #0060ad !important;
+  background: #f0f7ff !important;
+  border-color: #cce7ff !important;
+}
+.zt-tsclock:hover {
+  color: #111827 !important;
+  background: #f3f4f6 !important;
+}
+.zt-tswk:hover {
+  box-shadow: inset 0 0 0 999px #1118270d;
+}
+.zt-lkcard:hover {
+  background: #f8fbff !important;
+  border-color: #cce7ff !important;
+}
+.zt-kbtn:hover {
+  color: #111827 !important;
+  background: #11182714 !important;
+}
+.zt-kcard:hover {
+  box-shadow:
+    0 1px 2px #3c40434d,
+    0 1px 3px 1px #3c404326;
+}
+.zt-ktools {
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.zt-kcard:hover .zt-ktools,
+.zt-kcard:focus-within .zt-ktools {
+  opacity: 1;
+}
+.zt-kpin {
+  opacity: 0;
+}
+.zt-kcard:hover .zt-kpin,
+.zt-kcard:focus-within .zt-kpin {
+  opacity: 1;
+}
+.zt-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #d1d5db transparent;
+}
+/* Settings menu: scrolls on its own on short windows (phones: a row, below). */
+.zt-settings-nav {
+  scrollbar-width: thin;
+  scrollbar-color: #d1d5db transparent;
+}
+.zt-scroll::-webkit-scrollbar {
+  width: 10px;
+}
+.zt-scroll::-webkit-scrollbar-track {
+  background: 0 0;
+}
+.zt-scroll::-webkit-scrollbar-thumb {
+  background: #d1d5db;
+  border: 3px solid #fff;
+  border-radius: 10px;
+}
+.zt-scroll::-webkit-scrollbar-thumb:hover {
+  background: #9ca3af;
+}
+.zt-day:hover {
+  background: #f3f4f6 !important;
+}
+.zt-prow:active {
+  cursor: grabbing;
+}
+.zt-group:hover {
+  background: #fafbfc;
+}
+.zt-aside {
+  width: 240px;
+}
+.zt-aside.zt-collapsed {
+  width: 64px;
+}
+/* Collapsed sidebar: hide the labels visually but keep them for screen readers
+   (sighted users get the tooltip). */
+.zt-collapsed .zt-label {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+/* Header (above the page, right of the full-height sidebar): search centred,
+   actions on the right. The empty start and the actions share the room on
+   either side of the search, so it stays centred; when the actions need more
+   (small laptop, running timer) the search moves left, then shrinks, instead
+   of running into them. */
+.zt-header-start {
+  min-width: 0;
+}
+@media (min-width: 1024px) {
+  /* Search on the left, lined up with the page content below it; the
+     buttons on the right. */
+  .zt-header {
+    padding-left: 32px;
+  }
+  .zt-header-start {
+    display: none;
+  }
+  .zt-header > [data-global-search] {
+    flex: 0 1 400px;
+    min-width: 200px;
+  }
+  .zt-header > .zt-header-actions {
+    flex: 1 1 0;
+    justify-content: flex-end;
+  }
+}
+.zt-header > .zt-header-actions > * {
+  flex-shrink: 0;
+}
+/* The running-timer pill: its task name truncates (capped width), so the
+   search stays near the centre. */
+@media (min-width: 1024px) {
+  .zt-header > .zt-header-actions > .zt-timer-pill {
+    flex-shrink: 1;
+    min-width: 0;
+    max-width: clamp(200px, 18vw, 300px);
+  }
+}
+.zt-timer-pill .zt-timer-open > :not(.zt-timer-name) {
+  flex-shrink: 0;
+}
+.zt-timer-pill .zt-timer-name {
+  white-space: nowrap;
+}
+/* Smaller laptops: the header timer shows just the clock and its buttons
+   (the task name is in its tooltip). */
+@media (max-width: 1439px) {
+  .zt-timer-pill .zt-timer-name {
+    display: none;
+  }
+}
+/* Small laptops: no room for the date next to the search (the header is
+   right of the sidebar). */
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .zt-header-day {
+    display: none;
+  }
+}
+/* Laptops: while a timer runs, the date makes way for it. */
+@media (min-width: 1024px) and (max-width: 1799px) {
+  .zt-header-actions:has(> .zt-timer-pill) > .zt-header-day {
+    display: none;
+  }
+}
+/* Task fields: one column when the task panel is narrow (e.g. next to the
+   Activity panel on a small laptop), so values don't run into each other. */
+:has(> .zt-task-fields) {
+  container-type: inline-size;
+}
+@container (max-width: 620px) {
+  .zt-task-fields {
+    grid-template-columns: minmax(0, 1fr) !important;
+  }
+}
+/* Same narrow task panel: the subtask Assignee and Priority columns shrink to
+   the avatar and the coloured flag, so subtask names keep room; the add-link
+   fields stack. Tablets and phones have their own layout. */
+@media (min-width: 1024px) {
+  @container (max-width: 600px) {
+    .zt-subtask-heading,
+    .zt-subtask-card {
+      grid-template-columns: minmax(0, 1fr) 30px 30px 104px 28px;
+    }
+    .zt-subtask-heading > :nth-child(2),
+    .zt-subtask-heading > :nth-child(3) {
+      visibility: hidden;
+    }
+    .zt-subtask-card .zt-card-field[data-field-label="Priority"] > button {
+      gap: 0;
+      font-size: 0;
+    }
+  }
+  @container (max-width: 520px) {
+    .zt-link-form-row {
+      flex-direction: column;
+    }
+    .zt-link-form-row > input {
+      width: 100%;
+    }
+    /* The subtask being added: Cancel and Save drop to a line of their own,
+       so the name keeps room. */
+    .zt-subtask-compose {
+      flex-wrap: wrap;
+      row-gap: 0;
+      height: auto;
+      min-height: 52px;
+      padding-top: 9px;
+      padding-bottom: 9px;
+    }
+    .zt-subtask-compose > input {
+      flex-basis: 0;
+    }
+    .zt-subtask-compose > .zt-subtask-compose-split {
+      flex-basis: 100%;
+      height: 0;
+      margin: 0;
+    }
+    .zt-subtask-compose > .zt-subtask-compose-split ~ button {
+      margin-top: 8px;
+    }
+    .zt-subtask-compose > .zt-subtask-compose-split + button {
+      margin-left: auto;
+    }
+  }
+}
+/* Week tables (Timesheet, Workload, Team) on laptops: the task / person
+   column keeps a readable width; when the days don't fit beside it (small
+   laptop, sidebar open) the table scrolls sideways with that column held on
+   the left. Nothing moves while everything fits. */
+@media (min-width: 1024px) {
+  .zt-week-scroll > .zt-week-grid,
+  .zt-week-scroll > .zt-week-group {
+    min-width: var(--zt-week-min, 0px);
+  }
+  .zt-week-scroll > :not(.zt-week-grid):not(.zt-week-group) {
+    box-sizing: border-box;
+    width: 100%;
+    position: sticky;
+    left: 0;
+  }
+  /* Above the cells' own buttons (z-index 1) that scroll under it, below the
+     sticky header row. */
+  .zt-week-grid > :first-child {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background: #fff;
+  }
+  .zt-week-head {
+    z-index: 4;
+  }
+  .zt-week-head > :first-child {
+    z-index: 3;
+  }
+  .zt-row.zt-week-grid:hover > :first-child,
+  .zt-week-sub > :first-child {
+    background: #fafbfc;
+  }
+}
+@media (min-width: 1024px) and (max-width: 1279px) {
+  :not(.zt-report-table) > .zt-week-scroll > .zt-week-head > :not(:first-child) {
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+}
+/* Settings → Team and roles on a small laptop (sidebar open): too narrow for
+   the four member columns, so each member stacks like on tablets (name and
+   email on top, role and status below) instead of squeezing the name out. */
+@media (min-width: 1024px) {
+  .zt-team-card {
+    container-type: inline-size;
+  }
+}
+@container (max-width: 560px) {
+  .zt-member-heading,
+  .zt-member-row > span:last-child:empty {
+    display: none;
+  }
+  .zt-member-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    position: relative;
+  }
+  .zt-member-row > :first-child {
+    grid-column: 1 / -1;
+    min-width: 0;
+    padding-right: 2.5rem;
+  }
+  .zt-member-row > button:last-child {
+    position: absolute;
+    top: 10px;
+    right: 12px;
+  }
+  .zt-member-row .zt-rolebtn {
+    max-width: 100%;
+  }
+  .zt-settings-invite {
+    grid-template-columns: repeat(2, max-content);
+  }
+  .zt-settings-invite > :first-child {
+    grid-column: 1 / -1;
+  }
+  .zt-settings-invite > button:last-child {
+    grid-column: auto;
+  }
+}
+.zt-colbadge {
+  display: none;
+}
+.zt-collapsed .zt-colbadge {
+  display: flex;
+}
+.zt-collapsed .zt-item {
+  justify-content: center;
+  padding: 0 !important;
+}
+button:focus-visible,
+a:focus-visible,
+.zt-info:focus-visible,
+input[type="checkbox"]:focus-visible,
+input[type="radio"]:focus-visible {
+  outline-offset: 2px;
+  outline: 2px solid #0091ff;
+}
+input:focus,
+textarea:focus,
+select:focus {
+  outline: none;
+}
+html,
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  overflow: hidden;
+}
+body {
+  color: #111827;
+  background: #fff;
+  margin: 0;
+  font-family: Inter, system-ui, sans-serif;
+}
+a {
+  color: #0070c9;
+  text-decoration: none;
+}
+a:hover {
+  color: #005a9e;
+  text-decoration: underline;
+}
+.zt-google:hover {
+  color: #111827;
+  background: #f9fafb;
+  border-color: #c5c9d0;
+  text-decoration: none;
+}
+.zt-google:focus-visible {
+  outline-offset: 2px;
+  outline: 2px solid #0091ff;
+}
+.zt-in:focus {
+  box-shadow: 0 0 0 3px #0091ff1f;
+  border-color: #0091ff !important;
+}
+.zt-in::placeholder {
+  color: #9ca3af;
+}
+.zt-google:focus-within {
+  border-color: #0091ff;
+}
+/* Every blue (primary) button gets the same darker blue on hover, however its
+   blue is set: the zt-primary class, a bg-[#0070C9] / [background:#0070C9]
+   class, or an inline style from the view model (the lighter "disabled" blue
+   doesn't match, so those don't react). */
+.zt-primary:hover,
+:is(button, a)[class*="bg-[#0070C9]" i]:not(:disabled):hover,
+:is(button, a)[class*="[background:#0070C9]" i]:not(:disabled):hover,
+:is(button, a)[style*="rgb(0, 112, 201)"]:not(:disabled):hover {
+  text-decoration: none;
+  color: #fff !important;
+  background: #005a9e !important;
+}
+[hidden] {
+  display: none !important;
+}
+.zt-tip {
+  z-index: 2147483000;
+  pointer-events: none;
+  color: #374151;
+  opacity: 0;
+  white-space: normal;
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  max-width: 240px;
+  padding: 6px 10px;
+  font-family: Inter, system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 16px;
+  transition:
+    opacity 0.12s,
+    transform 0.12s;
+  position: fixed;
+  transform: translateY(3px) scale(0.98);
+  box-shadow:
+    0 8px 24px #1118271f,
+    0 1px 3px #1118270f;
+}
+/* Longer explanations (InfoTip): wrap at a wider width, keep line breaks. */
+.zt-tip.wide {
+  max-width: 280px;
+  white-space: pre-line;
+}
+.zt-tip.on {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+.zt-tip:after {
+  content: "";
+  left: var(--ax, 50%);
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 1px;
+  width: 8px;
+  height: 8px;
+  margin-left: -5px;
+  position: absolute;
+  transform: rotate(45deg);
+}
+.zt-tip.top:after {
+  border-top-color: #0000;
+  border-left-color: #0000;
+  bottom: -5px;
+}
+.zt-tip.bot:after {
+  border-bottom-color: #0000;
+  border-right-color: #0000;
+  top: -5px;
+}
+.zt-sres:hover {
+  background: #f8fafc !important;
+}
+.zt-sres[aria-selected="true"]:hover {
+  background: #f1f5f9 !important;
+}
+.zt-mention {
+  color: #0060ad;
+  background: #e6f4ff;
+  border-radius: 3px;
+  padding: 1px 2px;
+}
+.zt-rte {
+  cursor: text;
+  word-break: break-word;
+  white-space: normal;
+  outline: none;
+  overflow-y: auto;
+}
+.zt-rte.is-empty:before {
+  content: attr(data-placeholder);
+  color: #9ca3af;
+  pointer-events: none;
+  position: absolute;
+}
+.zt-rte:focus-visible {
+  outline: none;
+}
+.zt-rte > :first-child,
+.zt-rich > :first-child {
+  margin-top: 0;
+}
+.zt-rte > :last-child,
+.zt-rich > :last-child {
+  margin-bottom: 0;
+}
+.zt-rte p,
+.zt-rich p {
+  margin: 0 0 6px;
+}
+.zt-rte h1,
+.zt-rich h1 {
+  color: #111827;
+  letter-spacing: -0.01em;
+  margin: 10px 0 6px;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 28px;
+}
+.zt-rte h2,
+.zt-rich h2 {
+  color: #111827;
+  margin: 10px 0 6px;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 25px;
+}
+.zt-rte h3,
+.zt-rich h3 {
+  color: #111827;
+  margin: 8px 0 4px;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 22px;
+}
+.zt-rte ul,
+.zt-rte ol,
+.zt-rich ul,
+.zt-rich ol {
+  margin: 4px 0 8px;
+  padding-left: 22px;
+}
+.zt-rte li,
+.zt-rich li {
+  margin: 2px 0;
+  padding-left: 2px;
+}
+.zt-rte ul.zt-check,
+.zt-rich ul.zt-check {
+  padding-left: 2px;
+  list-style: none;
+}
+.zt-rte ul.zt-check > li,
+.zt-rich ul.zt-check > li {
+  padding-left: 26px;
+  position: relative;
+}
+.zt-rte ul.zt-check > li:before,
+.zt-rich ul.zt-check > li:before {
+  content: "";
+  box-sizing: border-box;
+  cursor: pointer;
+  background: #fff;
+  border: 1.5px solid #cbd2da;
+  border-radius: 5px;
+  width: 16px;
+  height: 16px;
+  position: absolute;
+  top: 2px;
+  left: 0;
+}
+.zt-rte ul.zt-check > li[data-done]:before,
+.zt-rich ul.zt-check > li[data-done]:before {
+  background: #0091ff
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 5 5 9-10'/%3E%3C/svg%3E")
+    50%/12px no-repeat;
+  border-color: #0091ff;
+}
+.zt-rte ul.zt-check > li[data-done],
+.zt-rich ul.zt-check > li[data-done] {
+  color: #9ca3af;
+  text-decoration: line-through;
+}
+.zt-rte blockquote,
+.zt-rich blockquote {
+  color: #4b5563;
+  border-left: 3px solid #d1d5db;
+  margin: 6px 0 8px;
+  padding: 2px 0 2px 12px;
+}
+.zt-rte pre,
+.zt-rich pre {
+  color: #111827;
+  white-space: pre-wrap;
+  background: #f3f4f6;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  margin: 6px 0 8px;
+  padding: 10px 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 19px;
+}
+.zt-rte code,
+.zt-rich code {
+  color: #b42318;
+  background: #f3f4f6;
+  border: 1px solid #e5e7eb;
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+}
+.zt-rte pre code,
+.zt-rich pre code {
+  color: inherit;
+  background: 0 0;
+  border: 0;
+  padding: 0;
+}
+.zt-rte hr,
+.zt-rich hr {
+  border: 0;
+  border-top: 1px solid #e5e7eb;
+  height: 0;
+  margin: 12px 0;
+}
+.zt-rte a,
+.zt-rich a {
+  color: #0070c9;
+  text-underline-offset: 2px;
+  text-decoration: underline;
+}
+.zt-rte img,
+.zt-rich img {
+  display: inline-block;
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+  vertical-align: bottom;
+}
+.zt-rte img {
+  cursor: default;
+}
+.zt-rich img {
+  cursor: zoom-in;
+}
+.zt-fbar {
+  z-index: 2147482000;
+  opacity: 0;
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  align-items: center;
+  gap: 2px;
+  padding: 4px;
+  font-family: Inter, system-ui, sans-serif;
+  transition:
+    opacity 0.12s,
+    transform 0.12s;
+  display: none;
+  position: fixed;
+  transform: translateY(3px);
+  box-shadow: 0 12px 32px #11182724;
+}
+.zt-fbar.on {
+  opacity: 1;
+  transform: translateY(0);
+}
+.zt-fb {
+  box-sizing: border-box;
+  color: #374151;
+  cursor: pointer;
+  background: 0 0;
+  border: 0;
+  border-radius: 6px;
+  justify-content: center;
+  align-items: center;
+  min-width: 28px;
+  height: 28px;
+  padding: 0 6px;
+  font-family: Inter, system-ui, sans-serif;
+  font-size: 14px;
+  display: flex;
+}
+.zt-fb:hover {
+  color: #111827;
+  background: #f3f4f6;
+}
+.zt-fb.on {
+  color: #0060ad;
+  background: #e6f4ff;
+}
+.zt-fsep {
+  background: #e5e7eb;
+  width: 1px;
+  height: 18px;
+  margin: 0 3px;
+}
+.zt-fbin {
+  box-sizing: border-box;
+  color: #111827;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  outline: none;
+  width: 220px;
+  height: 28px;
+  padding: 0 8px;
+  font-family: Inter, system-ui, sans-serif;
+  font-size: 13px;
+}
+.zt-fbin:focus,
+.zt-fbin:focus-visible {
+  border-color: #0091ff;
+  outline: none;
+}
+.zt-rte h4,
+.zt-rich h4 {
+  color: #374151;
+  margin: 8px 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 21px;
+}
+.zt-rte [data-align="center"],
+.zt-rich [data-align="center"] {
+  text-align: center;
+}
+.zt-rte [data-align="right"],
+.zt-rich [data-align="right"] {
+  text-align: right;
+}
+.zt-rte [data-indent="1"],
+.zt-rich [data-indent="1"] {
+  padding-left: 24px;
+}
+.zt-rte [data-indent="2"],
+.zt-rich [data-indent="2"] {
+  padding-left: 48px;
+}
+.zt-rte [data-indent="3"],
+.zt-rich [data-indent="3"] {
+  padding-left: 72px;
+}
+.zt-rte [data-indent="4"],
+.zt-rich [data-indent="4"] {
+  padding-left: 96px;
+}
+.zt-rte [data-indent="5"],
+.zt-rich [data-indent="5"] {
+  padding-left: 120px;
+}
+.zt-rte [data-indent="6"],
+.zt-rich [data-indent="6"] {
+  padding-left: 144px;
+}
+.zt-rte blockquote[data-indent],
+.zt-rich blockquote[data-indent] {
+  margin-left: 0;
+}
+.zt-rte,
+.zt-rich {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.zt-rte a,
+.zt-rich a {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.zt-fdw {
+  display: flex;
+  position: relative;
+}
+.zt-fdd {
+  gap: 2px;
+  padding: 0 4px 0 6px;
+}
+.zt-fdd.open {
+  color: #111827;
+  background: #f3f4f6;
+}
+.zt-fdd.on.open {
+  background: #e6f4ff;
+}
+.zt-fdl {
+  white-space: nowrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  display: flex;
+}
+.zt-fdl svg {
+  flex: none;
+}
+.zt-fch {
+  color: #9ca3af;
+  margin-left: 1px;
+  display: flex;
+}
+.zt-fmenu {
+  z-index: 2;
+  box-sizing: border-box;
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 220px;
+  padding: 6px;
+  display: flex;
+  position: absolute;
+  top: calc(100% + 8px);
+  left: -4px;
+  box-shadow: 0 12px 32px #11182724;
+}
+.zt-fmh {
+  color: #9ca3af;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  padding: 6px 8px 4px;
+  font-size: 11px;
+  font-weight: 600;
+}
+.zt-fmi {
+  box-sizing: border-box;
+  color: #374151;
+  text-align: left;
+  cursor: pointer;
+  background: 0 0;
+  border: 0;
+  border-radius: 6px;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  font-family: Inter, system-ui, sans-serif;
+  font-size: 13px;
+  font-weight: 500;
+  display: flex;
+}
+.zt-fmi:hover {
+  color: #111827;
+  background: #f3f4f6;
+}
+.zt-fmi.on {
+  color: #0060ad;
+}
+.zt-fmic {
+  color: #6b7280;
+  flex: none;
+  justify-content: center;
+  align-items: center;
+  width: 18px;
+  display: flex;
+}
+.zt-fmi.on .zt-fmic {
+  color: #0091ff;
+}
+.zt-fml {
+  white-space: nowrap;
+  flex: 1;
+}
+.zt-fkb {
+  color: #9ca3af;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 500;
+}
+.zt-fmt {
+  color: #0091ff;
+  flex: none;
+  justify-content: flex-end;
+  width: 14px;
+  display: flex;
+}
+.zt-fmsep {
+  background: #f3f4f6;
+  height: 1px;
+  margin: 4px 2px;
+}
+.zt-fmenu.up {
+  top: auto;
+  bottom: calc(100% + 8px);
+}
+.zt-fmenu.rt {
+  left: auto;
+  right: -4px;
+}
+.zt-fbok {
+  color: #fff;
+  cursor: pointer;
+  background: #0070c9;
+  border: 0;
+  border-radius: 6px;
+  height: 28px;
+  padding: 0 10px;
+  font-family: Inter, system-ui, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+}
+/* Link popup opened from a link card: the link's text next to its address. */
+.zt-fbin-text {
+  width: 150px;
+}
+/* Link card (under a hovered link in rich text) and slash menu (typing "/"
+   in an editor): the app's menu look. */
+.zt-lcard,
+.zt-slash {
+  z-index: 2147482000;
+  box-sizing: border-box;
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  font-family: Inter, system-ui, sans-serif;
+  font-size: 13px;
+  display: none;
+  position: fixed;
+  box-shadow: 0 12px 32px #11182724;
+}
+.zt-lcard {
+  opacity: 0;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100vw - 16px);
+  padding: 4px 4px 4px 10px;
+  transition:
+    opacity 0.12s,
+    transform 0.12s;
+  transform: translateY(3px);
+}
+.zt-lcard.on {
+  opacity: 1;
+  transform: translateY(0);
+}
+.zt-lcard-ic {
+  color: #9ca3af;
+  flex: none;
+  display: flex;
+}
+.zt-lcard-ic svg {
+  width: 14px;
+  height: 14px;
+}
+.zt-lcard-url,
+.zt-lcard-url:hover {
+  color: #0060ad;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  text-decoration: none;
+  min-width: 0;
+  max-width: 260px;
+  padding: 0 4px 0 6px;
+  overflow: hidden;
+}
+.zt-lcard-url:hover {
+  text-decoration: underline;
+}
+.zt-slash {
+  flex-direction: column;
+  gap: 1px;
+  width: 240px;
+  max-height: min(320px, calc(100vh - 16px));
+  padding: 6px;
+  overflow-y: auto;
+}
+.zt-slash .zt-fmi.act {
+  color: #111827;
+  background: #f3f4f6;
+}
+.zt-slash-empty {
+  color: #9ca3af;
+  padding: 6px 8px;
+}
+.zt-mobile-only,
+.zt-navigation-backdrop {
+  display: none;
+}
+.zt-task-breadcrumb {
+  color: #6b7280;
+  flex: 1 1 0;
+  min-width: 0;
+  font-size: 12px;
+}
+.zt-task-breadcrumb ol {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+}
+.zt-task-breadcrumb li {
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  display: flex;
+}
+.zt-task-breadcrumb svg {
+  color: #9ca3af;
+  flex-shrink: 0;
+}
+.zt-breadcrumb-link {
+  min-width: 0;
+  max-width: 100%;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  background: 0 0;
+  border: 0;
+  border-radius: 6px;
+  padding: 6px;
+  line-height: 1.4;
+}
+.zt-breadcrumb-link[aria-current="page"] {
+  color: #111827;
+  font-weight: 500;
+}
+.zt-breadcrumb-link:focus-visible {
+  outline-offset: 1px;
+  outline: 2px solid #0091ff;
+}
+.zt-task-topbar > button {
+  flex-shrink: 0;
+}
+/* Activity panel hidden (header toggle): the task takes the full width.
+   Phones keep their Details | Activity switch. */
+@media (min-width: 768px) {
+  .zt-task-detail[data-activity="hidden"] .zt-task-activity {
+    display: none;
+  }
+}
+.zt-task-card .zt-card-name {
+  padding-left: calc(26px + var(--zt-task-indent, 0rem));
+}
+.zt-task-fields > .zt-task-field {
+  min-width: 0;
+}
+.zt-task-dates {
+  flex-wrap: nowrap;
+  gap: 0;
+  max-width: 100%;
+}
+.zt-task-due-group {
+  flex-shrink: 0;
+  align-items: center;
+  min-width: 0;
+  max-width: none;
+  display: inline-flex;
+}
+.zt-task-dates .zt-task-date-button {
+  white-space: nowrap;
+  flex: none;
+  min-width: 0;
+  max-width: none;
+  height: auto;
+  min-height: 30px;
+  line-height: 1.5;
+}
+.zt-task-date-button > svg {
+  flex-shrink: 0;
+}
+.zt-task-date-label {
+  white-space: nowrap;
+  flex-shrink: 0;
+  min-width: 0;
+  display: inline;
+}
+.zt-task-dates[data-compact-dates="true"] .zt-task-date-time {
+  display: none;
+}
+.zt-task-dates > .zt-val {
+  white-space: nowrap;
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: none;
+  height: auto;
+}
+/* Narrow desktops: Priority List and My Tasks are too tight side by side
+   (task names get squeezed out), so stack them and let the page scroll. */
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .zt-page-dashboard {
+    overflow-y: auto;
+  }
+  .zt-dashboard-columns {
+    flex: none;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+  }
+  .zt-dashboard-columns > section {
+    max-height: none;
+  }
+}
+/* Task list columns (Assignee, Priority, Due date, Department). They shrink on
+   narrow desktops so the task name keeps room. */
+:root {
+  --mt-cols: 90px 130px 160px 170px;
+}
+@media (max-width: 1279px) {
+  :root {
+    --mt-cols: 56px 92px 116px 124px;
+  }
+}
+@media (max-width: 1023px) {
+  :root {
+    --zt-gutter: clamp(0.75rem, 3vw, 1.5rem);
+    --zt-bottom: max(var(--zt-gutter), env(safe-area-inset-bottom));
+  }
+  .zt-app-shell {
+    isolation: isolate;
+    width: 100%;
+    height: 100dvh;
+  }
+  .zt-app-content {
+    width: 100%;
+    min-height: 0;
+  }
+  .zt-mobile-only {
+    display: flex;
+  }
+  .zt-desktop-only {
+    display: none;
+  }
+  .zt-mobile-menu,
+  .zt-drawer-close {
+    display: flex;
+    color: #374151;
+    cursor: pointer;
+    background: 0 0;
+    border: 0;
+    border-radius: 0.5rem;
+    flex-shrink: 0;
+    justify-content: center;
+    align-items: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    padding: 0;
+  }
+  .zt-navigation-backdrop {
+    z-index: 34;
+    background: #11182747;
+    border: 0;
+    display: block;
+    position: fixed;
+    inset: 0;
+  }
+  .zt-aside {
+    z-index: 35;
+    width: min(88vw, 24rem);
+    height: 100dvh;
+    padding-top: max(1rem, env(safe-area-inset-top));
+    padding-bottom: var(--zt-bottom);
+    visibility: hidden;
+    transition:
+      transform 0.16s,
+      visibility 0.16s;
+    position: fixed;
+    inset: 0 auto 0 0;
+    transform: translate(-100%);
+    box-shadow: 0 0.5rem 2rem #11182724;
+  }
+  .zt-aside[data-mobile-open="true"] {
+    visibility: visible;
+    transform: translate(0);
+  }
+  .zt-drawer-close {
+    order: 3;
+    margin-left: auto;
+  }
+  .zt-header {
+    display: flex;
+    height: auto;
+    min-height: 4rem;
+    padding: max(0.5rem, env(safe-area-inset-top)) var(--zt-gutter) 0.5rem;
+    gap: 0.5rem;
+  }
+  .zt-header > [data-global-search] {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+    height: 2.75rem;
+  }
+  .zt-header [data-global-search] > span {
+    display: none;
+  }
+  .zt-header-actions {
+    flex-shrink: 0;
+    gap: 0.5rem;
+  }
+  .zt-header-day {
+    display: none;
+  }
+  .zt-header .zt-hbtn {
+    width: 2.5rem;
+    height: 2.5rem;
+  }
+  .zt-header .zt-pav {
+    height: 2.5rem;
+  }
+  .zt-page {
+    padding: 1rem var(--zt-gutter) var(--zt-bottom);
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    gap: 1rem;
+    min-width: 0;
+    overflow: auto;
+  }
+  .zt-page > *,
+  .zt-task-body > * {
+    flex-shrink: 0;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .zt-page .zt-scroll:not(.zt-week-scroll) {
+    min-height: auto;
+    max-height: none;
+    overflow: visible;
+  }
+  .zt-page .zt-team-cards > section > .zt-scroll {
+    min-height: 0;
+    overflow-y: auto;
+  }
+  .zt-page h1,
+  .zt-page h2,
+  .zt-page p,
+  .zt-task-body {
+    overflow-wrap: anywhere;
+  }
+  .zt-dashboard-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+  }
+  .zt-dashboard-stats > div {
+    gap: 0.5rem;
+    height: auto;
+    min-height: 4rem;
+    padding: 0.75rem;
+  }
+  .zt-dashboard-columns {
+    flex-direction: column;
+    gap: 1rem;
+    display: flex;
+  }
+  .zt-dashboard-columns > section {
+    width: 100%;
+    max-height: none;
+  }
+  .zt-priority-heading,
+  .zt-task-heading,
+  .zt-subtask-heading {
+    display: none;
+  }
+  .zt-prow {
+    grid-template-columns: 1.25rem 1.25rem minmax(0, 1fr) 2.5rem;
+    gap: 0.25rem 0.5rem;
+    height: auto;
+    min-height: 6.25rem;
+    padding: 0.75rem;
+    position: relative;
+  }
+  .zt-prow > :first-child,
+  .zt-prow > :nth-child(2) {
+    grid-row: 1;
+  }
+  .zt-prow > :nth-child(3) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    grid-area: 1/3;
+    line-height: 1.5;
+  }
+  .zt-prow > :nth-child(4) {
+    grid-area: 2/3;
+  }
+  .zt-prow > :nth-child(5) {
+    grid-area: 3/3;
+  }
+  .zt-prow > :nth-child(6) {
+    grid-area: 1/4;
+  }
+  .zt-mrow {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.25rem;
+    height: auto;
+    min-height: 4rem;
+    padding: 0.5rem 0.75rem 0.5rem 2rem;
+    display: grid;
+  }
+  .zt-mrow > span:nth-child(2) {
+    padding-right: 0;
+  }
+  .zt-mrow .zt-name {
+    white-space: normal;
+    line-height: 1.5;
+  }
+  .zt-mrow > button {
+    justify-self: start;
+  }
+  .zt-task-search-actions {
+    flex-wrap: wrap;
+    width: 100%;
+    margin-left: 0;
+  }
+  .zt-task-search-actions > label {
+    flex: 50%;
+    width: auto;
+    min-width: 0;
+    height: 2.75rem;
+  }
+  /* Wraps rather than scrolls: a scrolling row would clip the menus that
+     open from its buttons (Subtasks). */
+  .zt-filter-bar {
+    flex-wrap: wrap;
+    max-width: 100%;
+    row-gap: 0.5rem;
+  }
+  .zt-filter-bar > button {
+    flex-shrink: 0;
+  }
+  /* Task board: columns scroll sideways and snap. */
+  .zt-board {
+    scroll-snap-type: x mandatory;
+    scroll-padding-left: 0;
+    overscroll-behavior-x: contain;
+  }
+  .zt-bcol {
+    scroll-snap-align: start;
+    width: min(280px, calc(100vw - 2 * var(--zt-gutter) - 24px));
+  }
+  .zt-task-card,
+  .zt-subtask-card {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.75rem;
+    height: auto;
+    padding: 0.75rem;
+    position: relative;
+  }
+  .zt-card-name {
+    grid-column: 1/-1;
+    min-height: 2.5rem;
+    padding-left: 0;
+    padding-right: 2.75rem;
+  }
+  .zt-task-card .zt-card-name {
+    padding-left: var(--zt-task-indent, 0rem);
+  }
+  .zt-card-name .zt-cell {
+    margin-left: 0;
+  }
+  .zt-card-name .zt-name,
+  .zt-card-name > span {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    line-height: 1.5;
+  }
+  .zt-card-field {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.25rem;
+    min-width: 0;
+  }
+  .zt-card-field:before {
+    content: attr(data-field-label);
+    color: #6b7280;
+    font-size: 0.6875rem;
+    font-weight: 500;
+    line-height: 1.25;
+  }
+  .zt-card-field > button {
+    text-align: left;
+    white-space: normal;
+    max-width: 100%;
+    height: auto;
+    min-height: 2.5rem;
+    margin-left: 0;
+    padding-left: 0;
+  }
+  .zt-card-menu {
+    position: absolute;
+    top: 0.75rem;
+    right: 0.5rem;
+  }
+  .zt-card-field .zt-dchip {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+    height: auto;
+    min-height: 1.75rem;
+    line-height: 1.4;
+  }
+  .zt-inline-task {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.5rem;
+    height: auto;
+    padding: 0.75rem;
+  }
+  .zt-inline-task > :first-child {
+    grid-column: 1/-1;
+    padding-left: 0;
+  }
+  .zt-inline-task > :last-child {
+    grid-column: 1/-1;
+    justify-content: flex-end;
+  }
+  .zt-subtask-compose {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 0.75rem;
+  }
+  .zt-subtask-compose > input {
+    flex: calc(100% - 2rem);
+  }
+  .zt-task-detail {
+    width: 100%;
+    max-width: 100%;
+    height: 100dvh;
+    position: fixed;
+    border-radius: 0 !important;
+    inset: 0 !important;
+  }
+  .zt-task-topbar {
+    height: auto;
+    min-height: 3.5rem;
+    padding: max(0.5rem, env(safe-area-inset-top)) var(--zt-gutter) 0.5rem;
+    flex-wrap: wrap;
+  }
+  .zt-task-topbar > .zt-task-breadcrumb {
+    flex: calc(100% - 3.5rem);
+    order: 0;
+  }
+  .zt-task-topbar > .zt-task-act-toggle,
+  .zt-task-topbar > .zt-task-more {
+    order: 2;
+  }
+  .zt-task-topbar > .zt-task-act-toggle {
+    margin-left: auto;
+  }
+  .zt-task-layout {
+    overscroll-behavior: contain;
+    padding-bottom: var(--zt-bottom);
+    display: block;
+    overflow-y: auto;
+  }
+  .zt-task-body {
+    gap: 1.25rem;
+    overflow: visible;
+    padding: 1.25rem var(--zt-gutter) !important;
+  }
+  .zt-task-body .zt-title {
+    margin-left: 0;
+    font-size: clamp(1.125rem, 5vw, 1.5rem) !important;
+  }
+  .zt-task-body > .zt-val {
+    white-space: normal;
+    height: auto;
+    min-height: 2.5rem;
+    margin-bottom: 0;
+  }
+  .zt-task-fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.5rem !important;
+  }
+  .zt-task-field {
+    min-height: 2.75rem;
+    grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.4fr) !important;
+  }
+  .zt-task-field > * {
+    min-width: 0;
+  }
+  .zt-task-field .zt-val {
+    white-space: normal;
+    text-align: left;
+    min-width: 0;
+    max-width: 100%;
+    height: auto;
+    line-height: 1.5;
+  }
+  .zt-task-field > span > svg {
+    flex-shrink: 0;
+  }
+  .zt-task-field .zt-dchip {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+    height: auto;
+    line-height: 1.5;
+  }
+  .zt-task-field [data-dates] {
+    flex-wrap: nowrap;
+    gap: 0.25rem;
+  }
+  .zt-task-field .zt-time-field {
+    width: 100%;
+    min-width: 0;
+  }
+  .zt-task-activity {
+    border-top: 1px solid #eef0f3;
+    border-left: 0;
+    width: 100% !important;
+  }
+  .zt-task-activity [data-activity-scroll] {
+    max-height: 60dvh;
+    overflow: auto;
+  }
+  .zt-link-grid,
+  .zt-settings-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .zt-task-body input {
+    max-width: 100%;
+  }
+  .zt-settings-nav {
+    scrollbar-width: thin;
+    flex-direction: row;
+    flex-shrink: 0;
+    min-width: 0;
+    padding-bottom: 0.25rem;
+    overflow-x: auto;
+  }
+  .zt-settings-nav > span,
+  .zt-settings-nav > div {
+    display: none;
+  }
+  .zt-settings-nav > button {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .zt-page-settings {
+    flex-direction: column;
+    display: flex;
+  }
+  /* The whole page scrolls here, so the sticky Save bar sticks to it. */
+  .zt-settings-body {
+    overflow: visible;
+  }
+  .zt-settings-body section,
+  .zt-settings-body fieldset {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .zt-settings-body
+    section
+    > div:not([class*="grid-template-columns"]):not(.zt-deptrow) {
+    max-width: 100%;
+  }
+  .zt-schedule-times {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .zt-schedule-times > button {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
+  .zt-break-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+    gap: 0.5rem;
+    display: grid;
+  }
+  .zt-break-row > input,
+  .zt-break-row > span {
+    width: 100%;
+    min-width: 0;
+  }
+  .zt-break-row > span:last-child {
+    grid-column: 2;
+  }
+  .zt-settings-invite,
+  .zt-new-department,
+  .zt-new-team {
+    flex-wrap: wrap;
+  }
+  .zt-settings-invite {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .zt-settings-invite > button:last-child {
+    grid-column: 1;
+  }
+  .zt-account-card {
+    flex-wrap: wrap;
+  }
+  .zt-account-card > a {
+    margin-left: auto;
+  }
+  .zt-settings-invite > input,
+  .zt-new-department > input {
+    flex: calc(100% - 3rem);
+    min-width: 0;
+  }
+  .zt-settings-invite > button:last-child,
+  .zt-new-department > button:last-child {
+    white-space: nowrap;
+    flex: 1;
+  }
+  .zt-new-team > input {
+    flex: 100%;
+  }
+  .zt-deptrow {
+    grid-template-columns: 1.75rem minmax(0, 1fr) 2.5rem;
+    gap: 0.5rem;
+    padding: 0.75rem 0.75rem 0.75rem 2rem;
+    display: grid;
+  }
+  .zt-deptrow > input {
+    grid-area: 1/2;
+    width: 100%;
+    margin-left: 0;
+    padding-left: 0.5rem;
+  }
+  .zt-deptrow > span {
+    grid-area: 2/2;
+  }
+  .zt-deptrow > button:last-child {
+    grid-area: 1/3;
+  }
+  .zt-member-heading,
+  .zt-settings-team-heading {
+    display: none;
+  }
+  .zt-member-row,
+  .zt-settings-team-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    height: auto;
+    padding: 0.75rem;
+    position: relative;
+  }
+  .zt-member-row > :first-child,
+  .zt-settings-team-row > :first-child {
+    grid-column: 1/-1;
+    min-width: 0;
+    padding-right: 2.5rem;
+  }
+  .zt-member-row > button:last-child,
+  .zt-settings-team-row > button:last-child {
+    position: absolute;
+    top: 0.75rem;
+    right: 0.5rem;
+  }
+  .zt-member-row .zt-rolebtn {
+    max-width: 100%;
+  }
+  .zt-week-controls {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .zt-week-toolbar {
+    flex-wrap: wrap;
+  }
+  .zt-week-toolbar > div:last-child {
+    max-width: 100%;
+    margin-left: 0;
+  }
+  .zt-week-toolbar > div:last-child > span {
+    white-space: normal;
+    flex-wrap: wrap;
+  }
+  .zt-week-controls > button {
+    max-width: 100%;
+  }
+  .zt-week-controls > button:not(.zt-icon):not(.zt-btn) {
+    font-size: 1rem;
+  }
+  .zt-week-scroll {
+    overscroll-behavior: contain;
+    width: 100%;
+    min-height: 12rem;
+    max-height: 70dvh;
+    overflow: auto !important;
+  }
+  .zt-week-scroll > * {
+    min-width: 64rem;
+  }
+  .zt-team-tabs {
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding-bottom: 1px;
+    margin-bottom: -1px;
+  }
+  .zt-team-tabs > button {
+    flex-shrink: 0;
+  }
+  .zt-timesheet-entry {
+    grid-template-columns: 4.5rem minmax(0, 1fr) auto;
+    gap: 0.5rem;
+    height: auto;
+    min-height: 4rem;
+    padding: 0.75rem;
+  }
+  .zt-timesheet-entry > :nth-child(3) {
+    grid-area: 2/2;
+  }
+  .zt-timesheet-entry > :nth-child(4) {
+    text-align: left;
+    overflow-wrap: anywhere;
+    grid-area: 2/1;
+  }
+  .zt-timesheet-entry > :last-child {
+    grid-area: 1/3;
+    min-width: 2.5rem;
+    min-height: 2.5rem;
+  }
+  .zt-timesheet-entry > :nth-child(2) > span,
+  .zt-timesheet-entry > :nth-child(3) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .zt-trash-row {
+    grid-template-columns: 2.25rem minmax(0, 1fr);
+    gap: 0.5rem;
+    padding: 0.75rem;
+    display: grid;
+  }
+  .zt-trash-row > button {
+    grid-column: 2;
+    justify-self: start;
+    min-height: 2.5rem;
+  }
+  .zt-trash-row > span > span:first-child {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .zt-team-cards,
+  .zt-space-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-auto-rows: auto;
+  }
+  .zt-team-cards > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .zt-note-composer {
+    width: 100%;
+  }
+  .zt-note-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .zt-inbox-note {
+    grid-template-columns: 1.25rem minmax(0, 1fr) auto;
+    gap: 0.5rem;
+    height: auto;
+    min-height: 5rem;
+    padding: 0.75rem;
+  }
+  .zt-inbox-note > :nth-child(2) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    padding-right: 0;
+  }
+  .zt-inbox-note > :nth-child(3) {
+    grid-area: 2/2 / auto/-1;
+    padding-right: 0;
+  }
+  .zt-inbox-note > :nth-child(3) > span:last-child {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .zt-inbox-note .zt-actions {
+    grid-column: 2/-1;
+    justify-content: flex-end;
+    position: static;
+  }
+  .zt-inbox-note .zt-time {
+    grid-area: 1/3;
+    visibility: visible !important;
+  }
+  .zt-page-inbox > div:first-child,
+  .zt-inbox-thread-header {
+    flex-wrap: wrap;
+  }
+  .zt-inbox-thread {
+    flex-direction: column;
+  }
+  .zt-inbox-thread-nav {
+    flex-direction: row;
+    gap: 0.5rem;
+  }
+  .zt-inbox-thread-nav > div {
+    flex-direction: row;
+  }
+  .zt-inbox-thread .zt-scroll {
+    flex-shrink: 0;
+  }
+  .zt-inbox-thread-header > div:last-child,
+  .zt-inbox-thread .zt-scroll > div > div:first-child,
+  .zt-task-activity [data-activity-scroll] > div > div:first-child,
+  .zt-comment-meta {
+    flex-wrap: wrap;
+  }
+  .zt-comment-meta > time {
+    white-space: normal;
+  }
+  .zt-fluid-dialog {
+    max-width: calc(100vw - 2 * var(--zt-gutter));
+    max-height: calc(100dvh - 2 * var(--zt-gutter));
+    overflow-y: auto;
+  }
+  .zt-fluid-dialog > header,
+  .zt-fluid-dialog > footer {
+    flex-shrink: 0;
+  }
+  .zt-modal {
+    width: auto;
+    max-width: none;
+    max-height: calc(100dvh - 2 * var(--zt-gutter));
+    position: fixed;
+    left: var(--zt-gutter) !important;
+    right: var(--zt-gutter) !important;
+    top: 50% !important;
+    bottom: auto !important;
+    transform: translateY(-50%) !important;
+  }
+  .zt-modal > .zt-scroll {
+    padding-left: var(--zt-gutter);
+    padding-right: var(--zt-gutter);
+  }
+  .zt-modal > :not(.zt-scroll) {
+    flex-shrink: 0;
+  }
+  .zt-modal .zt-scroll > div:first-child {
+    flex-wrap: wrap;
+  }
+  .zt-modal [class*="width:"] {
+    max-width: 100%;
+  }
+  /* Menus stay next to the button that opened them (PopoverClamp keeps them
+     on screen); they just can't be wider or taller than the screen. */
+  .zt-popover {
+    max-width: calc(100vw - 16px) !important;
+  }
+  .zt-popover:not(:has(.zt-popover)) {
+    max-height: calc(100dvh - 16px) !important;
+    overflow-y: auto !important;
+    overflow-x: hidden;
+  }
+  .zt-popover .zt-scroll {
+    max-width: 100%;
+  }
+  .zt-popover > * {
+    flex-shrink: 0;
+  }
+  .zt-fbar {
+    flex-wrap: wrap;
+  }
+  .zt-auth-screen {
+    width: 100%;
+    height: 100dvh;
+    padding: var(--zt-gutter);
+    justify-content: flex-start;
+    overflow-y: auto;
+  }
+  .zt-auth-content {
+    flex-shrink: 0;
+    width: 100%;
+    max-width: 30rem;
+    margin-block: auto;
+  }
+  .zt-auth-content > * {
+    max-width: 100%;
+  }
+  #global-search-results {
+    right: var(--zt-gutter);
+    width: auto;
+    max-height: 75dvh;
+    left: var(--zt-gutter) !important;
+  }
+  #global-search-results > .zt-scroll {
+    min-height: 0;
+    max-height: calc(100dvh - 5.5rem - var(--zt-gutter));
+  }
+  .zt-mention-menu {
+    max-width: calc(100vw - 2 * var(--zt-gutter));
+    max-height: min(40dvh, calc(100dvh - 2 * var(--zt-gutter)));
+  }
+  .zt-profile-menu {
+    max-width: calc(100vw - 2 * var(--zt-gutter));
+  }
+  .zt-sync-notice {
+    left: var(--zt-gutter);
+    right: var(--zt-gutter);
+    bottom: var(--zt-bottom);
+    width: auto;
+    max-width: none;
+  }
+  .zt-sync-notice > div:last-child {
+    flex-wrap: wrap;
+  }
+  input:not([type="checkbox"]):not([type="radio"]):not([type="color"]):not(
+      [type="range"]
+    ),
+  textarea,
+  select,
+  [contenteditable="true"] {
+    min-width: 0;
+    font-size: 1rem !important;
+  }
+  .zt-btn,
+  .zt-kbtn,
+  .zt-cell,
+  .zt-icon,
+  .zt-opt,
+  .zt-hbtn,
+  .zt-val {
+    min-height: 2.5rem;
+  }
+  .zt-icon,
+  .zt-card-menu {
+    min-width: 2.5rem;
+  }
+  .zt-grip,
+  .zt-pjdrag,
+  .zt-pjmore,
+  .zt-rowbtn,
+  .zt-ktools,
+  .zt-kpin,
+  .zt-tsclock,
+  .zt-actions {
+    pointer-events: auto;
+    opacity: 1 !important;
+  }
+  .zt-pjdrag,
+  .zt-grip {
+    min-height: 2rem;
+  }
+  [role="tooltip"] {
+    display: none !important;
+  }
+}
+@media (max-width: 767px) {
+  .zt-note-grid,
+  .zt-team-cards,
+  .zt-space-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .zt-fluid-dialog:not(.zt-popover):not(.zt-modal) {
+    width: 100%;
+  }
+}
+/* Phone layout: header, demo controls, dashboard, task lists, board,
+   settings tabs (≤767px). The phone-only controls are hidden elsewhere, so
+   tablet and desktop look unchanged. */
+.zt-search-toggle,
+.zt-search-cancel,
+.zt-notes-entry,
+.zt-create-short {
+  display: none;
+}
+@media (max-width: 767px) {
+  /* Header: search is an icon button; tapped, the field fills the row (the
+     other header items hide) with a Cancel button. */
+  .zt-header > .zt-header-actions {
+    margin-left: auto;
+  }
+  /* No room for the Notes and Settings buttons: Notes opens from the drawer,
+     Settings from the profile menu. */
+  .zt-header .zt-hbtn-page {
+    display: none;
+  }
+  .zt-header:not([data-search-expanded]) > [data-global-search] {
+    display: none;
+  }
+  .zt-header .zt-search-toggle {
+    display: flex;
+  }
+  .zt-header[data-search-expanded]
+    > :not([data-global-search]):not(.zt-search-cancel) {
+    display: none !important;
+  }
+  .zt-header[data-search-expanded] > .zt-search-cancel {
+    display: flex;
+    flex-shrink: 0;
+    align-items: center;
+    height: 2.75rem;
+    padding: 0 6px;
+    color: #0070c9;
+    cursor: pointer;
+    background: 0 0;
+    border: 0;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 500;
+  }
+  .zt-header[data-search-expanded] > .zt-search-cancel:hover {
+    color: #005a9e;
+  }
+  .zt-aside .zt-notes-entry {
+    display: flex;
+    flex-shrink: 0;
+    margin-top: auto;
+  }
+  /* Dashboard stat cards: a bit more compact. */
+  .zt-dashboard-stats {
+    gap: 0.5rem;
+  }
+  .zt-dashboard-stats > div {
+    min-height: 3.5rem;
+    padding: 0.625rem 0.75rem;
+  }
+  .zt-dashboard-stats > div > span:first-child {
+    font-size: 22px;
+    line-height: 26px;
+  }
+  .zt-dashboard-stats > div > span:last-child {
+    line-height: 1.3;
+  }
+  /* Task names wrap to at most two lines. */
+  .zt-prow .zt-name,
+  .zt-mrow .zt-name,
+  .zt-card-name > span.text-ellipsis {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    max-height: 2.7em;
+    line-height: 1.35;
+    overflow: hidden;
+  }
+  /* Status circle: a 32px hit area, the circle stays where it was. */
+  .zt-prow > :nth-child(3) > .zt-cell:first-child,
+  .zt-mrow > span:nth-child(2) > .zt-cell:first-child,
+  .zt-card-name > .zt-cell:first-child {
+    width: 2rem;
+    height: 2rem;
+    min-height: 2rem;
+    margin-left: -9px;
+  }
+  /* Dashboard Priority List: line 1 handle · # · status · name · ⋯,
+     line 2 (under the name) priority and due date. */
+  .zt-prow {
+    grid-template-columns: 1rem 1.25rem auto minmax(0, 1fr) 2.5rem;
+    column-gap: 0.375rem;
+    row-gap: 0;
+    min-height: 0;
+    padding: 0.375rem 0.5rem;
+  }
+  .zt-prow > :nth-child(3) {
+    grid-area: 1/3/2/5;
+    max-width: 100%;
+  }
+  .zt-prow > :nth-child(4) {
+    grid-area: 2/3;
+    margin-left: 31px;
+  }
+  .zt-prow > :nth-child(5) {
+    grid-area: 2/4;
+    justify-self: start;
+    margin-left: 2px;
+  }
+  .zt-prow > :nth-child(6) {
+    grid-area: 1/5;
+    justify-self: end;
+  }
+  .zt-prow > :nth-child(4) .zt-cell,
+  .zt-prow > :nth-child(5) .zt-cell {
+    height: 2rem;
+    min-height: 2rem;
+  }
+  /* Dashboard My Tasks: name on line 1, priority flag + due date below it. */
+  .zt-mrow {
+    grid-template-columns: auto minmax(0, 1fr);
+    column-gap: 0.375rem;
+    row-gap: 0;
+    min-height: 0;
+    padding: 0.25rem 0.5rem 0.25rem 2rem;
+  }
+  .zt-mrow > span:nth-child(2) {
+    grid-column: 1/-1;
+  }
+  .zt-mrow > :nth-child(3) {
+    grid-area: 2/1;
+    margin-left: 26px;
+  }
+  .zt-mrow > :nth-child(4) {
+    grid-area: 2/2;
+  }
+  .zt-mrow > :nth-child(3).zt-cell,
+  .zt-mrow > :nth-child(4).zt-cell {
+    height: 2rem;
+    min-height: 2rem;
+  }
+  /* Task list rows: a compact card. Line 1 status · (↳) · name · subtasks
+     · ⋯; line 2 under the name: priority, due date, department and the
+     assignee on the right. No field labels (the buttons have aria-labels). */
+  .zt-task-card {
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    column-gap: 0.25rem;
+    row-gap: 0;
+    align-items: center;
+    padding: 0.375rem 0.5rem 0.375rem 0.75rem;
+  }
+  .zt-task-card .zt-card-name {
+    grid-area: 1/1/2/-1;
+    min-height: 2.25rem;
+    padding-right: 2.5rem;
+  }
+  .zt-task-card .zt-card-field {
+    flex-direction: row;
+    align-items: center;
+    gap: 0;
+  }
+  .zt-task-card .zt-card-field:before {
+    content: none;
+    display: none;
+  }
+  .zt-task-card .zt-card-field > button {
+    white-space: nowrap;
+    height: 2rem;
+    min-height: 2rem;
+    margin-left: 0;
+    padding: 0 6px;
+  }
+  .zt-task-card .zt-card-field[data-field-label="Priority"] {
+    grid-area: 2/1;
+    margin-left: calc(var(--zt-task-indent, 0rem) + 25px);
+  }
+  .zt-task-card .zt-card-field[data-field-label="Due date"] {
+    grid-area: 2/2;
+  }
+  .zt-task-card .zt-card-field[data-field-label="Department"] {
+    grid-area: 2/3;
+    justify-self: start;
+    max-width: 100%;
+    overflow: hidden;
+  }
+  .zt-task-card .zt-card-field[data-field-label="Department"] > button {
+    padding: 0 2px;
+  }
+  .zt-task-card .zt-card-field[data-field-label="Assignee"] {
+    grid-area: 2/4;
+    justify-self: end;
+  }
+  .zt-task-card .zt-card-field[data-field-label="Assignee"] > button {
+    padding: 0 3px;
+  }
+  .zt-task-card .zt-card-field .zt-dchip {
+    display: block;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    height: 22px;
+    min-height: 0;
+    line-height: 22px;
+  }
+  .zt-task-card .zt-dempty {
+    font-size: 12px;
+  }
+  .zt-task-card .zt-card-menu {
+    min-width: 2.25rem;
+    min-height: 2.25rem;
+    top: 0.375rem;
+    right: 0.25rem;
+  }
+  /* Inline "Add task" row: name, then priority · due · assignee, then
+     Cancel / Save. */
+  .zt-inline-task.grid {
+    grid-template-columns: auto auto minmax(0, 1fr);
+    column-gap: 0.25rem;
+    row-gap: 0.5rem;
+    padding: 0.5rem 0.75rem;
+  }
+  .zt-inline-task.grid > :nth-child(2) {
+    grid-area: 2/3;
+    justify-self: end;
+  }
+  .zt-inline-task.grid > :nth-child(3) {
+    grid-area: 2/1;
+    margin-left: 25px;
+  }
+  .zt-inline-task.grid > :nth-child(4) {
+    grid-area: 2/2;
+  }
+  .zt-inline-task.grid > :last-child {
+    grid-area: 3/1/4/-1;
+  }
+  /* Task toolbar: row 1 view / Group / Filter / Subtasks / Completed scrolls
+     sideways instead of wrapping; row 2 search + Create task. */
+  .zt-page-tasklist > div:first-child {
+    row-gap: 0.75rem;
+  }
+  .zt-filter-bar {
+    scrollbar-width: none;
+    width: 100%;
+    padding-bottom: 0;
+  }
+  .zt-filter-bar::-webkit-scrollbar,
+  .zt-settings-nav::-webkit-scrollbar {
+    display: none;
+  }
+  .zt-task-search-actions {
+    flex-wrap: nowrap;
+  }
+  .zt-task-search-actions > label {
+    flex: 1 1 auto;
+  }
+  /* Board: one column per screen with a peek of the next; cards scroll
+     inside their column so its header stays at the top. */
+  .zt-page > .zt-board {
+    flex: 1 1 0;
+    min-height: 22rem;
+    gap: 0.625rem;
+  }
+  .zt-bcol {
+    width: calc(100vw - 56px);
+  }
+  .zt-page .zt-board .zt-bcol > .zt-scroll {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    gap: 0.625rem;
+    padding: 0 0.5rem 0.75rem;
+  }
+  /* Settings section tabs: no scrollbar; a fade on the right shows more. */
+  .zt-settings-nav {
+    scrollbar-width: none;
+    padding-right: 1.5rem;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 1.75rem), #0000);
+    mask-image: linear-gradient(to right, #000 calc(100% - 1.75rem), #0000);
+  }
+}
+@media (max-width: 380px) {
+  .zt-create-task .zt-create-full {
+    display: none;
+  }
+  .zt-create-task .zt-create-short {
+    display: inline;
+  }
+  .zt-create-task {
+    padding: 0 12px;
+  }
+}
+@media (max-width: 767px) and (pointer: coarse) {
+  .zt-prow .zt-grip,
+  .zt-mrow .zt-grip {
+    min-height: 2.25rem;
+  }
+  .zt-header[data-search-expanded] > .zt-search-cancel {
+    min-width: 2.75rem;
+  }
+}
+/* Phone layout: task detail, dialogs, inbox, tables, menus (≤767px). The
+   phone-only controls (Details | Activity switch, back arrow) are hidden
+   elsewhere, so tablet and desktop look unchanged. */
+.zt-task-phone-tabs,
+.zt-xcl-back {
+  display: none;
+}
+@media (max-width: 767px) {
+  /* Task detail header: one row — back, project, task options. */
+  .zt-task-topbar {
+    flex-wrap: nowrap;
+    gap: 0.25rem;
+    min-height: 3.25rem;
+    padding: max(0.375rem, env(safe-area-inset-top)) 0.5rem 0.375rem;
+  }
+  .zt-task-topbar > .zt-xcl {
+    order: -1;
+  }
+  .zt-task-topbar > .zt-task-act-toggle {
+    display: none;
+  }
+  .zt-task-topbar > .zt-task-more {
+    order: 1;
+  }
+  .zt-xcl-x {
+    display: none;
+  }
+  .zt-xcl-back {
+    display: block;
+  }
+  .zt-task-topbar > .zt-task-breadcrumb {
+    flex: 1 1 0;
+    order: 0;
+  }
+  .zt-task-breadcrumb ol {
+    flex-wrap: nowrap;
+  }
+  .zt-task-breadcrumb li:not(.zt-crumb-phone),
+  .zt-task-breadcrumb .zt-crumb-phone > svg {
+    display: none;
+  }
+  .zt-task-breadcrumb .zt-crumb-phone .zt-breadcrumb-link {
+    color: #374151;
+    white-space: nowrap;
+    overflow-wrap: normal;
+    text-overflow: ellipsis;
+    overflow: hidden;
+    font-weight: 500;
+    font-size: 12px;
+  }
+  /* Details | Activity switch under the task name. */
+  .zt-task-phone-tabs {
+    box-sizing: border-box;
+    background: #f1f3f5;
+    border-radius: 8px;
+    gap: 2px;
+    height: 2.5rem;
+    padding: 2px;
+    display: flex;
+  }
+  .zt-task-phone-tabs > button {
+    color: #6b7280;
+    cursor: pointer;
+    background: 0 0;
+    border: 0;
+    border-radius: 6px;
+    flex: 1;
+    justify-content: center;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 0 12px;
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    display: flex;
+  }
+  .zt-task-phone-tabs > button[aria-selected="true"] {
+    color: #111827;
+    background: #fff;
+    font-weight: 600;
+    box-shadow: 0 1px 2px #11182714;
+  }
+  .zt-task-phone-count {
+    box-sizing: border-box;
+    color: #374151;
+    background: #e5e7eb;
+    border-radius: 9px;
+    justify-content: center;
+    align-items: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    font-size: 11px;
+    font-weight: 700;
+    display: flex;
+  }
+  .zt-task-phone-tabs > button[aria-selected="true"] .zt-task-phone-count {
+    color: #0060ad;
+    background: #e6f4ff;
+  }
+  /* Details: tighter label / value rows. */
+  .zt-task-detail .zt-task-body {
+    gap: 1rem;
+  }
+  .zt-task-detail .zt-task-fields {
+    gap: 0.125rem !important;
+  }
+  .zt-task-detail .zt-task-field {
+    grid-template-columns: minmax(6.25rem, 0.75fr) minmax(0, 1.5fr) !important;
+    gap: 0.5rem;
+    min-height: 2.5rem;
+  }
+  .zt-task-detail .zt-task-field > span:first-child {
+    gap: 8px;
+    font-size: 13px;
+  }
+  .zt-task-detail[data-phone-tab="details"] .zt-task-activity {
+    display: none;
+  }
+  /* Activity: the comments fill the screen, the composer stays at the bottom. */
+  .zt-task-detail[data-phone-tab="activity"] .zt-task-layout {
+    flex-direction: column;
+    padding-bottom: 0;
+    display: flex;
+    overflow: hidden;
+  }
+  .zt-task-detail[data-phone-tab="activity"] .zt-task-body {
+    flex: none;
+    gap: 0.75rem;
+    padding-bottom: 0.75rem !important;
+  }
+  .zt-task-detail[data-phone-tab="activity"]
+    .zt-task-body
+    > :not(.zt-title):not(.zt-task-phone-tabs) {
+    display: none !important;
+  }
+  .zt-task-detail[data-phone-tab="activity"] .zt-task-activity {
+    background: #fafbfc;
+    border-top: 1px solid #eef0f3;
+    flex: auto;
+    min-height: 0;
+  }
+  .zt-task-activity-head {
+    display: none;
+  }
+  .zt-task-detail .zt-task-activity [data-activity-scroll] {
+    overscroll-behavior: contain;
+    max-height: none;
+    padding: 12px var(--zt-gutter);
+  }
+  .zt-task-composer {
+    padding: 0.5rem var(--zt-gutter) max(0.5rem, env(safe-area-inset-bottom));
+    background: #fff;
+  }
+  .zt-composer-hint {
+    display: none;
+  }
+
+  /* Create task: a full-screen sheet; header and footer stay put. */
+  .zt-modal.zt-create-task {
+    box-shadow: none;
+    border: 0;
+    border-radius: 0;
+    width: 100%;
+    max-width: none;
+    height: 100dvh;
+    max-height: none;
+    overflow: hidden;
+    inset: 0 !important;
+    transform: none !important;
+  }
+  .zt-ct-head {
+    height: auto;
+    min-height: 3.5rem;
+    padding: max(0.5rem, env(safe-area-inset-top)) 0.5rem 0.5rem var(--zt-gutter);
+  }
+  .zt-create-task > .zt-scroll {
+    overscroll-behavior: contain;
+    padding-top: 1rem;
+    padding-bottom: 1.5rem;
+  }
+  .zt-ct-chips {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    display: grid;
+  }
+  .zt-ct-chips > button {
+    justify-content: flex-start;
+    width: 100%;
+    min-width: 0;
+    min-height: 2.75rem;
+    overflow: hidden;
+  }
+  .zt-ct-linkrow {
+    flex-direction: column;
+  }
+  .zt-ct-linkrow > input {
+    width: 100%;
+    height: 2.75rem;
+  }
+  .zt-ct-foot {
+    height: auto;
+    padding: 0.75rem var(--zt-gutter) max(0.75rem, env(safe-area-inset-bottom));
+  }
+  .zt-ct-foot > span:first-child {
+    display: none;
+  }
+  .zt-ct-foot > div {
+    flex: 1;
+  }
+  .zt-ct-foot > div > button {
+    flex: 1;
+    height: 2.75rem;
+  }
+
+  /* Other dialogs: inside the screen, scroll inside, roomy buttons. */
+  .zt-fluid-dialog:not(.zt-popover):not(.zt-create-task) {
+    max-width: min(100%, calc(100vw - 24px));
+    max-height: calc(
+      100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom)
+    );
+    overflow-y: auto;
+  }
+  .zt-fluid-dialog:not(.zt-popover)
+    button:not(.zt-icon):is([class*="[height:3"], [class*="h-8"], [class*="h-9"]),
+  .zt-modal button:not(.zt-icon)[class*="[height:3"] {
+    min-height: 2.5rem;
+  }
+  [data-zt-lightbox] {
+    padding: calc(60px + env(safe-area-inset-top)) 12px
+      max(12px, env(safe-area-inset-bottom)) !important;
+  }
+  [data-zt-lightbox] > div:first-child {
+    top: max(12px, env(safe-area-inset-top));
+  }
+  [data-zt-lightbox] > div:first-child > * {
+    width: 40px;
+    height: 40px;
+  }
+
+  /* Inbox list: compact read / Clear buttons beside the message. */
+  .zt-inbox-tabs {
+    scrollbar-width: none;
+    flex-shrink: 1;
+    gap: 1.25rem;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+  .zt-inbox-tabs::-webkit-scrollbar,
+  .zt-team-tabs::-webkit-scrollbar {
+    display: none;
+  }
+  .zt-inbox-tabs > button {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .zt-inbox-toolbar > div:last-child {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    margin-left: auto;
+  }
+  .zt-inbox-note > :nth-child(3) {
+    grid-column: 2/3;
+  }
+  .zt-inbox-note .zt-actions {
+    grid-area: 2/3;
+    align-self: center;
+    gap: 4px;
+  }
+  .zt-inbox-note .zt-actions > button {
+    justify-content: center;
+    width: 2.25rem;
+    min-width: 2.25rem;
+    height: 2.25rem;
+    min-height: 2.25rem;
+    padding: 0;
+  }
+  .zt-clear-label {
+    display: none;
+  }
+  /* Inbox thread: full screen, back button on top, reply box at the bottom. */
+  .zt-inbox-thread {
+    z-index: 30;
+    box-sizing: border-box;
+    background: #fff;
+    gap: 0.75rem;
+    padding: max(0.5rem, env(safe-area-inset-top)) var(--zt-gutter) 0;
+    position: fixed;
+    inset: 0;
+  }
+  .zt-inbox-thread-nav {
+    align-items: center;
+  }
+  .zt-inbox-thread-main {
+    flex: 1;
+    gap: 0.75rem;
+    min-height: 0;
+  }
+  .zt-inbox-thread-header > div:last-child > button {
+    min-width: 2.5rem;
+    padding: 0 10px;
+    justify-content: center;
+  }
+  .zt-page .zt-inbox-thread .zt-inbox-thread-scroll {
+    overscroll-behavior: contain;
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+    overflow-y: auto;
+  }
+  .zt-inbox-thread .zt-comment {
+    padding: 14px 16px;
+  }
+  .zt-inbox-composer {
+    margin-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  }
+
+  /* Week tables (Timesheet, Workload, Team): the task / person column stays
+     on the left, day columns scroll sideways and snap. */
+  .zt-week-scroll {
+    --zt-week-first: 150px;
+    scroll-snap-type: x mandatory;
+    scroll-padding-left: var(--zt-week-first);
+    overscroll-behavior-x: contain;
+  }
+  .zt-week-scroll > * {
+    min-width: 0;
+  }
+  .zt-week-scroll > :not(.zt-week-grid):not(.zt-week-group) {
+    box-sizing: border-box;
+    width: 100%;
+    position: sticky;
+    left: 0;
+  }
+  .zt-week-scroll > .zt-week-grid,
+  .zt-week-scroll > .zt-week-group {
+    width: max-content;
+    min-width: 100%;
+  }
+  .zt-week-grid {
+    grid-template-columns:
+      var(--zt-week-first) repeat(var(--zt-days, 7), var(--zt-day-w, 76px))
+      var(--zt-week-total, 84px) !important;
+  }
+  .zt-week-grid > :first-child {
+    z-index: 1;
+    box-sizing: border-box;
+    background: #fff;
+    min-width: 0;
+    padding-left: 12px;
+    padding-right: 8px;
+    position: sticky;
+    left: 0;
+    overflow: hidden;
+    box-shadow: 1px 0 #e5e7eb;
+  }
+  .zt-week-head > :first-child {
+    z-index: 3;
+  }
+  .zt-week-head > :not(:first-child) {
+    scroll-snap-align: start;
+    min-width: 0;
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+  .zt-week-sub > :first-child {
+    background: #fafbfc;
+    padding-left: 24px;
+  }
+  .zt-week-grid > :not(:first-child) {
+    min-width: 0;
+  }
+  .zt-tsc .zt-tsclock {
+    display: none;
+  }
+  .zt-tsc .zt-tscell {
+    padding: 0 10px;
+  }
+  .zt-week-toolbar {
+    row-gap: 0.5rem;
+  }
+  .zt-week-controls {
+    flex-wrap: nowrap;
+    width: 100%;
+  }
+  .zt-week-controls > button {
+    flex-shrink: 0;
+  }
+  .zt-week-controls > button:not(.zt-icon):not(.zt-btn) {
+    flex-shrink: 1;
+    min-width: 0;
+    margin-left: 0;
+    padding: 0 6px;
+    overflow: hidden;
+    font-size: 15px;
+  }
+  .zt-week-controls > .zt-btn {
+    margin-left: auto;
+    padding: 0 10px;
+  }
+  /* Team tabs scroll sideways; the right edge fades out. */
+  .zt-team-tabs {
+    gap: 1.25rem;
+    -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), #0000);
+    mask-image: linear-gradient(90deg, #000 calc(100% - 24px), #0000);
+    padding-right: 24px;
+  }
+}
+/* Time report (Team → Time report): fewer columns than the
+   week tables, so tablets need less sideways room. */
+@media (min-width: 768px) and (max-width: 1023px) {
+  .zt-report-table .zt-week-scroll > * {
+    min-width: 44rem;
+  }
+}
+/* Time report on phones: controls wrap onto their own rows, the period name
+   shrinks, the table keeps its person / project column on the left. */
+@media (max-width: 767px) {
+  .zt-report-period {
+    flex-shrink: 1;
+    min-width: 0;
+    margin-left: 0 !important;
+    padding: 0 6px !important;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 15px !important;
+  }
+  .zt-report-filters > div {
+    width: 100%;
+  }
+  .zt-report-filters .zt-filter-bar > div {
+    max-width: 100%;
+  }
+  .zt-report-table .zt-week-scroll {
+    --zt-week-first: 160px;
+  }
+  .zt-page-timesheet .zt-week-toolbar > div:last-child {
+    flex-wrap: wrap;
+    row-gap: 0.5rem;
+  }
+}
+/* Touch screens: comfortable tap targets in task detail, inbox and dialogs. */
+@media (max-width: 767px) and (pointer: coarse) {
+  .zt-like,
+  .zt-creply {
+    min-height: 36px;
+  }
+  .zt-creply {
+    min-width: 36px;
+  }
+  .zt-task-detail .zt-reply-quote,
+  .zt-inbox-thread .zt-reply-quote {
+    min-height: 36px;
+  }
+  .zt-task-phone-tabs {
+    height: 2.75rem;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .zt-aside {
+    transition: none;
+  }
+}
+.zt-loading-logo {
+  animation: 1.6s ease-in-out infinite zt-logo-breathe;
+}
+@keyframes zt-logo-breathe {
+  0%,
+  to {
+    opacity: 0.75;
+    transform: scale(0.94);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .zt-loading-logo {
+    animation: none;
+  }
+}
+html,
+body,
+#root {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+}
+button,
+input,
+textarea,
+select {
+  font-family: Inter, system-ui, sans-serif;
+}
+button:disabled {
+  cursor: default;
+}
+*,
+:before,
+:after {
+  box-sizing: border-box;
+}
+::selection {
+  background: #d6ecff;
+}
+/* Workspace switcher (top of the sidebar) — same look as the account switcher. */
+.zt-ws-switcher,
+.zt-ws-static {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 240px;
+  display: flex;
+}
+.zt-ws-static {
+  align-items: center;
+  gap: 10px;
+  height: 44px;
+  padding: 0 4px;
+}
+.zt-ws-trigger {
+  color: #111827;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  background: 0 0;
+  border: 1px solid #0000;
+  border-radius: 8px;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 44px;
+  padding: 0 8px 0 5px;
+  display: flex;
+}
+.zt-ws-trigger:hover {
+  background: #f1f3f5;
+}
+.zt-ws-trigger[aria-expanded="true"] {
+  background: #f1f3f5;
+}
+.zt-ws-trigger:focus-visible,
+.zt-ws-option:focus-visible {
+  outline-offset: 1px;
+  outline: 2px solid #0091ff;
+}
+.zt-ws-logo {
+  color: #0060ad;
+  background: #e6f4ff;
+  border-radius: 50%;
+  flex-shrink: 0;
+  justify-content: center;
+  align-items: center;
+  width: 32px;
+  height: 32px;
+  font-size: 12px;
+  font-weight: 700;
+  display: flex;
+  overflow: hidden;
+}
+.zt-ws-logo img {
+  object-fit: cover;
+  width: 100%;
+  height: 100%;
+}
+.zt-ws-name {
+  flex-direction: column;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+  display: flex;
+}
+.zt-ws-name strong {
+  color: #111827;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+}
+.zt-ws-name span {
+  color: #6b7280;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  overflow: hidden;
+}
+.zt-ws-chevron {
+  color: #6b7280;
+  flex-shrink: 0;
+}
+.zt-ws-menu {
+  z-index: 110;
+  color: #111827;
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  flex-direction: column;
+  gap: 2px;
+  width: 280px;
+  max-width: calc(100vw - 16px);
+  padding: 6px;
+  font:
+    13px/1.4 Inter,
+    system-ui,
+    sans-serif;
+  display: flex;
+  position: absolute;
+  box-shadow: 0 12px 32px #11182724;
+}
+.zt-ws-title {
+  color: #6b7280;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 8px 10px 6px;
+  font-size: 10px;
+  font-weight: 600;
+}
+.zt-ws-option {
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  background: 0 0;
+  border: 0;
+  border-radius: 8px;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 6px 10px;
+  display: flex;
+}
+/* Same greys as the sidebar: hover, and the current workspace like an active nav item. */
+.zt-ws-option:hover {
+  background: #f3f4f6;
+}
+.zt-ws-option[aria-checked="true"] {
+  background: #f1f3f5;
+}
+.zt-ws-option .zt-ws-name strong {
+  font-size: 13px;
+}
+.zt-ws-option .zt-ws-name span {
+  font-size: 11px;
+}
+.zt-ws-tile {
+  color: #0060ad;
+  background: #e6f4ff;
+  border-radius: 8px;
+  flex-shrink: 0;
+  justify-content: center;
+  align-items: center;
+  width: 32px;
+  height: 32px;
+  font-size: 12px;
+  font-weight: 700;
+  display: flex;
+  overflow: hidden;
+}
+.zt-ws-tile img {
+  object-fit: cover;
+  width: 100%;
+  height: 100%;
+}
+.zt-ws-sep {
+  background: #f3f4f6;
+  height: 1px;
+  margin: 4px 0;
+}
+.zt-ws-action {
+  color: #374151;
+  min-height: 36px;
+}
+.zt-ws-action svg {
+  color: #6b7280;
+  flex-shrink: 0;
+}
+.zt-ws-action:hover {
+  background: #f1f3f5;
+}
+/* Sidebar top row (workspace, collapse button). Desktop: as tall as the
+   header beside it, with the same bottom border, so the line runs across.
+   Collapsed rail: the workspace logo in that band, the expand button right
+   under the line. */
+@media (min-width: 1024px) {
+  .zt-brand {
+    box-sizing: border-box;
+    flex-shrink: 0;
+    height: 64px;
+    margin: -12px -12px -4px;
+    padding: 0 12px;
+    border-bottom: 1px solid #eef0f3;
+  }
+  /* Collapsed rail: just the expand button, centred in the 64px band. */
+  .zt-collapsed .zt-brand {
+    justify-content: center;
+  }
+  .zt-collapsed .zt-brand > :not(.zt-toggle) {
+    display: none;
+  }
+}
+.zt-collapsed .zt-ws-chevron {
+  display: none;
+}
+.zt-collapsed .zt-ws-trigger,
+.zt-collapsed .zt-ws-static {
+  flex: none;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+}
+
+/* Running timer: header pill, Timesheet row button (shown on row hover, and
+   always while it's this task's timer). */
+/* Task detail Time log: the value only takes its own width, so the timer
+   button / pill sits right after it inside the column. */
+.zt-time-field.zt-timelog-field {
+  width: auto;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+/* Settings save bar slides up when something changes. */
+.zt-savebar-card {
+  animation: zt-savebar-in 0.18s ease-out;
+}
+@keyframes zt-savebar-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .zt-savebar-card {
+    animation: none;
+  }
+}
+.zt-timelog:hover {
+  background: #f3f4f6;
+}
+.zt-timelog .zt-time-field:hover {
+  background: transparent;
+}
+.zt-timer-start:hover {
+  background: #6b7280;
+}
+.zt-timer-open:hover {
+  background: #f3f4f6;
+}
+.zt-tsplay {
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+.zt-row:hover .zt-tsplay,
+.zt-tsplay:focus-visible,
+.zt-tsplay[data-active] {
+  opacity: 1;
+}
+@media (hover: none) {
+  .zt-tsplay {
+    opacity: 1;
+  }
+}
+/* Running timer on phones (≤767px): the header shows just the clock (tap it to
+   open the task, which has Pause / Stop); room for the Timesheet row button. */
+@media (max-width: 767px) {
+  .zt-timer-pill {
+    height: 2.5rem;
+    padding: 0 2px;
+  }
+  .zt-timer-pill .zt-timer-name,
+  .zt-timer-pill .zt-timer-ctl {
+    display: none;
+  }
+  .zt-timer-pill .zt-timer-open {
+    height: 2.25rem;
+    padding: 0 6px;
+  }
+  .zt-task-field:has(.zt-timer-ctls) .zt-time-field {
+    flex-shrink: 1;
+  }
+  .zt-page-timesheet .zt-week-grid {
+    --zt-week-total: 116px;
+  }
+  .zt-tstotal {
+    padding-right: 10px !important;
+  }
 }
