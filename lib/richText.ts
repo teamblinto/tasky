@@ -1,0 +1,237 @@
+// Rich text for comments, notes and descriptions: the sanitiser allow-list,
+// Markdown import and plain-text extraction. Port of the prototype's
+// lib/richText.js; outputs are equal on the same inputs (tested against it).
+// The DOM-only helper (isRichTextNodeEmpty) moves with the editor in Phase 8.
+import sanitizeHtml from "sanitize-html";
+
+/** http(s) and mailto links only, with no spaces or control characters; else "". */
+export function safeUrl(value: unknown): string {
+  const url = String(value || "").trim();
+  return /^(https?:|mailto:)/i.test(url) && !/[\u0000- ]/.test(url) ? url : "";
+}
+
+/**
+ * Image sources: data URLs (png, jpeg, gif or webp only), or https; else "".
+ * Phase 7 (R7) stops new content using data URLs; the sanitiser keeps the
+ * prototype's behaviour until then.
+ */
+export function safeImageSrc(value: unknown): string {
+  const src = String(value || "").trim();
+  if (/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(src)) return src;
+  if (/^https:/i.test(src) && !/[\u0000- ]/.test(src)) return src;
+  return "";
+}
+
+const ALIGNABLE_TAGS = new Set(["p", "h1", "h2", "h3", "h4", "ul", "ol", "li", "blockquote", "pre"]);
+
+const HTML_ESCAPES: Record<string, string> = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+
+export const escapeHtml = (value: unknown) => String(value ?? "").replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
+
+/** The prototype's allow-list: the only markup comments, notes and descriptions may hold. */
+export function sanitizeRichHtml(html: unknown): string {
+  return sanitizeHtml(String(html || ""), {
+    allowedTags: [
+      "p", "h1", "h2", "h3", "h4", "ul", "ol", "li", "blockquote", "pre", "code", "hr",
+      "b", "strong", "i", "em", "u", "s", "strike", "del", "a", "br", "span", "img",
+    ],
+    allowedAttributes: {
+      "*": ["data-align", "data-indent"],
+      a: ["href", "target", "rel"],
+      ul: ["class"],
+      li: ["data-done"],
+      span: ["data-mention-uid", "contenteditable", "class"],
+      img: ["src", "alt", "width", "height"],
+    },
+    allowedSchemes: ["http", "https", "mailto"],
+    allowedSchemesByTag: { img: ["data", "https"] },
+    allowProtocolRelative: false,
+    exclusiveFilter: (frame) => frame.tag === "img" && !frame.attribs.src,
+    parseStyleAttributes: false,
+    transformTags: {
+      "*": (tagName, attribs) => {
+        let tag = tagName;
+        const out: Record<string, string> = {};
+        if (tag === "div") tag = "p";
+        if (ALIGNABLE_TAGS.has(tag)) {
+          if (/^(center|right)$/.test(attribs["data-align"] || "")) out["data-align"] = attribs["data-align"];
+          if (/^[1-6]$/.test(attribs["data-indent"] || "")) out["data-indent"] = attribs["data-indent"];
+        }
+        if (tag === "ul" && attribs.class === "zt-check") out.class = "zt-check";
+        if (tag === "li" && Object.hasOwn(attribs, "data-done")) out["data-done"] = "1";
+        if (tag === "a") {
+          const href = safeUrl(attribs.href);
+          if (href) out.href = href;
+          out.target = "_blank";
+          out.rel = "noopener noreferrer";
+        }
+        if (tag === "img") {
+          const src = safeImageSrc(attribs.src);
+          if (src) out.src = src;
+          out.alt = String(attribs.alt || "").slice(0, 200);
+          for (const dim of ["width", "height"]) {
+            if (/^\d{1,4}$/.test(attribs[dim] || "")) out[dim] = attribs[dim];
+          }
+        }
+        if (tag === "span" && /^[\w-]{1,128}$/.test(attribs["data-mention-uid"] || "")) {
+          out["data-mention-uid"] = attribs["data-mention-uid"];
+          out.contenteditable = "false";
+          out.class = "zt-mention";
+        } else if (tag === "span") {
+          // Not an allowed tag: the sanitiser drops it and keeps its text.
+          tag = "zt-unwrapped";
+        }
+        return { tagName: tag, attribs: out };
+      },
+    },
+  });
+}
+
+/** Inline Markdown: `code`, [text](url), bare URLs, **bold**, ~~strike~~, *italic*. */
+function renderInlineMarkdown(text: string): string {
+  // Code spans and links are replaced by \u0001n\u0001 placeholders first, so
+  // the emphasis rules can't reach inside them.
+  const held: string[] = [];
+  const hold = (html: string) => {
+    held.push(html);
+    return `\u0001${held.length - 1}\u0001`;
+  };
+  let out = String(text).replace(
+    /`([^`]+)`|\[([^\]]+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)/g,
+    (_m, code: string | undefined, label: string, href: string) =>
+      code != null
+        ? hold(`<code>${escapeHtml(code)}</code>`)
+        : hold(`<a href="${escapeHtml(safeUrl(href))}">${escapeHtml(label)}</a>`),
+  );
+  out = out.replace(/https?:\/\/[^\s<>]+/g, (url) => hold(`<a href="${escapeHtml(url)}">${escapeHtml(url)}</a>`));
+  out = escapeHtml(out)
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/~~([^~]+)~~/g, "<s>$1</s>")
+    .replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  return out.replace(/\u0001(\d+)\u0001/g, (_m, i: string) => held[Number(i)]);
+}
+
+/** Markdown (headings, lists, checklists, quotes, code blocks, rules) to sanitised HTML. */
+export function markdownToHtml(markdown: unknown): string {
+  const lines = String(markdown || "").replace(/\r/g, "").split("\n");
+  const html: string[] = [];
+  let list: "ul" | "ol" | "check" | null = null;
+  const closeList = () => {
+    if (list) {
+      html.push(`</${list === "check" ? "ul" : list}>`);
+      list = null;
+    }
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    let m: RegExpExecArray | null;
+    if (/^```/.test(line)) {
+      closeList();
+      const code: string[] = [];
+      while (++i < lines.length && !/^```/.test(lines[i])) code.push(lines[i]);
+      html.push(`<pre>${escapeHtml(code.join("\n"))}</pre>`);
+    } else if ((m = /^(#{1,4})\s+(.*)$/.exec(line))) {
+      closeList();
+      html.push(`<h${m[1].length}>${renderInlineMarkdown(m[2])}</h${m[1].length}>`);
+    } else if (/^\s*(---|\*\*\*)\s*$/.test(line)) {
+      closeList();
+      html.push("<hr>");
+    } else if ((m = /^>\s?(.*)$/.exec(line))) {
+      closeList();
+      html.push(`<blockquote>${renderInlineMarkdown(m[1])}</blockquote>`);
+    } else if ((m = /^\s*(?:[-*]\s+)?\[( |x)\]\s+(.*)$/i.exec(line))) {
+      if (list !== "check") {
+        closeList();
+        html.push('<ul class="zt-check">');
+        list = "check";
+      }
+      html.push(`<li${m[1].toLowerCase() === "x" ? ' data-done="1"' : ""}>${renderInlineMarkdown(m[2])}</li>`);
+    } else if ((m = /^\s*([-*]|\d+\.)\s+(.*)$/.exec(line))) {
+      const kind = /^\d/.test(m[1]) ? "ol" : "ul";
+      if (list !== kind) {
+        closeList();
+        html.push(`<${kind}>`);
+        list = kind;
+      }
+      html.push(`<li>${renderInlineMarkdown(m[2])}</li>`);
+    } else {
+      closeList();
+      if (line.trim()) html.push(`<p>${renderInlineMarkdown(line)}</p>`);
+    }
+  }
+  closeList();
+  return sanitizeRichHtml(html.join(""));
+}
+
+// Recent results by input. Views call these for every comment, note and
+// description on each render, mostly with the same strings. Bounded by size
+// as well as count; big entries (embedded images) are kept apart so they
+// never push out the small ones.
+const CACHE_MAX_ENTRIES = 500;
+const CACHE_MAX_CHARS = 4_000_000;
+const CACHE_BIG_CHARS = 200_000;
+const CACHE_BIG_ENTRIES = 6;
+
+type Bucket<V> = { map: Map<string, V>; chars: number; maxEntries: number; maxChars: number };
+
+function cachedByText<V>(fn: (text: string) => V): (input: unknown) => V {
+  const small: Bucket<V> = { map: new Map(), chars: 0, maxEntries: CACHE_MAX_ENTRIES, maxChars: CACHE_MAX_CHARS };
+  const big: Bucket<V> = { map: new Map(), chars: 0, maxEntries: CACHE_BIG_ENTRIES, maxChars: Infinity };
+  const size = (key: string, value: V) => key.length + (typeof value === "string" ? value.length : 0);
+  return (input) => {
+    const key = String(input || "");
+    const hit = small.map.has(key) ? small : big.map.has(key) ? big : null;
+    if (hit) {
+      const value = hit.map.get(key) as V;
+      hit.map.delete(key); // most recently used last
+      hit.map.set(key, value);
+      return value;
+    }
+    const value = fn(key);
+    const n = size(key, value);
+    if (n <= CACHE_MAX_CHARS) {
+      const bucket = n > CACHE_BIG_CHARS ? big : small;
+      bucket.map.set(key, value);
+      bucket.chars += n;
+      for (const [k, v] of bucket.map) {
+        if (bucket.map.size <= bucket.maxEntries && bucket.chars <= bucket.maxChars) break;
+        bucket.map.delete(k);
+        bucket.chars -= size(k, v);
+      }
+    }
+    return value;
+  };
+}
+
+/** Saved rich text (HTML, or older plain Markdown) as sanitised HTML. */
+export const toRichHtml = cachedByText((text) => {
+  if (!/<\/?[a-z][^>]*>/i.test(text)) return markdownToHtml(text);
+  const html = sanitizeRichHtml(text);
+  return html && !/<[a-z][^>]*>/i.test(html) ? `<p>${html}</p>` : html;
+});
+
+/** Plain text of rich text, with a space after each block and line break. */
+export const richTextToPlain = cachedByText((text) =>
+  sanitizeHtml(toRichHtml(text).replace(/<\/(?:p|h[1-4]|li|blockquote|pre)>|<br\s*\/?\s*>/gi, "$& "), {
+    allowedTags: [],
+    allowedAttributes: {},
+    textFilter: (t) => t,
+  })
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&#39;/g, "'")
+    .replace(/&quot;/g, '"'),
+);
+
+/** No text (other than spaces and zero-width ones), image or divider. */
+export const isRichTextEmpty = cachedByText((text) => {
+  const html = toRichHtml(text);
+  return (
+    !html
+      .replace(/<[^>]*>/g, "")
+      .replace(/[​ ]/g, "")
+      .trim() && !/<(hr|img)\b/.test(html)
+  );
+});
