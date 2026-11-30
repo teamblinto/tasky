@@ -37,7 +37,7 @@ jobs:
       # A throwaway CI database, not a secret.
       DATABASE_URL: postgres://tasky:tasky@localhost:5432/tasky_test
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           # vendor/tasky-app (the prototype) is a private repo: a read-only
@@ -85,7 +85,7 @@ jobs:
       DATABASE_URL: postgres://tasky:tasky@localhost:5432/tasky_e2e
       E2E_DATABASE_URL: postgres://tasky:tasky@localhost:5432/tasky_e2e
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           token: ${{ secrets.PROTOTYPE_REPO_TOKEN }}
