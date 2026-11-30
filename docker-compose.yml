@@ -1,0 +1,21 @@
+# Local Postgres 16 for development and tests (CI uses the same image as a
+# service). Data lives in a named volume; `docker compose down -v` wipes it.
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: tasky
+      POSTGRES_PASSWORD: tasky
+      POSTGRES_DB: tasky
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./scripts/lib/init-test-db.sql:/docker-entrypoint-initdb.d/init-test-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tasky -d tasky"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+volumes:
+  pgdata:
