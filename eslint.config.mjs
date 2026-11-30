@@ -14,6 +14,7 @@ const eslintConfig = defineConfig([
     "next-env.d.ts",
     // The prototype (read-only spec) and generated output.
     "vendor/**",
+    ".parity/**",
     "db/migrations/**",
     "playwright-report/**",
     "test-results/**",

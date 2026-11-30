@@ -1,0 +1,64 @@
+import { defineConfig, devices } from "@playwright/test";
+
+// Three servers: the prototype (parity reference), the new app's test build
+// (seeded through the DB) and the new app's production build (guards).
+// Pixel comparisons run when CI or PARITY_PIXELS=1 is set (implementation-
+// plan §5.2: one pinned Chromium on Linux in CI).
+const PROTOTYPE_URL = `http://127.0.0.1:${process.env.PROTOTYPE_PORT || 3200}`;
+const APP_URL = `http://127.0.0.1:${process.env.APP_PORT || 3100}`;
+const PROD_URL = `http://127.0.0.1:${process.env.PROD_PORT || 3300}`;
+
+export default defineConfig({
+  testDir: "./tests/e2e",
+  outputDir: "./test-results",
+  // Live prototype captures are written here at run time; never committed.
+  snapshotPathTemplate: "./.parity/live/{testFilePath}/{arg}{ext}",
+  fullyParallel: false,
+  workers: 1,
+  forbidOnly: !!process.env.CI,
+  retries: 0,
+  timeout: 60_000,
+  reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : [["list"]],
+  expect: {
+    // implementation-plan §5.2.
+    toHaveScreenshot: { maxDiffPixelRatio: 0.001, threshold: 0.1, animations: "disabled", caret: "hide" },
+  },
+  use: {
+    ...devices["Desktop Chrome"],
+    browserName: "chromium",
+    reducedMotion: "reduce",
+    timezoneId: "UTC",
+    locale: "en-US",
+    deviceScaleFactor: 1,
+  },
+  projects: [
+    { name: "parity", testMatch: /parity\/.*\.spec\.ts/, metadata: { PROTOTYPE_URL, APP_URL } },
+    { name: "guards", testMatch: /guards\/.*\.spec\.ts/, metadata: { APP_URL, PROD_URL } },
+  ],
+  webServer: [
+    {
+      command: "node parity/prototype.mjs serve",
+      url: `${PROTOTYPE_URL}/login`,
+      timeout: 15 * 60_000,
+      reuseExistingServer: !process.env.CI,
+      stdout: "ignore",
+      stderr: "pipe",
+    },
+    {
+      command: "node parity/app-server.mjs test",
+      url: `${APP_URL}/readyz`,
+      timeout: 10 * 60_000,
+      reuseExistingServer: !process.env.CI,
+      stdout: "ignore",
+      stderr: "pipe",
+    },
+    {
+      command: "node parity/app-server.mjs prod",
+      url: `${PROD_URL}/healthz`,
+      timeout: 10 * 60_000,
+      reuseExistingServer: !process.env.CI,
+      stdout: "ignore",
+      stderr: "pipe",
+    },
+  ],
+});
