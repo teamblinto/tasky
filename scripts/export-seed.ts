@@ -81,8 +81,12 @@ export async function buildSeed(): Promise<string> {
 
 if (process.argv[1] && import.meta.filename === path.resolve(process.argv[1])) {
   const json = await buildSeed();
+  // The prototype's draft autosave keeps timers, so the process exits
+  // explicitly. On a pipe, stdout writes are asynchronous: exit only once the
+  // write has flushed, or the output is cut short.
+  const exit = () => process.exit(0);
   if (process.argv.includes("--stdout")) {
-    process.stdout.write(json);
+    process.stdout.write(json, exit);
   } else if (process.argv.includes("--check")) {
     if (readFileSync(OUT, "utf8") !== json) {
       console.error("fixtures/seed.json differs from a fresh export");
@@ -93,6 +97,5 @@ if (process.argv[1] && import.meta.filename === path.resolve(process.argv[1])) {
     writeFileSync(OUT, json);
     console.log(`wrote ${path.relative(process.cwd(), OUT)} (${json.length} bytes)`);
   }
-  // The prototype's draft autosave keeps timers; nothing else is pending.
-  process.exit(0);
+  if (!process.argv.includes("--stdout")) process.stdout.write("", exit);
 }

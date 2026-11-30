@@ -36,6 +36,5 @@ if (process.argv[1] && import.meta.filename === path.resolve(process.argv[1])) {
   const vals = await prototypeRenderVals({ uid: process.argv[2] || "demo-omar", page: process.argv[3] });
   const simple = Object.entries(vals).filter(([, v]) => typeof v === "string" && v.length < 60).slice(0, 60);
   console.log(Object.keys(vals).length, "fields");
-  console.log(JSON.stringify(Object.fromEntries(simple), null, 1));
-  process.exit(0);
+  process.stdout.write(JSON.stringify(Object.fromEntries(simple), null, 1) + "\n", () => process.exit(0));
 }

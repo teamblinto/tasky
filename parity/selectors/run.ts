@@ -30,5 +30,8 @@ for (const c of SELECTOR_CASES) {
   results.push({ view: c.view, uid: c.uid, field: c.field, prototype, app, equal: JSON.stringify(prototype) === JSON.stringify(app) });
 }
 const failed = results.filter((r) => !r.equal);
-console.log(JSON.stringify({ source, cases: results.length, failed: failed.length, results }, null, 1));
-process.exit(failed.length ? 1 : 0);
+// Exit (the prototype keeps timers) only after stdout has flushed: on a pipe
+// the write is asynchronous.
+process.stdout.write(JSON.stringify({ source, cases: results.length, failed: failed.length, results }, null, 1) + "\n", () =>
+  process.exit(failed.length ? 1 : 0),
+);
