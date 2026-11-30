@@ -19,6 +19,8 @@
     "noEmit": false,
     "incremental": false
   },
-  "include": ["server.ts", "server/**/*.ts", "db/**/*.ts"],
-  "exclude": ["**/*.test.ts", "db/seed/**"]
+  // db/seed and scripts/db-seed.ts are compiled so the preview service can
+  // seed itself (render.yaml); db-seed refuses to run on prod.
+  "include": ["server.ts", "server/**/*.ts", "db/**/*.ts", "scripts/db-seed.ts"],
+  "exclude": ["**/*.test.ts"]
 }

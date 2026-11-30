@@ -1,0 +1,135 @@
+# Render Blueprint for Tasky v2 (O1 default: Render + Cloudflare R2).
+# Code only: nothing here is created until the owner applies the Blueprint
+# in the Render dashboard (docs/deploy.md). No secret values are in this
+# file; every `sync: false` variable is entered in Render's env store.
+#
+#   tasky-prod      web service, deployed by hand from main (autoDeployTrigger: off)
+#   tasky-preview   web service, deployed on every merge to main once CI passes;
+#                   its own database, re-seeded with the fake parity seed on
+#                   every deploy (O15: seed data only, behind access control)
+#   tasky-backup    nightly pg_dump of the prod database to R2 (≥30 days)
+#
+# The region and plans are defaults to confirm at decision time
+# (architecture.md §11). PITR length depends on the Render workspace tier
+# (7 days on Pro).
+
+databases:
+  - name: tasky-prod-db
+    databaseName: tasky
+    user: tasky
+    plan: basic-1gb
+    region: frankfurt
+    postgresMajorVersion: "16"
+    # No public access: only services in this Render workspace connect.
+    ipAllowList: []
+
+  - name: tasky-preview-db
+    databaseName: tasky_preview
+    user: tasky
+    plan: basic-256mb
+    region: frankfurt
+    postgresMajorVersion: "16"
+    ipAllowList: []
+
+services:
+  - type: web
+    name: tasky-prod
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: standard
+    region: frankfurt
+    branch: main
+    autoDeployTrigger: "off"
+    numInstances: 1
+    healthCheckPath: /healthz
+    # Migrations run before the new version takes traffic, never at boot.
+    preDeployCommand: node dist/db/migrate.js
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: tasky-prod-db
+          property: connectionString
+      - key: TASKY_ENV
+        value: production
+      - key: BETTER_AUTH_SECRET
+        sync: false
+      - key: BETTER_AUTH_URL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_KEY
+        sync: false
+      - key: S3_SECRET
+        sync: false
+
+  - type: web
+    name: tasky-preview
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: starter
+    region: frankfurt
+    branch: main
+    # Every merge to main, after the CI checks pass.
+    autoDeployTrigger: checksPass
+    healthCheckPath: /healthz
+    # Re-seed with the fake parity seed on every deploy; db-seed refuses to
+    # run anywhere TASKY_ALLOW_SEED isn't 1.
+    preDeployCommand: node dist/db/migrate.js && node dist/scripts/db-seed.js fixtures/seed.json --reset
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: tasky-preview-db
+          property: connectionString
+      - key: TASKY_ENV
+        value: preview
+      - key: TASKY_ALLOW_SEED
+        value: "1"
+      # Separate values from prod (security.md §8.9).
+      - key: BETTER_AUTH_SECRET
+        sync: false
+      - key: BETTER_AUTH_URL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_KEY
+        sync: false
+      - key: S3_SECRET
+        sync: false
+
+  - type: cron
+    name: tasky-backup
+    runtime: docker
+    dockerfilePath: ./ops/backup/Dockerfile
+    dockerContext: ./ops/backup
+    plan: starter
+    region: frankfurt
+    branch: main
+    # 02:30 UTC daily.
+    schedule: "30 2 * * *"
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: tasky-prod-db
+          property: connectionString
+      - key: BACKUP_S3_ENDPOINT
+        sync: false
+      - key: BACKUP_S3_BUCKET
+        sync: false
+      - key: BACKUP_S3_KEY
+        sync: false
+      - key: BACKUP_S3_SECRET
+        sync: false

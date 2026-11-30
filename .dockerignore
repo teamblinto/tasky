@@ -1,0 +1,21 @@
+# Only what the image build needs. No secrets, no prototype, no tests.
+.git
+.github
+.env*
+!.env.example
+node_modules
+.next
+.next-test
+dist
+.parity
+vendor
+tests
+lint/fixtures
+playwright-report
+test-results
+blob-report
+docs
+*.md
+!db/seed/MAPPING.md
+docker-compose.yml
+ops

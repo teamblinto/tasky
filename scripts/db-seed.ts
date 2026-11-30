@@ -3,10 +3,19 @@
 // Maps the parity seed (the prototype's saved state) into Postgres with the
 // same IDs (db/seed/mapping.ts, documented in db/seed/MAPPING.md). Run
 // migrations first. --reset deletes the seed workspace before inserting.
+//
+// On a deployed host (TASKY_DEPLOYED=1) it runs only where TASKY_ALLOW_SEED=1
+// is set: the preview service, whose database holds seed data only (O15).
+// Production never sets it.
 import { readFileSync } from "node:fs";
 import { closePool, getDb } from "../db/client.ts";
 import { deleteWorkspace, insertRows } from "../db/seed/db.ts";
 import { SEED_WORKSPACE_ID, seedToRows, type SeedFile } from "../db/seed/mapping.ts";
+
+if (process.env.TASKY_DEPLOYED === "1" && process.env.TASKY_ALLOW_SEED !== "1") {
+  console.error("db-seed: refusing to seed a deployed database without TASKY_ALLOW_SEED=1 (preview only)");
+  process.exit(1);
+}
 
 const args = process.argv.slice(2);
 const file = args.find((a) => !a.startsWith("--")) ?? "fixtures/seed.json";
