@@ -36,10 +36,11 @@ const tstz = (name: string) => timestamp(name, { withTimezone: true });
 const seq = () => bigint("seq", { mode: "number" }).generatedAlwaysAsIdentity();
 
 // ---------------------------------------------------------------------------
-// Better Auth (placeholder). Hand-written to match Better Auth 1.7.29's core
-// schema (user, session, account, verification) as its CLI generates it for
-// Drizzle + Postgres. Phase 2 wires auth, regenerates these with the CLI and
-// diffs them against this file.
+// Better Auth 1.7.29's core schema (user, session, account, verification),
+// as `npx auth@1.7.29 generate` emits it for Drizzle + Postgres with our
+// config (server/auth.ts). Regenerated in Phase 2: identical to the Phase 1
+// placeholder column for column, so no migration was needed.
+// tests/unit/auth-schema.test.ts fails if Better Auth's tables drift.
 // ---------------------------------------------------------------------------
 
 export const user = pgTable("user", {

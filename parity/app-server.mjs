@@ -27,7 +27,8 @@ const env = {
   PORT: test ? process.env.APP_PORT || "3100" : process.env.PROD_PORT || "3300",
 };
 if (test) env.DATABASE_URL = process.env.E2E_DATABASE_URL || process.env.DATABASE_URL;
-const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, stdio: "inherit", env });
+// shell on Windows: pnpm is a .cmd shim there.
+const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, stdio: "inherit", env, shell: process.platform === "win32" });
 
 const distDir = test ? ".next-test" : ".next";
 if (!existsSync(path.join(root, distDir, "BUILD_ID")) || !existsSync(path.join(root, "dist/server.js"))) {

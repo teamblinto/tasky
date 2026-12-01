@@ -18,7 +18,8 @@ const dir = path.join(root, ".parity/prototype");
 const marker = path.join(dir, ".parity-built");
 const port = process.env.PROTOTYPE_PORT || "3200";
 
-const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { stdio: "inherit", ...opts });
+// shell on Windows: npm/npx are .cmd shims there.
+const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { stdio: "inherit", shell: process.platform === "win32", ...opts });
 
 function prepare() {
   if (existsSync(marker) && readFileSync(marker, "utf8").trim() === PROTOTYPE_COMMIT) return;
@@ -41,6 +42,7 @@ else if (command === "serve") {
   prepare();
   const child = spawn("npx", ["--no-install", "next", "start", "-p", port], {
     cwd: dir,
+    shell: process.platform === "win32",
     stdio: "inherit",
     env: { ...process.env, NODE_ENV: "production", NEXT_TELEMETRY_DISABLED: "1" },
   });
