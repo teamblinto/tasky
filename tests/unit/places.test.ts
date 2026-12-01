@@ -50,6 +50,11 @@ describe("optimistic applies", () => {
     expect(PLACE_APPLY["space.create"](base, { id: "s3", name: "Three" }).spaces.at(-1)).toEqual({ id: "s3", name: "Three", position: 2 });
     expect(PLACE_APPLY["project.create"](base, { id: "p5", spaceId: "s1", folderId: null, name: "E" }).projects.at(-1)).toMatchObject({ position: 3 });
   });
+  it("a create whose id a live refetch already brought in changes nothing", () => {
+    expect(PLACE_APPLY["space.create"](base, { id: "s1", name: "One" })).toBe(base);
+    expect(PLACE_APPLY["folder.create"](base, { id: "f1", spaceId: "s1", name: "F" })).toBe(base);
+    expect(PLACE_APPLY["project.create"](base, { id: "p1", spaceId: "s1", folderId: "f1", name: "A" })).toBe(base);
+  });
   it("reorder splices like the prototype", () => {
     expect(reorderIds(["a", "b", "c"], "c", "a")).toEqual(["c", "a", "b"]);
     expect(reorderIds(["a", "b", "c"], "a", "c")).toEqual(["b", "c", "a"]);

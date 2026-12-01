@@ -151,14 +151,14 @@ describe.skipIf(!hasDb)("policy, mutation wrapper and snapshot", () => {
   describe("transactions, events and ids", () => {
     it("events are published after commit, and never for a rolled-back call", async () => {
       const seen: string[] = [];
-      setPublisher((_ws, events) => seen.push(...events.map((e) => e.id)));
-      const ok = defineMutation({ name: "t.ok", scope: "workspace", schema: z.object({}).strict(), run: async ({ emit }) => emit({ type: "settings", id: "a", op: "upd" }) });
+      setPublisher((_ws, events) => seen.push(...events.map((e) => e.event.id)));
+      const ok = defineMutation({ name: "t.ok", scope: "workspace", schema: z.object({}).strict(), run: async ({ emit }) => emit({ type: "settings", id: "a", op: "upd" }, "workspace") });
       const bad = defineMutation({
         name: "t.bad",
         scope: "workspace",
         schema: z.object({}).strict(),
         run: async ({ emit, tx, ctx }) => {
-          emit({ type: "settings", id: "b", op: "upd" });
+          emit({ type: "settings", id: "b", op: "upd" }, "workspace");
           await tx.update(schema.memberships).set({ title: "ROLLED BACK" }).where(eq(schema.memberships.userId, ctx.userId));
           throw new Error("boom");
         },

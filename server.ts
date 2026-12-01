@@ -1,11 +1,13 @@
 import { createServer } from "node:http";
 import nextModule from "next";
 import { closePool, getPool } from "./db/client.ts";
+import { setPublisher } from "./server/events.ts";
 import { handleHealth, waitForDatabase } from "./server/health.ts";
 import { logLine, logRequests, pathOnly } from "./server/log.ts";
+import { endAllStreams, handleEvents, publishToBus } from "./server/sse.ts";
 
-// The one entry point (architecture.md §2.1): Next, the health checks and,
-// in later phases, SSE and the collaboration WebSocket, all on one port.
+// The one entry point (architecture.md §2.1): Next, the health checks,
+// /api/events (SSE) and, later, the collaboration WebSocket, all on one port.
 //
 // Spike S1 has no recorded result (architecture.md §16), so this is the
 // fallback from the Phase 1 brief: Next only, plus /healthz and /readyz.
@@ -29,13 +31,14 @@ const pool = getPool();
 const server = createServer();
 const app = next({ dev, dir: process.cwd(), hostname, port, httpServer: server });
 const handle = app.getRequestHandler();
+// Committed mutations (in the Next bundle) reach the streams through globalThis.
+setPublisher(publishToBus);
 
 server.on("request", (req, res) => {
   logRequests(req, res);
   const path = pathOnly(req.url);
-  // TODO(Phase 4): GET /api/events → sse.ts (plain Node res.write, not Next).
-  void handleHealth(req, res, path, pool)
-    .then((handled) => (handled ? undefined : handle(req, res)))
+  const work = path === "/api/events" ? handleEvents(req, res) : handleHealth(req, res, path, pool).then((handled) => (handled ? undefined : handle(req, res)));
+  void work
     .catch((error: unknown) => {
       logLine({ level: "error", msg: "unhandled request error", path, name: (error as Error)?.name ?? "Error" });
       if (!res.headersSent) res.writeHead(500);
@@ -60,7 +63,9 @@ async function shutdown(signal: string): Promise<void> {
   }, 10_000);
   force.unref();
   // Stop accepting connections; idle keep-alive sockets close now, busy ones
-  // after their response. TODO(Phase 4/8): end SSE streams, flush Hocuspocus.
+  // after their response. SSE streams end now; clients reconnect and
+  // re-snapshot. TODO(Phase 8): flush Hocuspocus.
+  endAllStreams();
   await new Promise<void>((resolve) => {
     server.close(() => resolve());
     server.closeIdleConnections();

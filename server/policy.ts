@@ -226,6 +226,25 @@ export function canPlace(actor: Actor, action: PlaceAction, target: PlaceRef | n
   }
 }
 
+/** Every place `actor` sees (canSeePlace), as "type:id" keys: what the event bus routes by. */
+export function visiblePlaceKeys(actor: Actor, data: PlaceData): Set<string> {
+  const refs: PlaceRef[] = [
+    ...data.spaces.map((s) => ({ type: "space" as const, id: s.id })),
+    ...data.folders.map((f) => ({ type: "folder" as const, id: f.id })),
+    ...data.projects.map((p) => ({ type: "project" as const, id: p.id })),
+  ];
+  return new Set(refs.filter((r) => canSeePlace(actor, r, data)).map((r) => `${r.type}:${r.id}`));
+}
+
+/** Active members' roles in a workspace, by user id (the role is never defaulted, SEC-3). */
+export async function activeRoles(workspaceId: string): Promise<Map<string, Role>> {
+  const rows = await getDb()
+    .select({ userId: schema.memberships.userId, role: schema.memberships.role })
+    .from(schema.memberships)
+    .where(and(eq(schema.memberships.workspaceId, workspaceId), eq(schema.memberships.status, "active")));
+  return new Map(rows.filter((r) => r.userId && isRole(r.role)).map((r) => [r.userId!, r.role as Role]));
+}
+
 /** A person a share list can name, with their workspace role. */
 export type SharePerson = { userId: string; role: Role };
 
