@@ -38,6 +38,8 @@ export default defineConfig({
     { name: "guards", testMatch: /guards\/.*\.spec\.ts/, metadata: { APP_URL, PROD_URL } },
     // Spike scripts kept as regression tests (S7), against the test build.
     { name: "spikes", testMatch: /spikes\/.*\.spec\.ts/, metadata: { APP_URL } },
+    // New app only (implementation-plan §5.5): live updates across two browsers.
+    { name: "live", testMatch: /live\/.*\.spec\.ts/, metadata: { APP_URL } },
   ],
   webServer: [
     {
