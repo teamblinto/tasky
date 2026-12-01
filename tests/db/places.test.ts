@@ -12,7 +12,7 @@ import { closePool, getDb } from "@/db/client";
 import * as schema from "@/db/schema";
 import { deleteWorkspace, insertRows } from "@/db/seed/db";
 import { SEED_WORKSPACE_ID, seedToRows, type SeedFile } from "@/db/seed/mapping";
-import type { AppEvent } from "@/server/events";
+import type { Routed } from "@/server/events";
 
 const hasDb = !!process.env.DATABASE_URL;
 if (!hasDb && process.env.REQUIRE_DB === "1") throw new Error("REQUIRE_DB=1 but DATABASE_URL is not set");
@@ -102,7 +102,7 @@ const FAVORITES: Record<string, () => Record<string, unknown>> = {
 const ALL_BODIES = { ...VALID, ...FAVORITES };
 
 describe.skipIf(!hasDb)("Phase 3: places, sharing, favourites", () => {
-  const events: AppEvent[] = [];
+  const events: Routed[] = [];
 
   /** The seed, fresh; its users' sessions go with it, so new cookies too. */
   async function reseed() {
@@ -193,7 +193,14 @@ describe.skipIf(!hasDb)("Phase 3: places, sharing, favourites", () => {
       ]);
       const [log] = await db().select().from(schema.auditLog).where(eq(schema.auditLog.action, "share.update"));
       expect(log).toMatchObject({ actorId: OWNER, targetType: "project", targetId: CAMPAIGN });
-      expect(events).toEqual([{ type: "access", id: CAMPAIGN, op: "upd" }]);
+      expect(events).toHaveLength(3);
+      expect(events).toEqual(
+        expect.arrayContaining([
+          { event: { type: "access", id: CAMPAIGN, op: "upd" }, to: { userId: GUEST } },
+          { event: { type: "access", id: CAMPAIGN, op: "upd" }, to: { userId: MEMBER } },
+          { event: { type: "project", id: CAMPAIGN, op: "upd" }, to: { places: [{ type: "project", id: CAMPAIGN }] } },
+        ]),
+      );
       expect((await snap(GUEST)).projects.map((p: { id: string }) => p.id).sort()).toEqual([CAMPAIGN, WEBSITE].sort());
     });
     it("a guest can't be put on the taken-off list, nor a member on the guest list", async () => {
@@ -225,7 +232,7 @@ describe.skipIf(!hasDb)("Phase 3: places, sharing, favourites", () => {
       expect(owner.spaces.at(-1)).toMatchObject({ id: s, name: "Clients", position: 2 });
       expect(owner.folders.find((x: { id: string }) => x.id === f)).toMatchObject({ spaceId: s, position: 0 });
       expect(owner.projects.find((x: { id: string }) => x.id === p)).toMatchObject({ spaceId: s, folderId: f, position: 0 });
-      expect(events.map((e) => e.type)).toEqual(["space", "folder", "project"]);
+      expect(events.map((e) => e.event.type)).toEqual(["space", "folder", "project"]);
       // Guests see none of it.
       const guest = await snap(GUEST);
       expect(JSON.stringify(guest)).not.toContain(s);
@@ -306,7 +313,7 @@ describe.skipIf(!hasDb)("Phase 3: places, sharing, favourites", () => {
       // Website left everyone's favourites (the seed's Online Store stays).
       expect((await snap(MEMBER)).favorites).toEqual([{ targetType: "project", targetId: STORE }]);
       expect((await snap(GUEST)).projects).toEqual([]);
-      expect(events).toEqual([{ type: "project", id: WEBSITE, op: "del" }]);
+      expect(events).toEqual([{ event: { type: "project", id: WEBSITE, op: "del" }, to: { places: [{ type: "project", id: WEBSITE }] } }]);
     });
     it("deleting a space takes its folders and projects in one batch", async () => {
       const r = await call(OWNER, "space.delete", { id: NOOR });

@@ -4,14 +4,14 @@
 import type { z } from "zod";
 import { getDb } from "../db/client.ts";
 import { getSessionUser } from "./auth.ts";
-import { publish, type AppEvent } from "./events.ts";
+import { publish, type AppEvent, type Route, type Routed } from "./events.ts";
 import { logLine } from "./log.ts";
 import { HttpError, membershipFor, type MemberCtx } from "./policy.ts";
 
 export type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 export type AccountCtx = { userId: string; email: string; name: string; image: string | null };
 
-type Run<S extends z.ZodObject, C> = (args: { ctx: C; input: z.infer<S>; tx: Tx; emit: (event: AppEvent) => void }) => Promise<unknown>;
+type Run<S extends z.ZodObject, C> = (args: { ctx: C; input: z.infer<S>; tx: Tx; emit: (event: AppEvent, to: Route) => void }) => Promise<unknown>;
 
 export type MutationDef<S extends z.ZodObject = z.ZodObject> =
   | { name: string; scope: "workspace"; schema: S; run: Run<S, MemberCtx> }
@@ -20,7 +20,10 @@ export type MutationDef<S extends z.ZodObject = z.ZodObject> =
 /** True when unknown keys are rejected (zod 4 `.strict()` sets a `never` catch-all). */
 export const isStrict = (schema: z.ZodObject) => schema._zod.def.catchall?._zod.def.type === "never";
 
-/** Declares a mutation. A schema that isn't `.strict()` is a programming error (SEC-4). */
+/**
+ * Declares a mutation. A schema that isn't `.strict()` is a programming error (SEC-4).
+ * Each mutation's doc comment lists the events it emits, and every phase's done list includes the two-browser check (Phase 4).
+ */
 export function defineMutation<S extends z.ZodObject>(def: MutationDef<S>): MutationDef<S> {
   if (!isStrict(def.schema)) throw new Error(`mutation ${def.name}: schema must be .strict()`);
   return def;
@@ -68,8 +71,8 @@ export async function runMutation(def: MutationDef, request: Request, slug?: str
     const parsed = def.schema.safeParse(body);
     if (!parsed.success) throw new HttpError(400, "invalid");
 
-    const events: AppEvent[] = [];
-    const emit = (event: AppEvent) => void events.push(event);
+    const events: Routed[] = [];
+    const emit = (event: AppEvent, to: Route) => void events.push({ event, to });
     let result: unknown;
     try {
       result = await getDb().transaction(async (tx) =>

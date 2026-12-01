@@ -3,15 +3,15 @@
 // favourites. Each checks server/policy.ts canPlace inside the transaction,
 // sets the server-owned fields itself (security.md §8.3), writes the §8.5
 // audit rows (share changes; deletion of spaces, folders and projects) and
-// emits {type,id} events, published after commit by runMutation.
+// emits {type,id,op} events with their route, published after commit by runMutation.
 // Input schemas and the client's optimistic applies: lib/places.ts.
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import * as schema from "../db/schema.ts";
 import { createId } from "../lib/ids.ts";
 import { PLACE_SCHEMAS, reorderIds } from "../lib/places.ts";
-import type { AppEvent } from "./events.ts";
+import type { AppEvent, Route } from "./events.ts";
 import { defineMutation, type Tx } from "./mutation.ts";
-import { canChangeShareOf, canPlace, HttpError, loadAccessData, type MemberCtx, type PlaceAction, type PlaceRef, type Role } from "./policy.ts";
+import { canChangeShareOf, canPlace, HttpError, loadAccessData, type MemberCtx, type PlaceAction, type PlaceRef, type PlaceType, type Role } from "./policy.ts";
 
 /** The built-in status ids (prototype model/defaults.js DEFAULT_STATUSES). */
 const DEFAULT_STATUS_IDS = ["todo", "progress", "review", "blocked", "done"];
@@ -174,9 +174,12 @@ async function dropFolderFavorites(tx: Tx, ctx: MemberCtx, folderIds: string[]) 
 }
 
 const ev = (type: AppEvent["type"], id: string, op: AppEvent["op"]): AppEvent => ({ type, id, op });
+/** Routes to whoever sees this place now or saw it before (server/sse.ts). */
+const at = (type: PlaceType, id: string): Route => ({ places: [{ type, id }] });
 
 // ---------------------------------------------------------------------------
 
+/** Emits: space new. */
 const spaceCreate = defineMutation({
   name: "space.create",
   scope: "workspace",
@@ -186,10 +189,11 @@ const spaceCreate = defineMutation({
     await assertNameFree(tx, ctx, "space", input.name);
     const position = await nextPosition(tx, schema.spaces, live(schema.spaces, ctx.workspaceId));
     await tx.insert(schema.spaces).values({ id: input.id, workspaceId: ctx.workspaceId, name: input.name, position });
-    emit(ev("space", input.id, "new"));
+    emit(ev("space", input.id, "new"), at("space", input.id));
   },
 });
 
+/** Emits: space upd. */
 const spaceRename = defineMutation({
   name: "space.rename",
   scope: "workspace",
@@ -198,10 +202,11 @@ const spaceRename = defineMutation({
     await allow(tx, ctx, "rename", { type: "space", id: input.id });
     await assertNameFree(tx, ctx, "space", input.name, { except: input.id });
     await tx.update(schema.spaces).set({ name: input.name }).where(eq(schema.spaces.id, input.id));
-    emit(ev("space", input.id, "upd"));
+    emit(ev("space", input.id, "upd"), at("space", input.id));
   },
 });
 
+/** Emits: space del; project del for each project inside. */
 const spaceDelete = defineMutation({
   name: "space.delete",
   scope: "workspace",
@@ -217,12 +222,13 @@ const spaceDelete = defineMutation({
     await dropFolderFavorites(tx, ctx, folderIds);
     const [space] = await tx.update(schema.spaces).set({ deletedAt: now, deletedBatch: batch }).where(eq(schema.spaces.id, input.id)).returning({ name: schema.spaces.name });
     await audit(tx, ctx, "space.delete", "space", input.id, { name: space?.name, batch, projects: projectIds, folders: folderIds, ...gone });
-    emit(ev("space", input.id, "del"));
-    for (const id of projectIds) emit(ev("project", id, "del"));
+    emit(ev("space", input.id, "del"), at("space", input.id));
+    for (const id of projectIds) emit(ev("project", id, "del"), at("project", id));
     return { batch };
   },
 });
 
+/** Emits: folder new. */
 const folderCreate = defineMutation({
   name: "folder.create",
   scope: "workspace",
@@ -232,10 +238,11 @@ const folderCreate = defineMutation({
     await assertNameFree(tx, ctx, "folder", input.name, { spaceId: input.spaceId });
     const position = await nextPosition(tx, schema.folders, and(live(schema.folders, ctx.workspaceId), eq(schema.folders.spaceId, input.spaceId)));
     await tx.insert(schema.folders).values({ id: input.id, workspaceId: ctx.workspaceId, spaceId: input.spaceId, name: input.name, position });
-    emit(ev("folder", input.id, "new"));
+    emit(ev("folder", input.id, "new"), at("folder", input.id));
   },
 });
 
+/** Emits: folder upd. */
 const folderRename = defineMutation({
   name: "folder.rename",
   scope: "workspace",
@@ -244,10 +251,11 @@ const folderRename = defineMutation({
     const data = await allow(tx, ctx, "rename", { type: "folder", id: input.id });
     await assertNameFree(tx, ctx, "folder", input.name, { spaceId: data.folders.find((f) => f.id === input.id)!.spaceId, except: input.id });
     await tx.update(schema.folders).set({ name: input.name }).where(eq(schema.folders.id, input.id));
-    emit(ev("folder", input.id, "upd"));
+    emit(ev("folder", input.id, "upd"), at("folder", input.id));
   },
 });
 
+/** Emits: folder upd; project upd for each inside. */
 const folderMove = defineMutation({
   name: "folder.move",
   scope: "workspace",
@@ -270,11 +278,12 @@ const folderMove = defineMutation({
       ctx,
       moving.map((p) => p.id),
     );
-    emit(ev("folder", input.id, "upd"));
-    for (const p of moving) emit(ev("project", p.id, "upd"));
+    emit(ev("folder", input.id, "upd"), at("folder", input.id));
+    for (const p of moving) emit(ev("project", p.id, "upd"), at("project", p.id));
   },
 });
 
+/** Emits: folder del; project upd for each inside (they move up to the space). */
 const folderDelete = defineMutation({
   name: "folder.delete",
   scope: "workspace",
@@ -304,8 +313,8 @@ const folderDelete = defineMutation({
     );
     await dropFolderFavorites(tx, ctx, [input.id]);
     await audit(tx, ctx, "folder.delete", "folder", input.id, { name: folder?.name, batch, projects: moving.map((p) => p.id) });
-    emit(ev("folder", input.id, "del"));
-    for (const p of moving) emit(ev("project", p.id, "upd"));
+    emit(ev("folder", input.id, "del"), at("folder", input.id));
+    for (const p of moving) emit(ev("project", p.id, "upd"), at("project", p.id));
     return { batch };
   },
 });
@@ -318,6 +327,7 @@ async function parentRef(tx: Tx, ctx: MemberCtx, spaceId: string, folderId: stri
   return { type: "folder", id: folderId };
 }
 
+/** Emits: project new. */
 const projectCreate = defineMutation({
   name: "project.create",
   scope: "workspace",
@@ -327,10 +337,11 @@ const projectCreate = defineMutation({
     await assertNameFree(tx, ctx, "project", input.name);
     const position = await nextPosition(tx, schema.projects, and(live(schema.projects, ctx.workspaceId), eq(schema.projects.spaceId, input.spaceId)));
     await tx.insert(schema.projects).values({ id: input.id, workspaceId: ctx.workspaceId, spaceId: input.spaceId, folderId: input.folderId, name: input.name, position });
-    emit(ev("project", input.id, "new"));
+    emit(ev("project", input.id, "new"), at("project", input.id));
   },
 });
 
+/** Emits: project upd. */
 const projectRename = defineMutation({
   name: "project.rename",
   scope: "workspace",
@@ -339,10 +350,11 @@ const projectRename = defineMutation({
     await allow(tx, ctx, "rename", { type: "project", id: input.id });
     await assertNameFree(tx, ctx, "project", input.name, { except: input.id });
     await tx.update(schema.projects).set({ name: input.name }).where(eq(schema.projects.id, input.id));
-    emit(ev("project", input.id, "upd"));
+    emit(ev("project", input.id, "upd"), at("project", input.id));
   },
 });
 
+/** Emits: project upd. */
 const projectMove = defineMutation({
   name: "project.move",
   scope: "workspace",
@@ -362,10 +374,11 @@ const projectMove = defineMutation({
     const position = await nextPosition(tx, schema.projects, and(live(schema.projects, ctx.workspaceId), eq(schema.projects.spaceId, input.spaceId), sql`${schema.projects.id} <> ${p.id}`));
     await tx.update(schema.projects).set({ spaceId: input.spaceId, folderId: input.folderId, position }).where(eq(schema.projects.id, p.id));
     await remapStatuses(tx, ctx, [p.id]);
-    emit(ev("project", p.id, "upd"));
+    emit(ev("project", p.id, "upd"), at("project", p.id));
   },
 });
 
+/** Emits: space upd (its project order). */
 const projectReorder = defineMutation({
   name: "project.reorder",
   scope: "workspace",
@@ -384,10 +397,11 @@ const projectReorder = defineMutation({
       input.to,
     );
     for (const [i, id] of ids.entries()) await tx.update(schema.projects).set({ position: i }).where(eq(schema.projects.id, id));
-    emit(ev("space", spaceId, "upd"));
+    emit(ev("space", spaceId, "upd"), at("space", spaceId));
   },
 });
 
+/** Emits: project del. */
 const projectDelete = defineMutation({
   name: "project.delete",
   scope: "workspace",
@@ -398,7 +412,7 @@ const projectDelete = defineMutation({
     const [p] = await tx.select({ name: schema.projects.name }).from(schema.projects).where(eq(schema.projects.id, input.id));
     const gone = await deleteProjects(tx, ctx, [input.id], batch, new Date());
     await audit(tx, ctx, "project.delete", "project", input.id, { name: p?.name, batch, ...gone });
-    emit(ev("project", input.id, "del"));
+    emit(ev("project", input.id, "del"), at("project", input.id));
     return { batch };
   },
 });
@@ -409,6 +423,7 @@ const projectDelete = defineMutation({
  * managers are taken off. Whether a row is a grant or a revoke follows the
  * person's role, never the client. Only entries that change are checked
  * (canChangeShareOf: never the owner or oneself; managers by the owner only).
+ * Emits: access upd to each person whose entry changed; space/folder/project upd for the place.
  */
 const accessSet = defineMutation({
   name: "access.set",
@@ -452,10 +467,13 @@ const accessSet = defineMutation({
     await audit(tx, ctx, "share.update", input.placeType, input.placeId, {
       changes: changed.map((id) => ({ userId: id, from: had.get(id) ?? null, to: want(id) ?? null })),
     });
-    emit(ev("access", input.placeId, "upd"));
+    // Each person whose entry changed re-reads everything; whoever sees the place refetches its share list.
+    for (const id of changed) emit(ev("access", input.placeId, "upd"), { userId: id });
+    emit(ev(input.placeType, input.placeId, "upd"), at(input.placeType, input.placeId));
   },
 });
 
+/** Emits: favorite new (to the caller). */
 const favoriteAdd = defineMutation({
   name: "favorite.add",
   scope: "workspace",
@@ -468,10 +486,11 @@ const favoriteAdd = defineMutation({
       .insert(schema.favorites)
       .values({ workspaceId: ctx.workspaceId, userId: ctx.userId, targetType: input.targetType, targetId: input.targetId, position: (row?.max ?? -1) + 1 })
       .onConflictDoNothing();
-    emit(ev("favorite", input.targetId, "new"));
+    emit(ev("favorite", input.targetId, "new"), { userId: ctx.userId });
   },
 });
 
+/** Emits: favorite del (to the caller). */
 const favoriteRemove = defineMutation({
   name: "favorite.remove",
   scope: "workspace",
@@ -488,10 +507,11 @@ const favoriteRemove = defineMutation({
           eq(schema.favorites.targetId, input.targetId),
         ),
       );
-    emit(ev("favorite", input.targetId, "del"));
+    emit(ev("favorite", input.targetId, "del"), { userId: ctx.userId });
   },
 });
 
+/** Emits: favorite upd (to the caller). */
 const favoriteReorder = defineMutation({
   name: "favorite.reorder",
   scope: "workspace",
@@ -512,7 +532,7 @@ const favoriteReorder = defineMutation({
         .set({ position: slots[i] })
         .where(and(mine, eq(schema.favorites.targetType, r.targetType), eq(schema.favorites.targetId, r.targetId)));
     }
-    emit(ev("favorite", ctx.userId, "upd"));
+    emit(ev("favorite", ctx.userId, "upd"), { userId: ctx.userId });
   },
 });
 
