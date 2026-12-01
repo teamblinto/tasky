@@ -1,21 +1,32 @@
 // Behaviour parity (implementation-plan §5.5): the same script runs against
 // the prototype and the new app and asserts URL, DOM text and focus, not
 // pixels. Phase 2: `?`, the Escape order, G + key sequences, and keyboard
-// handling in a menu and a sortable list.
+// handling in a menu and a sortable list. Phase 3: create, rename, move and
+// reorder spaces and projects; share a project with a guest, who then sees
+// only that project.
 import { expect, test, type BrowserContext, type Page, type TestInfo } from "@playwright/test";
 import { loadAppFixture, prototypeStorage, type Fixture } from "./fixtures";
-import { freezeClock, PROTOTYPE_ONLY_CSS, seedPrototype, signInApp } from "./harness";
+import { freezeClock, PROTOTYPE_ONLY_CSS, seed, seedPrototype, signInApp } from "./harness";
 
 type App = "prototype" | "app";
 const APPS: App[] = ["prototype", "app"];
 
-async function open(app: App, browser: import("@playwright/test").Browser, testInfo: TestInfo, path: string, fixture: Fixture = "empty") {
+type OpenOptions = {
+  persona?: "owner" | "guest";
+  /** Scripts that change data start from a fresh copy. */
+  fresh?: boolean;
+  /** The prototype's data to start from (its localStorage); the new app keeps what its database has. */
+  storage?: Record<string, string>;
+};
+
+async function open(app: App, browser: import("@playwright/test").Browser, testInfo: TestInfo, path: string, fixture: Fixture = "empty", opts: OpenOptions = {}) {
   const { PROTOTYPE_URL, APP_URL } = testInfo.project.metadata as Record<string, string>;
+  const persona = opts.persona ?? "owner";
   const context: BrowserContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  if (app === "prototype") await seedPrototype(context, PROTOTYPE_URL, "owner", prototypeStorage(fixture));
+  if (app === "prototype") await seedPrototype(context, PROTOTYPE_URL, persona, opts.storage ?? prototypeStorage(fixture));
   else {
-    await loadAppFixture(fixture);
-    await signInApp(context, APP_URL, "owner");
+    if (!opts.storage) await loadAppFixture(fixture, { force: !!opts.fresh });
+    await signInApp(context, APP_URL, persona);
   }
   const page = await context.newPage();
   await freezeClock(page);
@@ -122,10 +133,8 @@ for (const app of APPS) {
     });
 
     test("sortable: ArrowDown / ArrowUp on a drag handle move the row", async ({ browser }, testInfo) => {
-      // Prototype: the first space's projects in the sidebar (seed). New app:
-      // the primitives harness page with the same row markup (Phase 3 moves
-      // this to the real sidebar).
-      const { page, context } = await open(app, browser, testInfo, app === "prototype" ? "/noor-studio/dashboard" : "/__parity/primitives", "seed");
+      // The sidebar's first sortable list: the Client sites folder's projects (seed).
+      const { page, context } = await open(app, browser, testInfo, "/noor-studio/dashboard", "seed", { fresh: true });
       const list = page.locator("[data-sort-id]").first().locator("xpath=..");
       await list.waitFor();
       const order = () => list.locator(":scope > [data-sort-id]").evaluateAll((rows) => rows.map((r) => (r as HTMLElement).dataset.sortId));
@@ -143,6 +152,106 @@ for (const app of APPS) {
       await page.waitForTimeout(200);
       expect(await order()).toEqual(before);
       await context.close();
+    });
+
+    test("create a space, a project in it, then rename the project", async ({ browser }, testInfo) => {
+      const { page, context } = await open(app, browser, testInfo, "/noor-studio/dashboard", "seed", { fresh: true });
+      await shell(page);
+      const aside = page.locator(".zt-aside");
+      await page.getByRole("button", { name: "New space" }).click();
+      const spaceDialog = page.getByRole("dialog", { name: "Create space" });
+      await expect(spaceDialog.locator("input")).toBeFocused();
+      await spaceDialog.locator("input").fill("Clients");
+      await page.keyboard.press("Enter");
+      await expect(spaceDialog).toBeHidden();
+      await expect(aside.getByRole("button", { name: "Clients", exact: true })).toHaveAttribute("aria-expanded", "true");
+
+      await page.getByRole("button", { name: "New project or folder in Clients" }).click();
+      await page.locator(".zt-popover").getByRole("menuitem", { name: "New project" }).click();
+      const projectDialog = page.getByRole("dialog", { name: "Create project" });
+      await expect(projectDialog.locator('button[aria-haspopup="listbox"]')).toContainText("Clients");
+      // A taken name is refused while typing.
+      await projectDialog.locator("input").fill("website");
+      await expect(projectDialog.getByText("A project with this name already exists.")).toBeVisible();
+      await projectDialog.locator("input").fill("Acme");
+      await projectDialog.getByRole("button", { name: "Create project" }).click();
+      await expect(projectDialog).toBeHidden();
+      // The new project's page opens.
+      await expect.poll(() => path(page)).toMatch(/^\/noor-studio\/projects\/[a-z0-9]{10}$/);
+      await expect(page).toHaveTitle("Acme · Noor Studio");
+
+      const row = (name: string) => aside.locator(".zt-pjrow", { hasText: name });
+      await row("Acme").getByRole("button", { name: "Project options" }).click();
+      await page.locator(".zt-popover").getByRole("menuitem", { name: "Rename" }).click();
+      const input = aside.locator("[data-ren]");
+      await expect(input).toBeFocused();
+      await expect(input).toHaveValue("Acme");
+      await input.fill("Acme Corp");
+      await input.press("Enter");
+      await expect(row("Acme Corp")).toBeVisible();
+      await expect(page).toHaveTitle("Acme Corp · Noor Studio");
+      // (Escape in the rename box differs on purpose: parity/differences.md #16.)
+      await context.close();
+    });
+
+    test("move a project into a folder, then reorder it there", async ({ browser }, testInfo) => {
+      const { page, context } = await open(app, browser, testInfo, "/noor-studio/dashboard", "seed", { fresh: true });
+      await shell(page);
+      const aside = page.locator(".zt-aside");
+      await aside.locator(".zt-pjrow", { hasText: "Hiring" }).getByRole("button", { name: "Project options" }).click();
+      await page.locator(".zt-popover").getByRole("menuitem", { name: "Move to…" }).click();
+      await expect(page.locator(".zt-popover").getByText("Move project to")).toBeVisible();
+      // The search field takes focus; typing filters spaces and folders.
+      await page.keyboard.type("client");
+      await expect(page.locator(".zt-popover").getByRole("menuitemradio")).toHaveText(["Client sites"]);
+      await page.keyboard.press("Enter");
+      await expect(page.locator(".zt-popover")).toBeHidden();
+      const folder = page.locator("#zt-folder-f5c2j8wn3b").locator("xpath=..");
+      const order = () => folder.locator("[data-sort-id] .zt-project").allTextContents();
+      await expect.poll(order).toEqual(["Website", "Online Store", "Hiring"]);
+      // Keyboard reorder on the moved project's handle.
+      await folder.locator('[data-sort-handle][aria-label="Drag to reorder Hiring"]').focus();
+      await page.keyboard.press("ArrowUp");
+      await expect.poll(order).toEqual(["Website", "Hiring", "Online Store"]);
+      await context.close();
+    });
+
+    test("share a project with a guest, who then sees only the projects shared with them", async ({ browser }, testInfo) => {
+      const { page, context } = await open(app, browser, testInfo, "/noor-studio/dashboard", "seed", { fresh: true });
+      await shell(page);
+      await page.locator(".zt-aside .zt-pjrow", { hasText: "Campaign" }).getByRole("button", { name: "Project options" }).click();
+      await page.locator(".zt-popover").getByRole("menuitem", { name: "Share" }).click();
+      const dialog = page.getByRole("dialog", { name: "Share Campaign" });
+      await expect(dialog).toBeVisible();
+      const guest = dialog.getByRole("checkbox", { name: /Ibrahim Hassan/ });
+      await expect(guest).toHaveAttribute("aria-checked", "false");
+      await expect(guest).toContainText("Guest · ibrahim@example.com");
+      // The owner sharing isn't listed; another manager is ticked and, for the owner, can be changed.
+      await expect(dialog.getByRole("checkbox", { name: /Omar Farooq/ })).toHaveCount(0);
+      await expect(dialog.getByRole("checkbox", { name: /Amina Rahman/ })).toHaveAttribute("aria-checked", "true");
+      await expect(dialog.getByRole("checkbox", { name: /Amina Rahman/ })).toBeEnabled();
+      await guest.click();
+      await expect(guest).toHaveAttribute("aria-checked", "true");
+      const saved = app === "app" ? page.waitForResponse((r) => r.url().includes("/m/access.set")) : null;
+      await dialog.getByRole("button", { name: "Save" }).click();
+      await expect(dialog).toBeHidden();
+      // The prototype keeps its data in localStorage: carry it over to the guest.
+      let storage: Record<string, string> | undefined;
+      if (app === "prototype") {
+        await page.clock.fastForward(2000);
+        storage = { [seed.storage.dataKey]: (await page.evaluate((key) => localStorage.getItem(key), seed.storage.dataKey))! };
+      } else {
+        expect((await saved!).ok()).toBe(true);
+      }
+      await context.close();
+
+      const as = await open(app, browser, testInfo, "/noor-studio/dashboard", "seed", { persona: "guest", storage: storage ?? {} });
+      await shell(as.page);
+      const projects = as.page.locator(".zt-aside .zt-pjrow .zt-project");
+      await expect.poll(() => projects.allTextContents()).toEqual(["Website", "Campaign"]);
+      await expect(as.page.getByRole("button", { name: "Spaces" })).toBeHidden();
+      await expect(as.page.locator(".zt-aside .zt-pjrow", { hasText: "Online Store" })).toHaveCount(0);
+      await as.context.close();
     });
   });
 }

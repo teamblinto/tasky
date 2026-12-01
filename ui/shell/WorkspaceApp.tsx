@@ -12,6 +12,7 @@ import { pathFromRoute, routeFromPath, splitWorkspacePath, workspaceUrl, type Pa
 import { isTypingTarget, isWidgetTarget } from "@/lib/shortcuts";
 import { httpTransport, Store } from "@/lib/store";
 import type { Snapshot } from "@/server/snapshot";
+import { placeValues } from "@/ui/places/placeValues";
 import { useModalFocus } from "@/ui/hooks/useModalFocus";
 import { ImageLightbox } from "@/ui/ImageLightbox";
 import { PopoverClamp } from "@/ui/PopoverClamp";
@@ -35,7 +36,17 @@ const searchCovered = () =>
 
 const focusSearch = () => document.querySelector<HTMLInputElement>('input[aria-label="Search"]')?.focus();
 
-const routeOf = (ui: UiState): ShellRoute => ({ page: ui.page, setTab: ui.setTab, teamId: ui.teamId });
+const routeOf = (ui: UiState): ShellRoute => ({ page: ui.page, setTab: ui.setTab, teamId: ui.teamId, projectId: ui.projectId, spaceId: ui.spaceId, projectNotes: ui.projectNotes });
+/** Every route field, so opening one page clears the last one's ids. */
+const fullRoute = (route: Partial<ShellRoute>): Partial<UiState> => ({
+  page: route.page ?? "dashboard",
+  setTab: route.setTab ?? null,
+  teamId: route.teamId ?? null,
+  projectId: route.projectId ?? null,
+  spaceId: route.spaceId ?? null,
+  projectNotes: !!route.projectNotes,
+});
+const placesOf = (s: Snapshot) => ({ projects: s.projects.map((p) => p.id), spaces: s.spaces.map((x) => x.id) });
 
 export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   const router = useRouter();
@@ -47,12 +58,21 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
 
   const [store] = useState(() => {
     const prefs = (snapshot.membership.prefs ?? {}) as Partial<Record<"collapsed" | "favSecOpen" | "wsSecOpen", unknown>>;
-    const route = routeFromPath(splitWorkspacePath(pathname).segments, role, { workspacesTab }) ?? { page: "dashboard" as Page, setTab: null, teamId: null };
+    const route = routeFromPath(splitWorkspacePath(pathname).segments, role, { workspacesTab, places: placesOf(snapshot) }) ?? { page: "dashboard" as Page, setTab: null, teamId: null };
     const ui: UiState = {
-      ...route,
+      ...(fullRoute(route) as Pick<UiState, "page" | "setTab" | "teamId" | "projectId" | "spaceId" | "projectNotes">),
+      projectTabs: route.projectId ? { [route.projectId]: route.projectNotes ? "notes" : "tasks" } : {},
+      mtView: "list",
+      closed: route.spaceId ? { [route.spaceId]: false } : {},
+      fdSecClosed: false,
+      pjSecClosed: false,
+      spRen: null,
+      spx: null,
+      projectShare: null,
       collapsed: prefs.collapsed === true,
       favSecOpen: prefs.favSecOpen === true,
-      wsSecOpen: prefs.wsSecOpen !== false,
+      // Opening a space's page opens Spaces (routes.js:331-342).
+      wsSecOpen: prefs.wsSecOpen !== false || !!route.spaceId,
       menu: null,
       searchOpen: false,
       searchQuery: "",
@@ -63,6 +83,26 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   });
   const view = useSyncExternalStore(store.subscribe, store.getView, store.getView);
   const ui = view.ui;
+  // The ⋯ / + button that opened the space menu (positions the popover).
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
+  /** The UI change that opens `route`: a space's page also opens it in Spaces; a project's remembers its tab. */
+  const openRoute = useCallback(
+    (route: Partial<ShellRoute>): Partial<UiState> => {
+      const now = store.getView().ui;
+      return {
+        ...fullRoute(route),
+        ...(route.page === "space" && route.spaceId ? { wsSecOpen: true, closed: { ...now.closed, [route.spaceId]: false } } : {}),
+        ...(route.page === "project" && route.projectId ? { projectTabs: { ...now.projectTabs, [route.projectId]: route.projectNotes ? "notes" : "tasks" } } : {}),
+      };
+    },
+    [store],
+  );
+  // The open project or space is gone (deleted, moved out of reach, unshared): the dashboard instead.
+  const placeGone =
+    (ui.page === "project" && !view.server.projects.some((p) => p.id === ui.projectId)) || (ui.page === "space" && !view.server.spaces.some((x) => x.id === ui.spaceId));
+  useEffect(() => {
+    if (placeGone) store.setUi({ ...fullRoute({ page: "dashboard" }), menu: null });
+  }, [placeGone, store]);
 
   // Opening the workspace: "/" comes back to it next time (a POST, never a GET side effect).
   // Bookkeeping only: a failure here never shows the SyncNotice.
@@ -112,19 +152,19 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     if (pathname === synced.current) return;
     const { workspace, segments } = splitWorkspacePath(pathname);
     if (workspace !== slug) return; // leaving the workspace
-    const route = routeFromPath(segments, role, { workspacesTab });
+    const route = routeFromPath(segments, role, { workspacesTab, places: placesOf(store.getView().server) });
     if (!route) {
       // A page that doesn't exist (any more): the dashboard in its place.
       window.history.replaceState(null, "", workspaceUrl(slug));
       synced.current = workspaceUrl(slug);
-      store.setUi({ page: "dashboard", setTab: null, teamId: null, menu: null });
+      store.setUi({ ...fullRoute({ page: "dashboard" }), menu: null });
       return;
     }
     const restore = synced.current;
-    const opened = confirmLeave(() => store.setUi({ ...route, menu: null }));
+    const opened = confirmLeave(() => store.setUi({ ...openRoute(route), menu: null }));
     // Kept on the page by the prompt: return to it with a new entry (Back still reaches the other).
     if (!opened && restore && window.location.pathname !== restore) window.history.pushState(null, "", restore);
-  }, [pathname, slug, role, workspacesTab, store, confirmLeave]);
+  }, [pathname, slug, role, workspacesTab, store, confirmLeave, openRoute]);
 
   // Back/Forward into another workspace while changes are unsaved: veto it
   // and ask first (Navigation API, TaskyDemo.jsx:327-348).
@@ -192,7 +232,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   const go = useCallback(
     (page: Page | "trash") =>
       confirmLeave(() =>
-        store.setUi(page === "trash" ? { page: "settings", setTab: "trash", teamId: null, menu: null } : { page, setTab: page === "settings" ? "profile" : null, teamId: null, menu: null }),
+        store.setUi(page === "trash" ? { ...fullRoute({ page: "settings", setTab: "trash" }), menu: null } : { ...fullRoute({ page, setTab: page === "settings" ? "profile" : null }), menu: null }),
       ),
     [store, confirmLeave],
   );
@@ -205,8 +245,31 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   const openShortcuts = () => store.setUi({ menu: null, shortcutsOpen: true });
 
   const base = useMemo(() => shellValues(view.server, ui), [view.server, ui]);
+  const openPage = useCallback(
+    (route: Partial<ShellRoute>, now = false) => {
+      const show = () => store.setUi({ ...openRoute(route), menu: null });
+      if (now) show();
+      else confirmLeave(show);
+    },
+    [confirmLeave, openRoute, store],
+  );
+  const places = useMemo(
+    () =>
+      // eslint-disable-next-line react-hooks/refs -- the acts read refs (confirmLeave's leaveRef) only when called from event handlers, never while rendering
+      placeValues(view.server, ui, {
+        getUi: () => store.getView().ui,
+        setUi: (patch) => store.setUi(patch),
+        mutate: (m) => void store.mutate(m),
+        open: openPage,
+        anchor: menuAnchor,
+        setAnchor: setMenuAnchor,
+        workspaceSlug: slug,
+      }),
+    [view.server, ui, store, openPage, menuAnchor, slug],
+  );
   const v: Omit<Shell, "mobileNav"> = {
     ...base,
+    ...places,
     myEmail: view.server.me.email,
     roleLabel: ROLE_LABELS[role],
     search: {
@@ -237,8 +300,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     toggleSidebar: () => store.setUi((s) => ({ collapsed: !s.collapsed })),
     toggleFavSec: () => store.setUi((s) => ({ favSecOpen: !s.favSecOpen })),
     toggleWsSec: () => store.setUi((s) => ({ wsSecOpen: !s.wsSecOpen })),
-    // The space dialog and Create task arrive with Phases 3 and 5.
-    newSpace: () => undefined,
+    // Create task arrives with Phase 5.
     openCreate: () => undefined,
     openShortcuts,
     closeMenus: () => {
@@ -280,6 +342,8 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         if (s.shortcutsOpen) store.setUi({ shortcutsOpen: false });
         else if (s.menu) store.setUi({ menu: null });
         else if (s.searchOpen) store.setUi({ searchOpen: false });
+        else if (s.spx) store.setUi({ spx: null });
+        else if (s.projectShare) store.setUi({ projectShare: null });
         else closed = false;
         if (closed) event.preventDefault();
       }
@@ -300,7 +364,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     let gAt = 0;
     const overlay = (): "other" | null => {
       const s = store.getView().ui;
-      if (s.shortcutsOpen || s.menu || s.searchOpen || [...document.querySelectorAll('[role="menu"], [role="listbox"]')].some(isShown)) return "other";
+      if (s.shortcutsOpen || s.menu || s.searchOpen || s.spx || [...document.querySelectorAll('[role="menu"], [role="listbox"]')].some(isShown)) return "other";
       return [...document.querySelectorAll('[aria-modal="true"], [role="dialog"], [role="alertdialog"]')].some(isShown) ? "other" : null;
     };
     const onKey = (event: KeyboardEvent) => {
@@ -352,7 +416,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   }, [store]);
 
   // ---- Tab title, e.g. "My Tasks · Noor Studio" (TaskyDemo.jsx:505-528) ---
-  const documentTitle = `${PAGE_TITLES[ui.page] ?? "Dashboard"} · ${view.server.workspace.company.trim() || view.server.workspace.name}`;
+  const documentTitle = `${places.placeTitle ?? PAGE_TITLES[ui.page] ?? "Dashboard"} · ${view.server.workspace.company.trim() || view.server.workspace.name}`;
   useEffect(() => {
     // Next puts its own <title> back after a route change; keep ours.
     const apply = () => {

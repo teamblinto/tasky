@@ -5,6 +5,11 @@
 // later phase replaces its stub with the real view.
 import { useCallback, useEffect, useState } from "react";
 import { useIsMobile } from "@/ui/hooks/useIsMobile";
+import { ProjectPage } from "@/ui/places/ProjectPage";
+import { ProjectShareDialog } from "@/ui/places/ProjectShareDialog";
+import { SpaceDialog } from "@/ui/places/SpaceDialog";
+import { SpaceMenu } from "@/ui/places/SpaceMenu";
+import { SpaceView } from "@/ui/places/SpaceView";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 import type { Shell } from "./types";
@@ -58,10 +63,13 @@ export function AppShell({ v: base, page }: { v: Omit<Shell, "mobileNav">; page:
           <div className="zt-app-main grow min-w-0 min-h-0 flex flex-col">
             <Topbar v={v} />
             <div className="zt-app-content grow min-w-0 min-h-0 flex flex-col" inert={v.mobileNav.open || undefined} aria-hidden={v.mobileNav.open || undefined}>
-              <StubPage page={page} />
+              {v.space.show ? <SpaceView v={v} /> : v.pjv.show ? <ProjectPage v={v} /> : <StubPage page={page} />}
             </div>
           </div>
         </div>
+        {v.spm.open && <SpaceMenu v={v} />}
+        {v.projectShare.open && <ProjectShareDialog v={v} />}
+        {v.spx.open && <SpaceDialog v={v} />}
       </div>
     </div>
   );

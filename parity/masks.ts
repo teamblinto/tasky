@@ -28,6 +28,28 @@ export const MASKS: Mask[] = [
     reason: "avatar-url",
     note: "Seed avatars are /avatars/demo-*.svg in the prototype; the new app shows the Google photo URL (none in the seed) (differences.md #3).",
   },
+  // Phase 3 captures that include the sidebar or header: the same two masks as "shell".
+  ...["sidebar", "space-page", "project-page", "space-menu"].flatMap((capture): Mask[] => [
+    {
+      capture,
+      selector: ".demo-account-switcher, [data-profile-control]",
+      reason: "profile-control",
+      note: "O16 default: the profile control replaces the demo account switcher (differences.md #1).",
+    },
+    {
+      capture,
+      selector: ".zt-pav > span:first-child",
+      reason: "avatar-url",
+      note: "Seed avatars are demo SVGs in the prototype; the new app shows the Google photo URL (differences.md #3).",
+    },
+  ]),
+  {
+    capture: "share-dialog",
+    // Each person's picture: the prototype's demo SVG <img>, the new app's initial (no Google photo in the seed).
+    selector: '[aria-labelledby="project-share-title"] [role="checkbox"] > :first-child',
+    reason: "avatar-url",
+    note: "People's photos in the Share dialog: demo SVGs in the prototype, Google photos (none in the seed, so initials) in the new app (differences.md #3).",
+  },
   {
     capture: "create-workspace",
     selector: 'section[aria-label="Signed-in account"] img',

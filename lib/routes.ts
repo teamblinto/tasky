@@ -211,7 +211,18 @@ export const workspaceUrl = (workspace: string, path = "/dashboard") => `/${work
 // ---------------------------------------------------------------------------
 
 export type ShellRole = "owner" | "manager" | "member" | "guest";
-export type ShellRoute = { page: Page; setTab: SettingsTab | null; teamId: string | null };
+export type ShellRoute = {
+  page: Page;
+  setTab: SettingsTab | null;
+  teamId: string | null;
+  /** The open project (page "project") or space (page "space"). */
+  projectId?: string | null;
+  spaceId?: string | null;
+  /** Project page: its Notes tab (/projects/{id}/notes). */
+  projectNotes?: boolean;
+};
+/** The places this person can open, for item links (the snapshot's ids). */
+export type RoutePlaces = { projects: readonly string[]; spaces: readonly string[] };
 
 /** Members and guests can't open manager-only pages (permissions.js isLimitedRole). */
 const isLimited = (role: ShellRole) => role === "member" || role === "guest";
@@ -224,15 +235,21 @@ export function pathFromRoute(route: ShellRoute): string {
     case "settings":
       return `/settings/${SETTINGS_TAB_PATHS[route.setTab ?? "profile"] ?? "profile"}`;
     case "project":
+      if (!route.projectId) return "/dashboard";
+      return `/projects/${encodeURIComponent(route.projectId)}${route.projectNotes ? "/notes" : ""}`;
     case "space":
-      return "/dashboard";
+      return route.spaceId ? `/spaces/${encodeURIComponent(route.spaceId)}` : "/dashboard";
     default:
       return `/${PAGE_PATHS[route.page]}`;
   }
 }
 
 /** The page for `segments` (the path after the workspace), or null when unknown or not allowed. */
-export function routeFromPath(segments: string[], role: ShellRole, { workspacesTab = true } = {}): ShellRoute | null {
+export function routeFromPath(
+  segments: string[],
+  role: ShellRole,
+  { workspacesTab = true, places = { projects: [], spaces: [] } }: { workspacesTab?: boolean; places?: RoutePlaces } = {},
+): ShellRoute | null {
   const [first = "dashboard", second, ...rest] = segments.map((segment) => {
     try {
       return decodeURIComponent(segment);
@@ -240,11 +257,21 @@ export function routeFromPath(segments: string[], role: ShellRole, { workspacesT
       return segment; // a stray "%" in the URL
     }
   });
-  if (rest.length) return null;
+  // Only a project goes deeper: /projects/{id}/notes(/{noteId}).
+  if (rest.length && first !== PAGE_PATHS.project) return null;
   const page = Object.hasOwn(PATH_PAGES, first) ? PATH_PAGES[first] : undefined;
-  if (!page || page === "project" || page === "space") return null;
+  if (!page) return null;
   const route = (p: Partial<ShellRoute>): ShellRoute => ({ page, setTab: null, teamId: null, ...p });
   switch (page) {
+    case "project": {
+      const [tab, noteId, ...more] = rest;
+      if (!second || !places.projects.includes(second) || more.length || (tab && tab !== "notes")) return null;
+      // A note link (/notes/{noteId}) opens the Notes tab; the note itself comes with Phase 8.
+      void noteId;
+      return route({ projectId: second, projectNotes: !!tab });
+    }
+    case "space":
+      return second && places.spaces.includes(second) ? route({ spaceId: second }) : null;
     case "team":
       if (isLimited(role)) return null;
       // "default" is the team everyone is in; named teams come with Settings → Team.

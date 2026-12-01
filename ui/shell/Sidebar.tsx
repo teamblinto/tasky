@@ -1,15 +1,207 @@
 "use client";
 
-// Prototype components/Sidebar.jsx, the static parts (Phase 2): the brand row
-// with the workspace and the collapse button, the main navigation, the
-// Favorites and Spaces section heads with their empty notes, and the
-// profile control in place of the demo AccountSwitcher (O16). Markup, class
-// strings, copy, data-* and ARIA verbatim. The spaces tree, favourites list
-// and drag reorder arrive with Phase 3.
-import { useEffect, useRef, type MouseEvent } from "react";
+// Prototype components/Sidebar.jsx: the brand row with the workspace and the
+// collapse button, the main navigation, Favorites, the Spaces tree (folders,
+// projects, inline rename, drag reorder), the Folders and Projects sections
+// for members and guests, and the profile control in place of the demo
+// AccountSwitcher (O16). Markup, class strings, copy, data-* and ARIA
+// verbatim; the values come from ui/places/placeValues.ts.
+import { Fragment, useEffect, useRef, type MouseEvent } from "react";
+import { SortableList } from "@/ui/SortableList";
+import type { PlaceValues } from "@/ui/places/placeValues";
 import { ProfileControl } from "./ProfileControl";
 import type { Shell } from "./types";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
+
+type SpaceRow = PlaceValues["sideSpaces"][number];
+type FolderRow = SpaceRow["folders"][number];
+type ProjectRowVals = SpaceRow["projects"][number];
+
+// The project icon: a board (rounded square with three columns).
+function ProjectIcon() {
+  return (
+    <svg className="shrink-0" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#6B7280" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <path d="M7 8h10M7 12h10M7 16h6" />
+    </svg>
+  );
+}
+
+function FolderIcon() {
+  return (
+    <svg className="shrink-0" width="16" height="16" viewBox="0 0 24 24" fill="#E5E7EB" stroke="#6B7280" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+    </svg>
+  );
+}
+
+function MoreDots() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <circle cx="5" cy="12" r="1.8" />
+      <circle cx="12" cy="12" r="1.8" />
+      <circle cx="19" cy="12" r="1.8" />
+    </svg>
+  );
+}
+
+function Plus() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
+
+// One project in the sidebar (directly in a space, or `nested` in a folder).
+function ProjectRow({ e, r, nested }: { e: Shell; r: ProjectRowVals; nested?: boolean }) {
+  const pad = nested ? 48 : 30;
+  return (
+    <div className="zt-nav zt-pjrow relative flex items-center [gap:2px] [height:32px] [padding:0_4px_0_0] [border-radius:8px]" data-sort-id={r.id} style={{ background: r.bg }}>
+      {r.canReorder && r.notRenaming && (
+        <button
+          style={{ left: pad - 26 }}
+          className="zt-pjdrag absolute top-[4px] flex h-[24px] w-[24px] items-center justify-center rounded border-0 bg-transparent p-0 text-[#9CA3AF] cursor-grab"
+          type="button"
+          data-sort-handle={true}
+          aria-keyshortcuts="ArrowUp ArrowDown"
+          onClick={e.stop}
+          aria-label={"Drag to reorder " + r.name}
+          data-tip="Drag to reorder"
+        >
+          <svg width="14" height="16" viewBox="0 0 16 20" fill="currentColor" aria-hidden="true">
+            <circle cx="5" cy="4" r="1.4" />
+            <circle cx="11" cy="4" r="1.4" />
+            <circle cx="5" cy="10" r="1.4" />
+            <circle cx="11" cy="10" r="1.4" />
+            <circle cx="5" cy="16" r="1.4" />
+            <circle cx="11" cy="16" r="1.4" />
+          </svg>
+        </button>
+      )}
+      {!!r.renaming && (
+        <span className="grow min-w-0 flex items-center [gap:10px]" style={{ paddingLeft: pad }}>
+          <ProjectIcon />
+          <input
+            className="zt-spin grow min-w-0 [height:28px] box-border [border:1px_solid_#0091FF] [border-radius:6px] [padding:0_8px] font-sans [font-size:14px] [color:#111827] outline-none [background:#FFFFFF]"
+            data-ren="1"
+            value={r.renVal}
+            onChange={r.renType}
+            onBlur={r.renSave}
+            onKeyDown={r.renKey}
+            onClick={e.stop}
+            aria-label="Name"
+          />
+        </span>
+      )}
+      {!!r.notRenaming && (
+        <button
+          className="zt-project grow min-w-0 [height:32px] flex items-center [gap:10px] [font-size:14px] no-underline border-0 bg-transparent font-sans text-left cursor-pointer"
+          style={{ color: r.fg, paddingLeft: pad, fontWeight: r.w }}
+          type="button"
+          onClick={r.go}
+        >
+          <ProjectIcon />
+          <span className="whitespace-nowrap overflow-hidden text-ellipsis">{r.name}</span>
+        </button>
+      )}
+      <button
+        className="zt-icon zt-pjmore [width:24px] [height:24px] shrink-0 [border:0] [border-radius:6px] [background:transparent] [color:#6B7280] flex items-center justify-center cursor-pointer [padding:0]"
+        style={{ opacity: r.moreOp, background: r.moreBg }}
+        type="button"
+        onClick={r.openMenu}
+        aria-haspopup="menu"
+        aria-expanded={r.menuOpen ? "true" : "false"}
+        aria-label="Project options"
+        data-tip="Project options"
+      >
+        <MoreDots />
+      </button>
+    </div>
+  );
+}
+
+// One folder in the sidebar (in a space, or under "Folders" for people it was
+// shared with on its own): collapsible, with its projects inside.
+function FolderBlock({ e, fd }: { e: Shell; fd: FolderRow }) {
+  return (
+    <div className="flex flex-col [gap:2px]">
+      <div id={"zt-folder-" + fd.id} className="zt-nav zt-sprow flex items-center [gap:2px] [height:32px] [padding:0_4px_0_0] [border-radius:8px]">
+        {!!fd.renaming && (
+          <span className="grow min-w-0 flex items-center [gap:6px] [padding-left:26px]">
+            <FolderIcon />
+            <input
+              className="zt-spin grow min-w-0 [height:28px] box-border [border:1px_solid_#0091FF] [border-radius:6px] [padding:0_8px] font-sans [font-size:14px] [color:#111827] outline-none [background:#FFFFFF]"
+              data-ren="1"
+              value={fd.renVal}
+              onChange={fd.renType}
+              onBlur={fd.renSave}
+              onKeyDown={fd.renKey}
+              onClick={e.stop}
+              aria-label="Folder name"
+            />
+          </span>
+        )}
+        {!!fd.notRenaming && (
+          <button
+            className="grow min-w-0 [height:32px] flex items-center [gap:6px] [padding:0_0_0_10px] [border:0] [background:transparent] [color:#374151] font-sans [font-size:14px] text-left cursor-pointer"
+            type="button"
+            onClick={fd.toggle}
+            aria-expanded={fd.expanded as "true" | "false"}
+          >
+            <svg
+              className="shrink-0 [transition:transform_0.15s_ease]"
+              style={{ transform: fd.chev }}
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="#9CA3AF"
+              stroke="#9CA3AF"
+              strokeWidth="1.5"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M7 10l5 5 5-5z" />
+            </svg>
+            <FolderIcon />
+            <span className="whitespace-nowrap overflow-hidden text-ellipsis">{fd.name}</span>
+          </button>
+        )}
+        <button
+          className="zt-icon zt-rowbtn [width:24px] [height:24px] shrink-0 [border:0] [border-radius:6px] [background:transparent] [color:#6B7280] flex items-center justify-center cursor-pointer [padding:0]"
+          style={{ background: fd.moreBg }}
+          type="button"
+          onClick={fd.openMenu}
+          aria-haspopup="menu"
+          aria-expanded={fd.menuOpen ? "true" : "false"}
+          aria-label="Folder options"
+          data-tip="Folder options"
+        >
+          <MoreDots />
+        </button>
+        {!!e.canNewProject && (
+          <button
+            className="zt-icon zt-rowbtn [width:24px] [height:24px] shrink-0 [border:0] [border-radius:6px] [background:transparent] [color:#6B7280] flex items-center justify-center cursor-pointer [padding:0]"
+            type="button"
+            onClick={fd.addProject}
+            aria-label={"New project in " + (fd.name ?? "")}
+            data-tip="New project"
+          >
+            <Plus />
+          </button>
+        )}
+      </div>
+      {!!fd.open && (
+        <SortableList className="flex flex-col [gap:2px]" disabled={!fd.canReorder} onReorder={fd.reorderProjects} onStart={e.closeMenus}>
+          {fd.projects.map((r) => (
+            <ProjectRow e={e} r={r} nested={true} key={r.id} />
+          ))}
+          {!!fd.empty && <span className="[padding:4px_10px_6px_48px] [font-size:12px] [color:#9CA3AF]">No projects yet</span>}
+        </SortableList>
+      )}
+    </div>
+  );
+}
 
 export function Sidebar({ v }: { v: Shell }) {
   const asideRef = useRef<HTMLElement>(null);
@@ -206,6 +398,32 @@ export function Sidebar({ v }: { v: Shell }) {
           <SectionHead label="Favorites" onToggle={v.toggleFavSec} open={v.favOpenStr} chev={v.favChev} />
           {!!v.favOpen && (
             <div className="flex flex-col [gap:2px]">
+              {v.favList.map((a) => (
+                <div key={a.id} className="zt-nav zt-sprow flex items-center [gap:2px] [height:32px] [padding:0_4px_0_0] [border-radius:8px]">
+                  <button
+                    className="zt-favorite grow min-w-0 flex items-center [gap:10px] [height:32px] [padding:0_0_0_28px] [color:#374151] [font-size:14px] no-underline border-0 bg-transparent font-sans text-left cursor-pointer"
+                    type="button"
+                    onClick={a.open}
+                  >
+                    {!!a.folder && <FolderIcon />}
+                    <span className="whitespace-nowrap overflow-hidden text-ellipsis">{a.name}</span>
+                  </button>
+                  {/* Filled star on hover / focus: removes it from Favorites. */}
+                  {!!a.unfav && (
+                    <button
+                      className="zt-icon zt-rowbtn [width:24px] [height:24px] shrink-0 [border:0] [border-radius:6px] [background:transparent] [color:#F59E0B] flex items-center justify-center cursor-pointer [padding:0]"
+                      type="button"
+                      onClick={a.unfav}
+                      aria-label={"Remove " + (a.name ?? "") + " from favorites"}
+                      data-tip="Remove from favorites"
+                    >
+                      <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" aria-hidden="true">
+                        <path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2L12 17.3 6.4 20.2l1.1-6.2L3 9.6l6.2-.9Z" />
+                      </svg>
+                    </button>
+                  )}
+                </div>
+              ))}
               {!!v.favEmpty && (
                 <span className="[padding:4px_10px_4px_28px] [font-size:12px] [color:#9CA3AF]">Add a project or folder to favorites to see it here</span>
               )}
@@ -240,9 +458,112 @@ export function Sidebar({ v }: { v: Shell }) {
           {!!v.wsOpen && (
             <div className="flex flex-col [gap:2px]">
               {v.noSharedProjects && <p className="m-0 px-3 py-3 text-[12px] leading-5 text-[#9CA3AF]">No projects shared with you yet.</p>}
+              {v.sideSpaces.map((a) => (
+                <div className="flex flex-col [gap:2px]" key={a.id}>
+                  <div className="zt-nav zt-sprow flex items-center [gap:2px] [height:34px] [padding:0_4px_0_0] [border-radius:8px]">
+                    {!!a.renaming && (
+                      <span className="grow min-w-0 flex items-center [gap:6px] [padding-left:8px]">
+                        <Chevron transform={a.chev} />
+                        <input
+                          className="zt-spin grow min-w-0 [height:28px] box-border [border:1px_solid_#0091FF] [border-radius:6px] [padding:0_8px] font-sans [font-size:14px] [color:#111827] outline-none [background:#FFFFFF]"
+                          data-ren="1"
+                          value={a.renVal}
+                          onChange={a.renType}
+                          onBlur={a.renSave}
+                          onKeyDown={a.renKey}
+                          onClick={v.stop}
+                          aria-label="Name"
+                        />
+                      </span>
+                    )}
+                    {!!a.notRenaming && (
+                      <button
+                        className="grow min-w-0 [height:34px] flex items-center [gap:6px] [padding:0_0_0_8px] [border:0] [background:transparent] [color:#111827] font-sans [font-size:14px] font-medium text-left cursor-pointer"
+                        type="button"
+                        onClick={a.toggle}
+                        aria-expanded={a.expanded as "true" | "false"}
+                      >
+                        <Chevron transform={a.chev} />
+                        <span className="whitespace-nowrap overflow-hidden text-ellipsis">{a.name}</span>
+                      </button>
+                    )}
+                    {/* Every space option needs space-editing rights (owners and
+                        managers), so others get no empty ⋯ menu. */}
+                    {!!v.canNewSpace && (
+                      <button
+                        className="zt-icon zt-rowbtn [width:24px] [height:24px] shrink-0 [border:0] [border-radius:6px] [background:transparent] [color:#6B7280] flex items-center justify-center cursor-pointer [padding:0]"
+                        style={{ background: a.moreBg }}
+                        type="button"
+                        onClick={a.openMenu}
+                        aria-haspopup="menu"
+                        aria-expanded={a.menuOpen ? "true" : "false"}
+                        aria-label="Space options"
+                        data-tip="Space options"
+                      >
+                        <MoreDots />
+                      </button>
+                    )}
+                    {!!v.canNewProject && (
+                      <button
+                        className="zt-icon zt-rowbtn [width:24px] [height:24px] shrink-0 [border:0] [border-radius:6px] [background:transparent] [color:#6B7280] flex items-center justify-center cursor-pointer [padding:0]"
+                        style={{ background: a.addBg }}
+                        type="button"
+                        onClick={a.addProject}
+                        aria-haspopup="menu"
+                        aria-expanded={a.addOpen ? "true" : "false"}
+                        aria-label={"New project or folder in " + (a.name ?? "")}
+                        data-tip="New project or folder"
+                      >
+                        <Plus />
+                      </button>
+                    )}
+                  </div>
+                  {!!a.open && (
+                    <Fragment>
+                      {/* Folders first (each one collapsible), then the projects
+                          directly in the space. */}
+                      {a.folders.map((fd) => (
+                        <FolderBlock e={v} fd={fd} key={fd.id} />
+                      ))}
+                      <SortableList className="flex flex-col [gap:2px]" disabled={!a.canReorder} onReorder={a.reorderProjects} onStart={v.closeMenus}>
+                        {a.projects.map((r) => (
+                          <ProjectRow e={v} r={r} key={r.id} />
+                        ))}
+                        {!!a.empty && <span className="[padding:4px_10px_6px_30px] [font-size:12px] [color:#9CA3AF]">No projects yet</span>}
+                      </SortableList>
+                    </Fragment>
+                  )}
+                </div>
+              ))}
             </div>
           )}
         </div>
+        {/* Members and guests: folders and projects shared with them without
+            their space (or folder). */}
+        {!!v.sideFolders.length && (
+          <div className="zt-label flex flex-col [gap:2px]">
+            <SectionHead label="Folders" onToggle={v.toggleFdSec} open={v.fdOpenStr} chev={v.fdChev} />
+            {!!v.fdSecOpen && (
+              <div className="flex flex-col [gap:2px]">
+                {v.sideFolders.map((fd) => (
+                  <FolderBlock e={v} fd={fd} key={fd.id} />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+        {!!v.sideProjects.length && (
+          <div className="zt-label flex flex-col [gap:2px]">
+            <SectionHead label="Projects" onToggle={v.togglePjSec} open={v.pjOpenStr} chev={v.pjChev} />
+            {!!v.pjSecOpen && (
+              <div className="flex flex-col [gap:2px]">
+                {v.sideProjects.map((r) => (
+                  <ProjectRow e={v} r={r} key={r.id} />
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
       <ProfileControl v={v} />
     </aside>

@@ -2,7 +2,7 @@
 // hands them over after commit; Phase 4 replaces `publish` with the SSE
 // fan-out. Events are ids only, never field data (security.md §6.5).
 export type AppEvent = {
-  type: "task" | "comment" | "project" | "space" | "folder" | "note" | "sprint" | "member" | "settings" | "inbox" | "trash" | "timer" | "access";
+  type: "task" | "comment" | "project" | "space" | "folder" | "note" | "sprint" | "member" | "settings" | "inbox" | "trash" | "timer" | "access" | "favorite";
   id: string;
   op: "new" | "upd" | "del";
 };
