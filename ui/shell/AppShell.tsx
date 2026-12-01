@@ -1,0 +1,68 @@
+"use client";
+
+// Prototype components/AppShell.jsx: the frame (sidebar, header, content)
+// and the phone drawer, markup verbatim. Pages are stubs in Phase 2; each
+// later phase replaces its stub with the real view.
+import { useCallback, useEffect, useState } from "react";
+import { useIsMobile } from "@/ui/hooks/useIsMobile";
+import { Sidebar } from "./Sidebar";
+import { Topbar } from "./Topbar";
+import type { Shell } from "./types";
+import { PAGE_TITLES } from "./viewModel";
+
+/** Placeholder for a page a later phase builds (data-stub-page names it). */
+function StubPage({ page }: { page: string }) {
+  return (
+    <div className="flex grow items-center justify-center font-sans text-sm text-[#6B7280]" role="status" data-stub-page={page}>
+      {PAGE_TITLES[page as keyof typeof PAGE_TITLES] ?? "This page"} isn&apos;t available yet.
+    </div>
+  );
+}
+
+export function AppShell({ v: base, page }: { v: Omit<Shell, "mobileNav">; page: string }) {
+  const isMobile = useIsMobile();
+  const [navOpen, setNavOpen] = useState(false);
+  const close = useCallback(() => setNavOpen(false), []);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- the drawer closes when the layout leaves phone width
+    if (!isMobile) close();
+  }, [isMobile, close]);
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- another page closes the drawer
+  useEffect(close, [base.navigationKey, close]);
+  const v: Shell = { ...base, mobileNav: { active: isMobile, open: isMobile && navOpen, openNavigation: () => setNavOpen(true), close } };
+  const sidebarV: Shell = isMobile ? { ...v, collapsed: false, expandedSidebar: true, collapsedCls: "" } : v;
+  return (
+    <div>
+      <div
+        className="zt-app-shell relative [width:100vw] [height:100vh] box-border overflow-hidden flex flex-col [background:#FFFFFF] font-sans [color:#111827]"
+        data-zt-root="1"
+        onClick={v.closeMenus}
+      >
+        {v.mobileNav.open && (
+          <button
+            type="button"
+            className="zt-navigation-backdrop"
+            aria-label="Close navigation"
+            tabIndex={-1}
+            onClick={(event) => {
+              event.stopPropagation();
+              close();
+            }}
+          />
+        )}
+        {/* Desktop: the sidebar takes the full height on the left, the header
+            sits above the page right of it. Phones and tablets: the sidebar
+            is a drawer, so the header spans the full width. */}
+        <div className="zt-app-body grow min-h-0 flex">
+          <Sidebar v={sidebarV} />
+          <div className="zt-app-main grow min-w-0 min-h-0 flex flex-col">
+            <Topbar v={v} />
+            <div className="zt-app-content grow min-w-0 min-h-0 flex flex-col" inert={v.mobileNav.open || undefined} aria-hidden={v.mobileNav.open || undefined}>
+              <StubPage page={page} />
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

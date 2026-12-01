@@ -1,0 +1,382 @@
+"use client";
+
+// The workspace app (prototype TaskyDemo.jsx WorkspaceApp + AppRoot.jsx):
+// the client store hydrated from the server's snapshot, URL <-> page sync
+// with history.pushState and usePathname (spike S7 passed), the
+// unsaved-changes guard, the global keyboard layer, the tab title and the
+// global DOM primitives. Demo-only parts (DemoControls, account switching,
+// localStorage) are gone; the profile control replaces them (O16).
+import { usePathname, useRouter } from "next/navigation";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
+import { pathFromRoute, routeFromPath, splitWorkspacePath, workspaceUrl, type Page, type ShellRoute } from "@/lib/routes";
+import { isTypingTarget, isWidgetTarget } from "@/lib/shortcuts";
+import { httpTransport, Store } from "@/lib/store";
+import type { Snapshot } from "@/server/snapshot";
+import { useModalFocus } from "@/ui/hooks/useModalFocus";
+import { ImageLightbox } from "@/ui/ImageLightbox";
+import { PopoverClamp } from "@/ui/PopoverClamp";
+import { ShortcutsDialog } from "@/ui/ShortcutsDialog";
+import { Tooltip } from "@/ui/Tooltip";
+import { AppShell } from "./AppShell";
+import { ErrorBoundary } from "./ErrorBoundary";
+import { SyncNotice } from "./SyncNotice";
+import type { Shell } from "./types";
+import { UnsavedChangesDialog, type LeaveRequest } from "./UnsavedChangesDialog";
+import { PAGE_TITLES, shellValues, type UiState } from "./viewModel";
+
+const ROLE_LABELS = { owner: "Owner", manager: "Manager", member: "Member", guest: "Guest" } as const;
+
+/** Shown (laid out, not in a hidden or inert part of the page). */
+const isShown = (el: Element) => el.getClientRects().length > 0 && !el.closest("[hidden], [inert]");
+
+/** Whether a modal dialog covers the header search. */
+const searchCovered = () =>
+  [...document.querySelectorAll('[aria-modal="true"]')].some((el) => isShown(el) && !el.matches('.zt-task-detail[data-mode="inline"]'));
+
+const focusSearch = () => document.querySelector<HTMLInputElement>('input[aria-label="Search"]')?.focus();
+
+const routeOf = (ui: UiState): ShellRoute => ({ page: ui.page, setTab: ui.setTab, teamId: ui.teamId });
+
+export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const slug = snapshot.workspace.slug;
+  const role = snapshot.membership.role;
+  // Settings → Workspaces shows to people who can create or switch workspaces.
+  const workspacesTab = snapshot.canCreateWorkspace || snapshot.myWorkspaces.length > 1;
+
+  const [store] = useState(() => {
+    const prefs = (snapshot.membership.prefs ?? {}) as Partial<Record<"collapsed" | "favSecOpen" | "wsSecOpen", unknown>>;
+    const route = routeFromPath(splitWorkspacePath(pathname).segments, role, { workspacesTab }) ?? { page: "dashboard" as Page, setTab: null, teamId: null };
+    const ui: UiState = {
+      ...route,
+      collapsed: prefs.collapsed === true,
+      favSecOpen: prefs.favSecOpen === true,
+      wsSecOpen: prefs.wsSecOpen !== false,
+      menu: null,
+      searchOpen: false,
+      searchQuery: "",
+      shortcutsOpen: false,
+    };
+    const tab = Math.random().toString(36).slice(2, 6);
+    return new Store<Snapshot, UiState>(snapshot, ui, httpTransport(slug, tab));
+  });
+  const view = useSyncExternalStore(store.subscribe, store.getView, store.getView);
+  const ui = view.ui;
+
+  // Opening the workspace: "/" comes back to it next time (a POST, never a GET side effect).
+  // Bookkeeping only: a failure here never shows the SyncNotice.
+  useEffect(() => {
+    void fetch(`/api/w/${encodeURIComponent(slug)}/m/workspace.visit`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).catch(() => undefined);
+  }, [slug]);
+
+  // ---- Unsaved-changes guard (TaskyDemo.jsx:276-348) -------------------
+  const [leaveRequest, setLeaveRequest] = useState<(LeaveRequest & { action: () => void }) | null>(null);
+  const leaveRef = useRef(leaveRequest);
+  useEffect(() => {
+    leaveRef.current = leaveRequest;
+  });
+  /** Runs `action` now, or asks first when changes aren't saved yet. Priority 2: leaving the page. */
+  const confirmLeave = useCallback(
+    (action: () => void, priority = 2) => {
+      if (!store.hasUnsaved()) {
+        action();
+        return true;
+      }
+      const pending = leaveRef.current;
+      if (pending && (pending.busy || pending.priority > priority)) return false;
+      setLeaveRequest({ action, priority, busy: false, error: "" });
+      return false;
+    },
+    [store],
+  );
+
+  // ---- URL <-> open page (TaskyDemo.jsx:199-252; S7) --------------------
+  const statePath = workspaceUrl(slug, pathFromRoute(routeOf(ui)));
+  const synced = useRef<string | null>(null);
+  // App -> URL: a new page adds a history entry.
+  useEffect(() => {
+    if (statePath === synced.current) return;
+    const first = synced.current === null;
+    synced.current = statePath;
+    const here = window.location.pathname + window.location.search;
+    if (statePath !== here) window.history[first ? "replaceState" : "pushState"](null, "", statePath + (first ? window.location.hash : ""));
+  });
+  // URL -> app: Back/Forward or a link changed the URL; open that page.
+  const firstRun = useRef(true);
+  useEffect(() => {
+    if (firstRun.current) {
+      firstRun.current = false;
+      return;
+    }
+    if (pathname === synced.current) return;
+    const { workspace, segments } = splitWorkspacePath(pathname);
+    if (workspace !== slug) return; // leaving the workspace
+    const route = routeFromPath(segments, role, { workspacesTab });
+    if (!route) {
+      // A page that doesn't exist (any more): the dashboard in its place.
+      window.history.replaceState(null, "", workspaceUrl(slug));
+      synced.current = workspaceUrl(slug);
+      store.setUi({ page: "dashboard", setTab: null, teamId: null, menu: null });
+      return;
+    }
+    const restore = synced.current;
+    const opened = confirmLeave(() => store.setUi({ ...route, menu: null }));
+    // Kept on the page by the prompt: return to it with a new entry (Back still reaches the other).
+    if (!opened && restore && window.location.pathname !== restore) window.history.pushState(null, "", restore);
+  }, [pathname, slug, role, workspacesTab, store, confirmLeave]);
+
+  // Back/Forward into another workspace while changes are unsaved: veto it
+  // and ask first (Navigation API, TaskyDemo.jsx:327-348).
+  useEffect(() => {
+    const nav = (window as unknown as { navigation?: EventTarget & { traverseTo(key: string): unknown } }).navigation;
+    if (!nav?.addEventListener) return;
+    let allowed: string | null = null;
+    const onNavigate = (event: Event) => {
+      const e = event as Event & { navigationType: string; cancelable: boolean; destination: { url: string; key: string } };
+      if (e.navigationType !== "traverse" || !e.cancelable) return;
+      if (allowed && allowed === e.destination.key) {
+        allowed = null;
+        return;
+      }
+      const target = splitWorkspacePath(new URL(e.destination.url).pathname).workspace;
+      if (target === slug || !store.hasUnsaved()) return;
+      e.preventDefault();
+      const key = e.destination.key;
+      confirmLeave(() => {
+        allowed = key;
+        nav.traverseTo(key);
+      });
+    };
+    nav.addEventListener("navigate", onNavigate);
+    return () => nav.removeEventListener("navigate", onNavigate);
+  }, [slug, store, confirmLeave]);
+
+  // Closing or reloading the tab with unsaved changes: the browser asks.
+  useEffect(() => {
+    const warn = (event: BeforeUnloadEvent) => {
+      if (store.hasUnsaved()) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [store]);
+
+  const stay = () => {
+    if (leaveRef.current?.busy) return;
+    setLeaveRequest(null);
+    const url = synced.current;
+    if (url && window.location.pathname !== url) window.history.pushState(null, "", url);
+  };
+  const leave = async (save: boolean) => {
+    const request = leaveRef.current;
+    if (!request || request.busy) return;
+    if (!save) {
+      store.discard();
+      setLeaveRequest(null);
+      request.action();
+      return;
+    }
+    setLeaveRequest({ ...request, busy: true, error: "" });
+    if (await store.retry()) {
+      setLeaveRequest(null);
+      request.action();
+    } else {
+      setLeaveRequest({ ...request, busy: false, error: "Your changes couldn’t be saved. Try again, or discard them." });
+    }
+  };
+
+  // ---- Actions ----------------------------------------------------------
+  const go = useCallback(
+    (page: Page | "trash") =>
+      confirmLeave(() =>
+        store.setUi(page === "trash" ? { page: "settings", setTab: "trash", teamId: null, menu: null } : { page, setTab: page === "settings" ? "profile" : null, teamId: null, menu: null }),
+      ),
+    [store, confirmLeave],
+  );
+  const signOut = () =>
+    confirmLeave(() => {
+      void fetch("/api/auth/sign-out", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })
+        .catch(() => undefined)
+        .then(() => router.replace("/login"));
+    });
+  const openShortcuts = () => store.setUi({ menu: null, shortcutsOpen: true });
+
+  const base = useMemo(() => shellValues(view.server, ui), [view.server, ui]);
+  const v: Omit<Shell, "mobileNav"> = {
+    ...base,
+    myEmail: view.server.me.email,
+    roleLabel: ROLE_LABELS[role],
+    search: {
+      open: false, // results arrive with Phase 14
+      query: ui.searchQuery,
+      activeId: undefined,
+      setQuery: (event) => store.setUi({ searchQuery: event.target.value, searchOpen: true }),
+      focus: () => store.setUi({ searchOpen: true, menu: null }),
+      clear: (event) => {
+        event.preventDefault();
+        store.setUi({ searchQuery: "" });
+        focusSearch();
+      },
+      close: () => store.setUi({ searchOpen: false, searchQuery: "" }),
+      key: (event) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        store.setUi({ searchOpen: false });
+        event.currentTarget.blur();
+      },
+    },
+    go,
+    goSettings: (event: MouseEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      go("settings");
+    },
+    toggleSidebar: () => store.setUi((s) => ({ collapsed: !s.collapsed })),
+    toggleFavSec: () => store.setUi((s) => ({ favSecOpen: !s.favSecOpen })),
+    toggleWsSec: () => store.setUi((s) => ({ wsSecOpen: !s.wsSecOpen })),
+    // The space dialog and Create task arrive with Phases 3 and 5.
+    newSpace: () => undefined,
+    openCreate: () => undefined,
+    openShortcuts,
+    closeMenus: () => {
+      if (store.getView().ui.menu) store.setUi({ menu: null });
+    },
+    signOut,
+    myWorkspaces: {
+      list: snapshot.myWorkspaces.map((w) => ({
+        slug: w.slug,
+        name: w.slug === slug ? base.coName : w.name,
+        logo: "",
+        current: w.slug === slug,
+        switchTo: () => confirmLeave(() => router.push(workspaceUrl(w.slug))),
+      })),
+    },
+  };
+
+  // ---- Keyboard layer (AppRoot.jsx:207-500) -----------------------------
+  const latest = useRef({ v, leaveRequest });
+  useEffect(() => {
+    latest.current = { v, leaveRequest };
+  });
+  useEffect(() => {
+    // Mod+K and the Escape order: one layer per press.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || latest.current.leaveRequest) return;
+      const target = event.target as HTMLElement;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && !target.closest?.("[data-rte],.zt-fbar")) {
+        event.preventDefault();
+        if (!searchCovered()) {
+          focusSearch();
+          store.setUi({ searchOpen: true, menu: null });
+        }
+        return;
+      }
+      if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
+        const s = store.getView().ui;
+        let closed = true;
+        if (s.shortcutsOpen) store.setUi({ shortcutsOpen: false });
+        else if (s.menu) store.setUi({ menu: null });
+        else if (s.searchOpen) store.setUi({ searchOpen: false });
+        else closed = false;
+        if (closed) event.preventDefault();
+      }
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (!(event.target as HTMLElement).closest?.("[data-global-search]") && store.getView().ui.searchOpen) store.setUi({ searchOpen: false });
+    };
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("pointerdown", onPointerDown);
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.removeEventListener("pointerdown", onPointerDown);
+    };
+  }, [store]);
+  useEffect(() => {
+    // Single keys and G sequences. Never while typing, with Ctrl / Alt / ⌘,
+    // or while a menu or dialog is open (? still toggles the list).
+    let gAt = 0;
+    const overlay = (): "other" | null => {
+      const s = store.getView().ui;
+      if (s.shortcutsOpen || s.menu || s.searchOpen || [...document.querySelectorAll('[role="menu"], [role="listbox"]')].some(isShown)) return "other";
+      return [...document.querySelectorAll('[aria-modal="true"], [role="dialog"], [role="alertdialog"]')].some(isShown) ? "other" : null;
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || latest.current.leaveRequest || event.isComposing) return;
+      if (event.ctrlKey || event.metaKey || event.altKey || isTypingTarget(event.target) || isWidgetTarget(event.target)) {
+        gAt = 0;
+        return;
+      }
+      if (event.key === "?") {
+        event.preventDefault();
+        gAt = 0;
+        const s = store.getView().ui;
+        store.setUi(s.shortcutsOpen ? { shortcutsOpen: false } : { menu: null, shortcutsOpen: true });
+        return;
+      }
+      // "/" may need Shift (German, French… keyboards).
+      if (overlay() === "other" || (event.shiftKey && event.key !== "/") || event.key === "Escape") {
+        gAt = 0;
+        return;
+      }
+      const k = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+      const shell = latest.current.v;
+      // G then a letter, within a second: go to a page.
+      if (gAt && Date.now() - gAt < 1000) {
+        gAt = 0;
+        const page = ({ d: "dashboard", i: "inbox", m: "mytasks", r: "managing", t: "timesheet", w: "workload" } as const)[k as "d"];
+        if (page) {
+          event.preventDefault();
+          shell.go(page);
+        }
+        return;
+      }
+      gAt = 0;
+      if (k === "g") gAt = Date.now();
+      else if (k === "/") {
+        event.preventDefault();
+        focusSearch();
+        store.setUi({ searchOpen: true, menu: null });
+      } else if (k === "c") {
+        if (shell.canCreateTask) shell.openCreate();
+      } else if (k === "n") {
+        // New note (Phase 8 opens the composer): the Notes page.
+        event.preventDefault();
+        shell.go("notes");
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [store]);
+
+  // ---- Tab title, e.g. "My Tasks · Noor Studio" (TaskyDemo.jsx:505-528) ---
+  const documentTitle = `${PAGE_TITLES[ui.page] ?? "Dashboard"} · ${view.server.workspace.company.trim() || view.server.workspace.name}`;
+  useEffect(() => {
+    // Next puts its own <title> back after a route change; keep ours.
+    const apply = () => {
+      if (document.title !== documentTitle) document.title = documentTitle;
+    };
+    apply();
+    const observer = new MutationObserver(apply);
+    observer.observe(document.head, { childList: true, subtree: true, characterData: true });
+    return () => observer.disconnect();
+  }, [documentTitle]);
+
+  useModalFocus();
+
+  return (
+    <>
+      <Tooltip />
+      <ImageLightbox />
+      <ErrorBoundary pending={view.sync.pending}>
+        <AppShell v={v} page={ui.page === "settings" && ui.setTab === "trash" ? "settings" : ui.page} />
+        <ShortcutsDialog open={ui.shortcutsOpen} onClose={() => store.setUi({ shortcutsOpen: false })} canCreate={!!base.canCreateTask} />
+        <PopoverClamp />
+      </ErrorBoundary>
+      <SyncNotice sync={view.sync} retry={() => void store.retry()} discard={() => store.discard()} />
+      <UnsavedChangesDialog request={leaveRequest} save={() => void leave(true)} exit={() => void leave(false)} stay={stay} />
+    </>
+  );
+}

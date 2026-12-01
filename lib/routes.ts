@@ -201,3 +201,65 @@ export function splitWorkspacePath(pathname: string): { workspace: string; segme
 
 /** "/{workspace}{path}", e.g. "/noor-studio/dashboard". */
 export const workspaceUrl = (workspace: string, path = "/dashboard") => `/${workspace}${path}`;
+
+// ---------------------------------------------------------------------------
+// URL <-> open page (prototype pathFromState / stateFromPath, routes.js:217-345).
+// Phase 2 ports the page-level part: pages, settings tabs and the team page.
+// Item links (tasks, inbox items, notes, projects, spaces) arrive with the
+// phases that build those pages; until then they fall back to the dashboard,
+// as the prototype does for a link it can't open.
+// ---------------------------------------------------------------------------
+
+export type ShellRole = "owner" | "manager" | "member" | "guest";
+export type ShellRoute = { page: Page; setTab: SettingsTab | null; teamId: string | null };
+
+/** Members and guests can't open manager-only pages (permissions.js isLimitedRole). */
+const isLimited = (role: ShellRole) => role === "member" || role === "guest";
+
+/** Path inside the workspace for an open page, e.g. "/settings/general". */
+export function pathFromRoute(route: ShellRoute): string {
+  switch (route.page) {
+    case "team":
+      return route.teamId ? `/team/${encodeURIComponent(route.teamId)}` : "/team";
+    case "settings":
+      return `/settings/${SETTINGS_TAB_PATHS[route.setTab ?? "profile"] ?? "profile"}`;
+    case "project":
+    case "space":
+      return "/dashboard";
+    default:
+      return `/${PAGE_PATHS[route.page]}`;
+  }
+}
+
+/** The page for `segments` (the path after the workspace), or null when unknown or not allowed. */
+export function routeFromPath(segments: string[], role: ShellRole, { workspacesTab = true } = {}): ShellRoute | null {
+  const [first = "dashboard", second, ...rest] = segments.map((segment) => {
+    try {
+      return decodeURIComponent(segment);
+    } catch {
+      return segment; // a stray "%" in the URL
+    }
+  });
+  if (rest.length) return null;
+  const page = Object.hasOwn(PATH_PAGES, first) ? PATH_PAGES[first] : undefined;
+  if (!page || page === "project" || page === "space") return null;
+  const route = (p: Partial<ShellRoute>): ShellRoute => ({ page, setTab: null, teamId: null, ...p });
+  switch (page) {
+    case "team":
+      if (isLimited(role)) return null;
+      // "default" is the team everyone is in; named teams come with Settings → Team.
+      if (second && second !== "default") return null;
+      return route({ teamId: second || null });
+    case "settings": {
+      const key = second || "profile";
+      const tab = Object.hasOwn(PATH_SETTINGS_TABS, key) ? PATH_SETTINGS_TABS[key] : undefined;
+      if (!tab || (["depts", "sprints", "imports"].includes(tab) && isLimited(role))) return null;
+      if (tab === "api" && role === "guest") return null;
+      if (tab === "workspaces" && !workspacesTab) return null;
+      return route({ setTab: tab });
+    }
+    default:
+      // Inbox items and notes (/inbox/{id}, /notes/{id}) come with Phases 8 and 10.
+      return second ? null : route({});
+  }
+}

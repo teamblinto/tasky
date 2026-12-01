@@ -19,19 +19,57 @@ export const KILL_SWITCH_CSS = `
 .zt-loading-logo { animation: none !important; }
 `;
 
-/** The prototype reads its data and sign-in from localStorage (DemoStore.js:379, demoSession.js:3). */
-export async function seedPrototype(context: BrowserContext, prototypeOrigin: string, persona: Persona): Promise<void> {
+/**
+ * Demo-only UI the new app deliberately doesn't have (architecture.md §3.7):
+ * the floating "Demo" button and the drawer's "Demo controls" item. Hidden
+ * in prototype captures only (parity/differences.md #2). The demo account
+ * switcher is masked instead (#1).
+ */
+export const PROTOTYPE_ONLY_CSS = `.demo-controls, .zt-demo-entry { display: none !important; }`;
+
+/**
+ * The prototype reads its data and sign-in from localStorage (DemoStore.js:379,
+ * demoSession.js:3). `entries` replaces the data (a fixture); default: the seed.
+ */
+export async function seedPrototype(context: BrowserContext, prototypeOrigin: string, persona: Persona, entries?: Record<string, string>): Promise<void> {
   const uid = persona === "signed-out" ? null : seed.personas[persona];
   await context.addInitScript(
-    ({ origin, dataKey, sessionKey, blob, uid }) => {
+    ({ origin, sessionKey, entries, uid }) => {
       if (location.origin !== origin) return;
-      localStorage.setItem(dataKey, blob);
+      for (const [key, value] of Object.entries(entries)) localStorage.setItem(key, value);
       if (uid) localStorage.setItem(sessionKey, uid);
       else localStorage.removeItem(sessionKey);
     },
-    { origin: prototypeOrigin, dataKey: seed.storage.dataKey, sessionKey: seed.storage.sessionKey, blob: JSON.stringify(seed.data), uid },
+    { origin: prototypeOrigin, sessionKey: seed.storage.sessionKey, entries: entries ?? { [seed.storage.dataKey]: JSON.stringify(seed.data) }, uid },
   );
 }
+
+/** The new app: a real session for the persona through the test-only sign-in. */
+export async function signInApp(context: BrowserContext, appOrigin: string, persona: Persona): Promise<void> {
+  if (persona === "signed-out") return;
+  const res = await context.request.post(`${appOrigin}/api/test-auth/sign-in`, { data: { as: persona } });
+  if (!res.ok()) throw new Error(`test sign-in as ${persona} failed: ${res.status()}`);
+}
+
+/** Interactions run identically in both apps before a capture. */
+export const ACTIONS: Record<NonNullable<Capture["action"]>, (page: Page) => Promise<void>> = {
+  shortcuts: async (page) => {
+    // The keyboard layer attaches in an effect after first paint.
+    await page.waitForTimeout(500);
+    // "?" as typed on a US layout (press("?") sends no Shift).
+    await page.keyboard.press("Shift+Slash");
+    await page.locator('[aria-labelledby="zt-shortcuts-title"]').waitFor();
+  },
+  "workspace-switcher": async (page) => {
+    await page.locator('button[aria-label^="Workspace:"]').click();
+    await page.locator(".zt-ws-menu").waitFor();
+  },
+  "mobile-drawer": async (page) => {
+    await page.getByRole("button", { name: "Open navigation" }).click();
+    await page.locator('#workspace-navigation[data-mobile-open="true"]').waitFor();
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  },
+};
 
 /** Same clock in both apps: the seed's frozen "now". */
 export async function freezeClock(page: Page): Promise<void> {
@@ -47,8 +85,8 @@ export function captureContextOptions(capture: Capture, viewport?: { width: numb
   return { ...(viewport ? { viewport } : {}), javaScriptEnabled: !capture.serverHtmlOnly };
 }
 
-/** Loads a capture's page and waits until it is ready to screenshot. */
-export async function openCapture(page: Page, url: string, capture: Capture): Promise<void> {
+/** Loads a capture's page, runs its action and waits until it is ready to screenshot. */
+export async function openCapture(page: Page, url: string, capture: Capture, extraCss = ""): Promise<void> {
   await freezeClock(page);
   await page.goto(url, { waitUntil: "load" });
   // Not addStyleTag: it waits on a load event that needs page JavaScript.
@@ -56,10 +94,11 @@ export async function openCapture(page: Page, url: string, capture: Capture): Pr
     const style = document.createElement("style");
     style.textContent = css;
     document.head.append(style);
-  }, KILL_SWITCH_CSS);
+  }, KILL_SWITCH_CSS + extraCss);
   if (capture.waitForText) await page.getByText(capture.waitForText).first().waitFor();
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await page.getByText("Loading page…").waitFor({ state: "detached" }).catch(() => undefined);
+  if (capture.action) await ACTIONS[capture.action](page);
 }
 
 export const pixelsEnabled = () => !!process.env.CI || process.env.PARITY_PIXELS === "1";

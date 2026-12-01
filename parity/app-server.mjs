@@ -1,6 +1,6 @@
 // The new-app runner for the parity harness and E2E tests.
 //
-//   node parity/app-server.mjs test   test build (.next-test) on APP_PORT (3100),
+//   node parity/app-server.mjs test   test build (.next-test) on APP_PORT (3020),
 //                                     DB migrated and seeded from fixtures/seed.json
 //   node parity/app-server.mjs prod   production build (.next) on PROD_PORT (3300)
 //
@@ -24,10 +24,20 @@ const env = {
   ...process.env,
   NEXT_TELEMETRY_DISABLED: "1",
   TASKY_TEST_BUILD: test ? "1" : "",
-  PORT: test ? process.env.APP_PORT || "3100" : process.env.PROD_PORT || "3300",
+  PORT: test ? process.env.APP_PORT || "3020" : process.env.PROD_PORT || "3300",
 };
-if (test) env.DATABASE_URL = process.env.E2E_DATABASE_URL || process.env.DATABASE_URL;
-const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, stdio: "inherit", env });
+env.DATABASE_URL = process.env.E2E_DATABASE_URL || process.env.DATABASE_URL;
+// Auth for local E2E: throwaway values, not secrets. The test build serves
+// http://127.0.0.1 (browser flows); the production build is given an https
+// base URL, as in production, so its cookies are __Secure- and Secure (SEC-7).
+Object.assign(env, {
+  BETTER_AUTH_SECRET: "e2e-only-secret-0123456789abcdef0123456789abcdef",
+  BETTER_AUTH_URL: test ? `http://127.0.0.1:${env.PORT}` : "https://tasky.e2e.test",
+  GOOGLE_CLIENT_ID: "e2e-client-id",
+  GOOGLE_CLIENT_SECRET: "e2e-client-secret",
+});
+// shell on Windows: pnpm is a .cmd shim there.
+const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, stdio: "inherit", env, shell: process.platform === "win32" });
 
 const distDir = test ? ".next-test" : ".next";
 if (!existsSync(path.join(root, distDir, "BUILD_ID")) || !existsSync(path.join(root, "dist/server.js"))) {
@@ -39,6 +49,9 @@ if (test) {
   run("pnpm", ["exec", "drizzle-kit", "migrate"]);
   run("pnpm", ["exec", "tsx", "scripts/db-seed.ts", "fixtures/seed.json", "--reset"]);
 }
-const child = spawn(process.execPath, ["dist/server.js"], { cwd: root, stdio: "inherit", env: { ...env, NODE_ENV: "production" } });
+// The production build gets a stand-in for Google's token endpoint, preloaded
+// from the test tree (never part of the app).
+const preload = test ? [] : ["--import", "./tests/e2e/support/fake-google.mjs"];
+const child = spawn(process.execPath, [...preload, "dist/server.js"], { cwd: root, stdio: "inherit", env: { ...env, NODE_ENV: "production" } });
 for (const sig of ["SIGINT", "SIGTERM"]) process.on(sig, () => child.kill(sig));
 child.on("exit", (code) => process.exit(code ?? 0));
