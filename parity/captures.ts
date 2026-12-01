@@ -36,13 +36,85 @@ export type Capture = {
    */
   regions?: string[];
   /** An interaction run in both apps before the capture (tests/e2e/parity/harness.ts ACTIONS). */
-  action?: "shortcuts" | "workspace-switcher" | "mobile-drawer";
+  action?: CaptureAction;
 };
+
+export type CaptureAction =
+  | "shortcuts"
+  | "workspace-switcher"
+  | "mobile-drawer"
+  // Phase 3: SpaceMenu states (phones open the drawer first).
+  | "space-menu"
+  | "space-add-menu"
+  | "folder-menu"
+  | "project-menu"
+  | "project-copied"
+  | "project-move"
+  | "folder-move"
+  | "space-delete"
+  | "folder-delete"
+  | "project-delete"
+  // SpaceDialog states.
+  | "space-dialog"
+  | "space-dialog-empty"
+  | "space-dialog-taken"
+  | "folder-dialog"
+  | "project-dialog"
+  // ProjectShareDialog for each kind of place.
+  | "share-project"
+  | "share-folder"
+  | "share-space";
 
 const ALL_ROLES: Persona[] = ["owner", "manager", "member", "guest"];
 const ALL_VIEWPORTS: ViewportName[] = ["desktop", "laptop", "phone"];
 /** The shell: the sidebar (desktop and laptop) and the header. Phones have no visible sidebar. */
 const SHELL_REGIONS = [".zt-aside:not([inert])", ".zt-header"];
+const MANAGERS: Persona[] = ["owner", "manager"];
+/** Seed ids (fixtures/seed.json): the Noor Studio space and its Website project. */
+const NOOR = "s3n7c1vk8p";
+const WEBSITE = "r4x8b3nf6a";
+
+/** Phase 3 menu and dialog states: the popover or dialog, and the sidebar under it. */
+function placeStates(): Capture[] {
+  const menu = (state: CaptureAction, roles: Persona[]): Capture => ({
+    id: "space-menu",
+    phase: 3,
+    route: { prototype: "/noor-studio/dashboard", app: "/noor-studio/dashboard" },
+    roles,
+    viewports: ALL_VIEWPORTS,
+    state,
+    fixture: "seed",
+    waitForText: "Your workspace",
+    action: state,
+    regions: [".zt-popover", ".zt-aside:not([inert])"],
+  });
+  const dialog = (id: string, state: CaptureAction, roles: Persona[], region: string): Capture => ({
+    id,
+    phase: 3,
+    route: { prototype: "/noor-studio/dashboard", app: "/noor-studio/dashboard" },
+    roles,
+    viewports: ALL_VIEWPORTS,
+    state,
+    fixture: "seed",
+    waitForText: "Your workspace",
+    action: state,
+    regions: [region],
+  });
+  return [
+    // Members and guests have no space ⋯ or + (their sidebar rows show that);
+    // folders and projects have a ⋯ for everyone who sees them.
+    ...(["space-menu", "space-add-menu", "project-move", "folder-move", "space-delete", "folder-delete", "project-delete"] as const).map((s) => menu(s, MANAGERS)),
+    menu("folder-menu", ["owner", "manager", "member"]),
+    menu("project-menu", ALL_ROLES),
+    menu("project-copied", ALL_ROLES),
+    // (The Space picker's list can't be opened in either app: its click
+    // reaches the dialog's own handler, which closes it again, TMB:11710-11720.)
+    ...(["space-dialog", "space-dialog-empty", "space-dialog-taken", "folder-dialog", "project-dialog"] as const).map((s) =>
+      dialog("space-dialog", s, MANAGERS, '[role="dialog"][aria-modal="true"]'),
+    ),
+    ...(["share-project", "share-folder", "share-space"] as const).map((s) => dialog("share-dialog", s, MANAGERS, '[aria-labelledby="project-share-title"]')),
+  ];
+}
 
 export const CAPTURES: Capture[] = [
   {
@@ -120,4 +192,54 @@ export const CAPTURES: Capture[] = [
     action: "mobile-drawer",
     regions: [".zt-aside"],
   },
+
+  // Phase 3: hierarchy and sharing, on the seed. A guest sees the Website
+  // project only (under Projects); the space page shows what they can open.
+  {
+    id: "sidebar",
+    phase: 3,
+    route: { prototype: "/noor-studio/dashboard", app: "/noor-studio/dashboard" },
+    roles: ALL_ROLES,
+    viewports: ["desktop", "laptop"],
+    state: "favorites-and-spaces",
+    fixture: "seed",
+    waitForText: "Your workspace",
+    regions: [".zt-aside:not([inert])"],
+  },
+  {
+    id: "sidebar",
+    phase: 3,
+    route: { prototype: "/noor-studio/dashboard", app: "/noor-studio/dashboard" },
+    roles: ALL_ROLES,
+    viewports: ["phone"],
+    state: "favorites-and-spaces-drawer",
+    fixture: "seed",
+    waitForText: "Your workspace",
+    action: "mobile-drawer",
+    regions: [".zt-aside"],
+  },
+  {
+    // The whole page: SpaceView is built in full.
+    id: "space-page",
+    phase: 3,
+    route: { prototype: `/noor-studio/spaces/${NOOR}`, app: `/noor-studio/spaces/${NOOR}` },
+    roles: ALL_ROLES,
+    viewports: ALL_VIEWPORTS,
+    state: "default",
+    fixture: "seed",
+    waitForText: "Your workspace",
+  },
+  {
+    // The task list and notes are Phases 5 and 8: the shell only (differences.md #10).
+    id: "project-page",
+    phase: 3,
+    route: { prototype: `/noor-studio/projects/${WEBSITE}`, app: `/noor-studio/projects/${WEBSITE}` },
+    roles: ALL_ROLES,
+    viewports: ALL_VIEWPORTS,
+    state: "default",
+    fixture: "seed",
+    waitForText: "Your workspace",
+    regions: SHELL_REGIONS,
+  },
+  ...placeStates(),
 ];

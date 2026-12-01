@@ -48,9 +48,12 @@ export function prototypeStorage(fixture: Fixture): Record<string, string> {
 
 let loaded: Fixture | null = null;
 
-/** Puts `fixture` into the new app's database (skipped when it's already there). */
-export async function loadAppFixture(fixture: Fixture): Promise<void> {
-  if (loaded === fixture) return;
+/**
+ * Puts `fixture` into the new app's database (skipped when it's already
+ * there, unless `force`: a script that changes data reloads it first).
+ */
+export async function loadAppFixture(fixture: Fixture, { force = false } = {}): Promise<void> {
+  if (loaded === fixture && !force) return;
   const db = getDb();
   await db.delete(schema.workspaces).where(eq(schema.workspaces.id, SECOND_WORKSPACE.id));
   await deleteWorkspace(db, SEED_WORKSPACE_ID);

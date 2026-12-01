@@ -51,8 +51,107 @@ export async function signInApp(context: BrowserContext, appOrigin: string, pers
   if (!res.ok()) throw new Error(`test sign-in as ${persona} failed: ${res.status()}`);
 }
 
+// ---- Phase 3: the hierarchy's menus and dialogs -------------------------
+
+/** Below 1024px (ui/hooks/useIsMobile) the sidebar is a drawer: open it first. */
+async function sidebar(page: Page) {
+  if ((page.viewportSize()?.width ?? 1440) < 1024) await ACTIONS["mobile-drawer"](page);
+}
+const popover = (page: Page) => page.locator(".zt-popover").first().waitFor();
+/** Opens a ⋯ / + button in the sidebar (`row`: text of the row that holds it). */
+async function rowButton(page: Page, label: string, row?: string) {
+  await sidebar(page);
+  const scope = row ? page.locator(".zt-aside .zt-nav", { hasText: row }) : page.locator(".zt-aside");
+  await scope.locator(`button[aria-label^="${label}"]`).first().click();
+  await popover(page);
+}
+async function menuItem(page: Page, name: string) {
+  await page.locator(".zt-popover").getByRole("menuitem", { name }).click();
+}
+async function dialog(page: Page) {
+  await page.locator('[role="dialog"][aria-modal="true"]').first().waitFor();
+}
+const PLACE_ACTIONS = {
+  "space-menu": (page: Page) => rowButton(page, "Space options", "Noor Studio"),
+  "space-add-menu": (page: Page) => rowButton(page, "New project or folder in Noor Studio"),
+  "folder-menu": (page: Page) => rowButton(page, "Folder options", "Client sites"),
+  "project-menu": (page: Page) => rowButton(page, "Project options", "Website"),
+  "project-copied": async (page: Page) => {
+    await rowButton(page, "Project options", "Website");
+    await menuItem(page, "Copy link");
+    await page.locator(".zt-popover").getByText("Link copied").waitFor();
+  },
+  "project-move": async (page: Page) => {
+    await rowButton(page, "Project options", "Website");
+    await menuItem(page, "Move to…");
+    await page.locator(".zt-popover").getByText("Move project to").waitFor();
+  },
+  "folder-move": async (page: Page) => {
+    await rowButton(page, "Folder options", "Client sites");
+    await menuItem(page, "Move to…");
+    await page.locator(".zt-popover").getByText("Move folder to").waitFor();
+  },
+  "space-delete": async (page: Page) => {
+    await rowButton(page, "Space options", "Noor Studio");
+    await menuItem(page, "Delete space");
+    await page.locator(".zt-popover").getByText("Delete Noor Studio?").waitFor();
+  },
+  "folder-delete": async (page: Page) => {
+    await rowButton(page, "Folder options", "Client sites");
+    await menuItem(page, "Delete folder");
+    await page.locator(".zt-popover").getByText("Delete Client sites?").waitFor();
+  },
+  "project-delete": async (page: Page) => {
+    await rowButton(page, "Project options", "Website");
+    await menuItem(page, "Delete project");
+    await page.locator(".zt-popover").getByText("Delete Website?").waitFor();
+  },
+  "space-dialog": async (page: Page) => {
+    await sidebar(page);
+    await page.getByRole("button", { name: "New space" }).click();
+    await dialog(page);
+  },
+  "space-dialog-empty": async (page: Page) => {
+    await PLACE_ACTIONS["space-dialog"](page);
+    // Enter in the name field (the button is aria-disabled while it's empty).
+    await page.locator('[role="dialog"] input').press("Enter");
+    await page.getByText("Add a space name").waitFor();
+  },
+  "space-dialog-taken": async (page: Page) => {
+    await PLACE_ACTIONS["space-dialog"](page);
+    await page.locator('[role="dialog"] input').fill("internal");
+    await page.getByText("A space with this name already exists.").waitFor();
+  },
+  "folder-dialog": async (page: Page) => {
+    await rowButton(page, "New project or folder in Noor Studio");
+    await menuItem(page, "New folder");
+    await dialog(page);
+  },
+  "project-dialog": async (page: Page) => {
+    await rowButton(page, "New project or folder in Noor Studio");
+    await menuItem(page, "New project");
+    await dialog(page);
+  },
+  "share-project": async (page: Page) => {
+    await rowButton(page, "Project options", "Website");
+    await menuItem(page, "Share");
+    await page.locator('[aria-labelledby="project-share-title"]').waitFor();
+  },
+  "share-folder": async (page: Page) => {
+    await rowButton(page, "Folder options", "Client sites");
+    await menuItem(page, "Share");
+    await page.locator('[aria-labelledby="project-share-title"]').waitFor();
+  },
+  "share-space": async (page: Page) => {
+    await rowButton(page, "Space options", "Noor Studio");
+    await menuItem(page, "Share");
+    await page.locator('[aria-labelledby="project-share-title"]').waitFor();
+  },
+} satisfies Record<string, (page: Page) => Promise<void>>;
+
 /** Interactions run identically in both apps before a capture. */
 export const ACTIONS: Record<NonNullable<Capture["action"]>, (page: Page) => Promise<void>> = {
+  ...PLACE_ACTIONS,
   shortcuts: async (page) => {
     // The keyboard layer attaches in an effect after first paint.
     await page.waitForTimeout(500);
