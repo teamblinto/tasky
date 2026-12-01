@@ -47,6 +47,17 @@ const fullRoute = (route: Partial<ShellRoute>): Partial<UiState> => ({
   spaceId: route.spaceId ?? null,
   projectNotes: !!route.projectNotes,
 });
+/** Refetched tasks in, gone ones out (GET /api/w/:ws/tasks). */
+const mergeTasks = (s: Snapshot, tasks: Snapshot["tasks"], missing: string[]): Snapshot => {
+  const next = { ...s.tasks, ...tasks };
+  for (const id of missing) delete next[id];
+  return { ...s, tasks: next };
+};
+/** Only tasks of projects the snapshot still lists. */
+const dropHiddenTasks = (s: Snapshot): Snapshot => {
+  const live = new Set(s.projects.map((p) => p.id));
+  return Object.values(s.tasks).every((t) => live.has(t.projectId)) ? s : { ...s, tasks: Object.fromEntries(Object.entries(s.tasks).filter(([, t]) => live.has(t.projectId))) };
+};
 const placesOf = (s: Snapshot) => ({ projects: s.projects.map((p) => p.id), spaces: s.spaces.map((x) => x.id) });
 
 export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
@@ -113,13 +124,25 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       tab,
       busy: () => document.body.classList.contains("zt-sorting") || isTypingTarget(document.activeElement),
       refetch: async (what) => {
-        const res = await fetch(what === "places" ? `${base}?only=places` : base, { cache: "no-store" });
+        const url =
+          typeof what === "object"
+            ? `/api/w/${encodeURIComponent(slug)}/tasks?ids=${what.tasks.slice(0, 500).map(encodeURIComponent).join(",")}`
+            : what === "places"
+              ? `${base}?only=places`
+              : base;
+        const res = await fetch(url, { cache: "no-store" });
         // Signed out or no longer a member: the page itself shows the no-access message.
         if (res.status === 401 || res.status === 403) return window.location.reload();
         // Anything else: the next event or reconnect tries again.
         if (!res.ok) return;
+        if (typeof what === "object") {
+          const part = (await res.json()) as { tasks: Snapshot["tasks"]; missing: string[] };
+          store.hydrate((s) => mergeTasks(s, part.tasks, part.missing));
+          return;
+        }
         const part = (await res.json()) as Partial<Snapshot>;
-        store.hydrate((s) => ({ ...s, ...part }));
+        // A project that left the places takes its tasks with it.
+        store.hydrate((s) => (what === "places" ? dropHiddenTasks({ ...s, ...part }) : { ...s, ...part }));
       },
     });
     let source: EventSource;

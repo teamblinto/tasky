@@ -63,7 +63,7 @@ export const TASK_COLUMNS = {
 };
 
 /** Live tasks of `projectIds` (optionally only `ids`), keyed by id. The caller passes visible projects only. */
-export async function loadTasks(db: Pick<ReturnType<typeof getDb>, "select">, workspaceId: string, projectIds: string[], ids?: string[]): Promise<Record<string, Task>> {
+export async function loadTasks(db: Pick<ReturnType<typeof getDb>, "select"> = getDb(), workspaceId: string, projectIds: string[], ids?: string[]): Promise<Record<string, Task>> {
   if (!projectIds.length || (ids && !ids.length)) return {};
   const where = [eq(schema.tasks.workspaceId, workspaceId), inArray(schema.tasks.projectId, projectIds), isNull(schema.tasks.deletedAt)];
   if (ids) where.push(inArray(schema.tasks.id, ids));
@@ -80,7 +80,8 @@ export function taskSettings(settings: unknown): Snapshot["settings"] {
   return { defPrio: typeof s.defPrio === "string" ? s.defPrio : "Normal", depts, subtaskLevels: typeof s.subtaskLevels === "number" ? s.subtaskLevels : null };
 }
 
-export async function buildSnapshot(ctx: MemberCtx, db = getDb()): Promise<Snapshot> {
+/** `tasks: false` leaves the task slice empty (the places refetch, which never needs it). */
+export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?: boolean } = {}): Promise<Snapshot> {
   const [ws] = await db.select().from(schema.workspaces).where(eq(schema.workspaces.id, ctx.workspaceId)).limit(1);
   const members = await db
     .select({ m: schema.memberships, u: schema.user })
@@ -188,7 +189,7 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb()): Promise<Snaps
     .where(sql`lower(${schema.creatorAllowlist.email}) = ${mine.u.email.trim().toLowerCase()}`)
     .limit(1);
   const settings = (ws.settings ?? {}) as { company?: unknown };
-  const tasks = await loadTasks(db, ctx.workspaceId, projects.map((p) => p.id));
+  const tasks = opts.tasks === false ? {} : await loadTasks(db, ctx.workspaceId, projects.map((p) => p.id));
   const sprints = (
     await db
       .select({ id: schema.sprints.id, name: schema.sprints.name, status: schema.sprints.status, start: schema.sprints.start, end: schema.sprints.end })

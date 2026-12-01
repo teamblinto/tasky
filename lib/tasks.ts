@@ -41,7 +41,9 @@ export type Priority = (typeof PRIORITIES)[number];
 // ---------------------------------------------------------------------------
 
 export type StatusGroup = "notstarted" | "active" | "closed";
-export type Status = { id: string; name: string; color: string; group?: string; builtin?: boolean; locked?: boolean };
+export type Status = { id: string; name: string; color: string; group?: StatusGroup; builtin?: boolean; locked?: boolean };
+/** A status as stored data may hold it (an older or unknown category). */
+type StatusLike = { id?: string; name?: string; color?: string; group?: string };
 
 export const STATUS_GROUPS = [
   { id: "notstarted", label: "Not started", tip: "Work that hasn't started yet. New tasks start in To Do.", canAdd: true },
@@ -64,13 +66,13 @@ export const isLockedStatus = (id: string) => id === "todo" || id === "done";
 export const isBuiltinStatus = (id: string) => !!BUILTIN_GROUP[id];
 
 /** A status's category. Unknown or missing → Active; only Complete is Done. */
-export function statusGroupOf(s: Partial<Status> | null | undefined): StatusGroup {
+export function statusGroupOf(s: StatusLike | null | undefined): StatusGroup {
   if (!s) return "active";
   if (s.id && BUILTIN_GROUP[s.id]) return BUILTIN_GROUP[s.id];
   return GROUP_IDS.includes(s.group ?? "") && s.group !== "closed" ? (s.group as StatusGroup) : "active";
 }
 
-export function normalizeStatus(s: Status): Status {
+export function normalizeStatus(s: Status | (StatusLike & { id: string; name: string; color: string })): Status {
   const out: Status = { ...s, group: statusGroupOf(s) };
   if (s.id === "done" && !s.group && (s.name || "").trim() === "Done") out.name = "Complete";
   if (isBuiltinStatus(s.id)) out.builtin = true;
@@ -81,7 +83,7 @@ export function normalizeStatus(s: Status): Status {
 }
 
 /** Stable order by category, with To Do first in Not started. */
-export function sortStatuses<T extends Partial<Status>>(list: T[]): T[] {
+export function sortStatuses<T extends StatusLike>(list: T[]): T[] {
   const rank = (s: T) => GROUP_IDS.indexOf(statusGroupOf(s)) * 2 + (s.id === "todo" ? 0 : 1);
   return list
     .map((s, i) => [s, i] as const)
@@ -94,8 +96,8 @@ export const normalizeStatusList = (list: Status[]) => sortStatuses(list.map(nor
 /** A stored list (jsonb) as statuses, or null when it isn't one. */
 export function asStatusList(value: unknown): Status[] | null {
   if (!Array.isArray(value)) return null;
-  const list = value.filter((s): s is Status => !!s && typeof s === "object" && typeof (s as Status).id === "string");
-  return normalizeStatusList(list.map((s) => ({ ...s, name: String(s.name ?? ""), color: String(s.color ?? "") })));
+  const list = value.filter((s): s is StatusLike & { id: string } => !!s && typeof s === "object" && typeof (s as StatusLike).id === "string");
+  return sortStatuses(list.map((s) => normalizeStatus({ ...s, name: String(s.name ?? ""), color: String(s.color ?? "") })));
 }
 
 /** Where a project's statuses come from: project → folder → space → workspace → defaults (folders.js effectiveStatuses). */

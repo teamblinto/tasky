@@ -32,6 +32,7 @@ Object.assign(process.env, {
 const { getAuth } = await import("@/server/auth");
 const { setPublisher } = await import("@/server/events");
 const snapshotRoute = await import("@/app/api/w/[ws]/snapshot/route");
+const tasksRoute = await import("@/app/api/w/[ws]/tasks/route");
 const mutationRoute = await import("@/app/api/w/[ws]/m/[name]/route");
 
 const SLUG = "noor-studio";
@@ -288,6 +289,46 @@ describe.skipIf(!hasDb)("Phase 5: task mutations", () => {
       // Back to the inherited list.
       expect((await call(MANAGER, "statuses.set", { placeType: "space", placeId: INTERNAL, statuses: null })).status).toBe(200);
       expect((await snap(MANAGER)).spaces.find((s) => s.id === INTERNAL)?.statuses).toBeNull();
+    });
+  });
+
+  describe("snapshot and refetch scope (Phase 5 B)", () => {
+    async function refetch(who: string, ids: string) {
+      const res = await tasksRoute.GET(new Request(`${ORIGIN}/api/w/${SLUG}/tasks?ids=${ids}`, { headers: { cookie: cookies[who] } }), params({ ws: SLUG }));
+      return { status: res.status, text: await res.text() };
+    }
+    it("a guest's snapshot holds tasks of their shared project only, and no hidden task id or name", async () => {
+      const guest = await snap(GUEST);
+      const all = await db().select({ id: schema.tasks.id, projectId: schema.tasks.projectId, name: schema.tasks.name }).from(schema.tasks).where(isNull(schema.tasks.deletedAt));
+      const mine = all.filter((t) => t.projectId === WEBSITE);
+      expect(Object.keys(guest.tasks).sort()).toEqual(mine.map((t) => t.id).sort());
+      const raw = JSON.stringify(guest);
+      for (const t of all.filter((x) => x.projectId !== WEBSITE)) {
+        expect(raw, `leaked ${t.id}`).not.toContain(t.id);
+        expect(raw, `leaked ${t.name}`).not.toContain(t.name);
+      }
+      // No description in any snapshot (lazy, Phase 6).
+      expect(raw).not.toContain("descHtml");
+      // The owner gets them all.
+      expect(Object.keys((await snap(OWNER)).tasks)).toHaveLength(all.length);
+    });
+    it("the places refetch carries no tasks", async () => {
+      const res = await snapshotRoute.GET(new Request(`${ORIGIN}/api/w/${SLUG}/snapshot?only=places`, { headers: { cookie: cookies[OWNER] } }), params({ ws: SLUG }));
+      const body = await res.json();
+      expect(body.tasks).toBeUndefined();
+      expect(body.membership.priorityOrder).toBeInstanceOf(Array);
+    });
+    it("the task refetch returns what the caller can open; hidden or deleted ids come back as missing, without fields", async () => {
+      await call(OWNER, "task.delete", { id: PLAN });
+      const res = await refetch(GUEST, [LAYOUTS, CAMPAIGN_PLAN, PLAN, "no-such-id"].join(","));
+      expect(res.status).toBe(200);
+      const body = JSON.parse(res.text) as { tasks: Record<string, Task>; missing: string[] };
+      expect(Object.keys(body.tasks)).toEqual([LAYOUTS]);
+      expect(body.missing.sort()).toEqual([CAMPAIGN_PLAN, PLAN, "no-such-id"].sort());
+      expect(res.text).not.toContain("Plan the autumn campaign");
+      expect((await refetch(GUEST, "")).status).toBe(400);
+      const other = await tasksRoute.GET(new Request(`${ORIGIN}/api/w/${SLUG}/tasks?ids=${LAYOUTS}`), params({ ws: SLUG }));
+      expect(other.status).toBe(401);
     });
   });
 
