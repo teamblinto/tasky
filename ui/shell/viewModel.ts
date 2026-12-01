@@ -5,16 +5,36 @@
 // their own selectors next to this one.
 import type { Page, SettingsTab, ShellRole } from "@/lib/routes";
 import type { Snapshot } from "@/server/snapshot";
+import type { ProjectShare, SpMenu, SpRen, Spx } from "@/ui/places/placeValues";
 
 export type UiState = {
   page: Page;
   setTab: SettingsTab | null;
   teamId: string | null;
+  /** The open project / space page (page "project" / "space"). */
+  projectId: string | null;
+  spaceId: string | null;
+  /** The project page shows its Notes tab. */
+  projectNotes: boolean;
+  /** Each project's last tab (the prototype's projTab). */
+  projectTabs: Record<string, "tasks" | "notes">;
+  /** List or board on the project page (mtView.project). */
+  mtView: "list" | "board";
   collapsed: boolean;
   favSecOpen: boolean;
   wsSecOpen: boolean;
+  /** Collapsed spaces and folders in the sidebar, by id. */
+  closed: Record<string, boolean>;
+  fdSecClosed: boolean;
+  pjSecClosed: boolean;
+  /** Inline rename of a space, folder or project. */
+  spRen: SpRen | null;
+  /** The Create space / folder / project dialog. */
+  spx: Spx | null;
+  /** The Share dialog. */
+  projectShare: ProjectShare | null;
   /** One app menu at a time (the prototype's `menu`). */
-  menu: string | null;
+  menu: string | SpMenu | null;
   searchOpen: boolean;
   searchQuery: string;
   shortcutsOpen: boolean;
@@ -108,15 +128,12 @@ export function shellValues(snapshot: Snapshot, ui: UiState) {
     favOpen: ui.favSecOpen,
     favOpenStr: ui.favSecOpen ? "true" : "false",
     favChev: ui.favSecOpen ? "rotate(0deg)" : "rotate(-90deg)",
-    // Favourites and the spaces tree arrive with Phase 3: both lists are empty.
-    favEmpty: true,
     wsOpen: ui.wsSecOpen,
     wsOpenStr: ui.wsSecOpen ? "true" : "false",
     wsChev: ui.wsSecOpen ? "rotate(0deg)" : "rotate(-90deg)",
-    showWsSec: true,
     noSharedProjects,
     canCreateTask: !(role === "guest") || snapshot.projects.length > 0,
-    navigationKey: [ui.page, ui.teamId, ui.setTab].join("/"),
+    navigationKey: [ui.page, ui.teamId, ui.setTab, ui.projectId, ui.spaceId, ui.projectNotes].join("/"),
   };
 }
 
