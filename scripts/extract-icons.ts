@@ -242,7 +242,8 @@ export function buildIcons(): string {
       const key = squash(p.body);
       total++;
       const use = {
-        file: path.relative(path.join(PROTOTYPE, "src"), file),
+        // Forward slashes on every OS, so the generated comments are stable.
+        file: path.relative(path.join(PROTOTYPE, "src"), file).split(path.sep).join("/"),
         line: text.slice(0, start).split("\n").length,
         label: labelFor(text, start, end),
       };
