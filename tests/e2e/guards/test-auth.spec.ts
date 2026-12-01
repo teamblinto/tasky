@@ -9,8 +9,9 @@ test("production build: test-only routes return 404", async ({ request }, testIn
   expect(signIn.status()).toBe(404);
   const get = await request.get(`${PROD_URL}/api/test-auth/sign-in`);
   expect(get.status()).toBe(404);
-  const parity = await request.get(`${PROD_URL}/__parity/loading`);
-  expect(parity.status()).toBe(404);
+  for (const page of ["/__parity/loading", "/__parity/primitives", "/__spike/s7/dashboard"]) {
+    expect((await request.get(`${PROD_URL}${page}`)).status(), page).toBe(404);
+  }
 });
 
 test("production build: /healthz and /readyz answer", async ({ request }, testInfo) => {

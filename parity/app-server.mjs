@@ -1,6 +1,6 @@
 // The new-app runner for the parity harness and E2E tests.
 //
-//   node parity/app-server.mjs test   test build (.next-test) on APP_PORT (3100),
+//   node parity/app-server.mjs test   test build (.next-test) on APP_PORT (3020),
 //                                     DB migrated and seeded from fixtures/seed.json
 //   node parity/app-server.mjs prod   production build (.next) on PROD_PORT (3300)
 //
@@ -24,7 +24,7 @@ const env = {
   ...process.env,
   NEXT_TELEMETRY_DISABLED: "1",
   TASKY_TEST_BUILD: test ? "1" : "",
-  PORT: test ? process.env.APP_PORT || "3100" : process.env.PROD_PORT || "3300",
+  PORT: test ? process.env.APP_PORT || "3020" : process.env.PROD_PORT || "3300",
 };
 env.DATABASE_URL = process.env.E2E_DATABASE_URL || process.env.DATABASE_URL;
 // Auth for local E2E: throwaway values, not secrets. The test build serves

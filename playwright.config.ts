@@ -5,7 +5,9 @@ import { defineConfig, devices } from "@playwright/test";
 // Pixel comparisons run when CI or PARITY_PIXELS=1 is set (implementation-
 // plan §5.2: one pinned Chromium on Linux in CI).
 const PROTOTYPE_URL = `http://127.0.0.1:${process.env.PROTOTYPE_PORT || 3200}`;
-const APP_URL = `http://127.0.0.1:${process.env.APP_PORT || 3100}`;
+// 3020: the same digits as the prototype's 3200, so pages that print the
+// host (the create-workspace link field) render text of the same width.
+const APP_URL = `http://127.0.0.1:${process.env.APP_PORT || 3020}`;
 const PROD_URL = `http://127.0.0.1:${process.env.PROD_PORT || 3300}`;
 
 export default defineConfig({
