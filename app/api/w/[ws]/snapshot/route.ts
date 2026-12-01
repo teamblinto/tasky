@@ -14,7 +14,7 @@ export async function GET(request: Request, ctx: RouteContext<"/api/w/[ws]/snaps
     const placesOnly = new URL(request.url).searchParams.get("only") === "places";
     const s = await buildSnapshot(member, undefined, { tasks: !placesOnly });
     const body = placesOnly
-      ? { spaces: s.spaces, folders: s.folders, projects: s.projects, placeAccess: s.placeAccess, favorites: s.favorites, projectStats: s.projectStats, membership: s.membership }
+      ? { spaces: s.spaces, folders: s.folders, projects: s.projects, placeAccess: s.placeAccess, favorites: s.favorites, projectStats: s.projectStats, projectMembers: s.projectMembers, membership: s.membership }
       : s;
     return Response.json(body, { headers: { "cache-control": "private, no-store" } });
   } catch (error) {

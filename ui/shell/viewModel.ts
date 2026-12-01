@@ -5,9 +5,27 @@
 // their own selectors next to this one.
 import type { Page, SettingsTab, ShellRole } from "@/lib/routes";
 import type { Snapshot } from "@/server/snapshot";
+import type { TaskUi } from "@/lib/selectors/tasks";
 import type { ProjectShare, SpMenu, SpRen, Spx } from "@/ui/places/placeValues";
 
-export type UiState = {
+/** The task screens' open menu (the prototype's `menu` types for them). */
+export type TaskMenu =
+  | { type: "field"; field: "status" | "priority" | "assignee" | "pm" | "dept"; id: string }
+  | { type: "sub"; id: string; from: "mt" | "dt"; move: boolean; statusItem: boolean; copied?: boolean }
+  | { type: "more"; id: string; sub: boolean; left: number; top: number }
+  | { type: "filter"; only?: string; left: number; top: number; cal: boolean; calField?: "from" | "to" }
+  | { type: "mtopt"; field: "group"; left: number; top: number };
+
+/** Dashboard drag state (Priority List and My Tasks card, TMB:891-1110). */
+export type DashDrag = { dragId: string | null; dragSrc: "prio" | "mine" | null; overId: string | null; overAfter: boolean; zoneOver: boolean };
+
+export type UiState = Omit<TaskUi, "page" | "projectId" | "mtView"> & {
+  /** The list's inline add: the typed name, and the new task's fields (TMB:5318-5331). */
+  mtDraft: string;
+  mtDraftTask: { priority: string; assignee: string; due: string; time: string; start: string; startTime: string };
+  dash: DashDrag;
+  /** The filter calendar's month ({y, m}), when moved off the start date's. */
+  fView: { y: number; m: number } | null;
   page: Page;
   setTab: SettingsTab | null;
   teamId: string | null;
@@ -18,8 +36,8 @@ export type UiState = {
   projectNotes: boolean;
   /** Each project's last tab (the prototype's projTab). */
   projectTabs: Record<string, "tasks" | "notes">;
-  /** List or board on the project page (mtView.project). */
-  mtView: "list" | "board";
+  /** List or board, per list page (mtView). */
+  mtView: TaskUi["mtView"];
   collapsed: boolean;
   favSecOpen: boolean;
   wsSecOpen: boolean;
@@ -34,7 +52,7 @@ export type UiState = {
   /** The Share dialog. */
   projectShare: ProjectShare | null;
   /** One app menu at a time (the prototype's `menu`). */
-  menu: string | SpMenu | null;
+  menu: string | SpMenu | TaskMenu | null;
   searchOpen: boolean;
   searchQuery: string;
   shortcutsOpen: boolean;

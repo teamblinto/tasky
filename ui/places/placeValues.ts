@@ -114,7 +114,7 @@ export function placeValues(s: Snapshot, ui: UiState, act: PlaceActs) {
   const openMenu = (k: SpKind, sid: string, pn: string | null, add = false) => (e: MouseEvent<HTMLElement>) => {
     stop(e);
     const m = act.getUi().menu;
-    if (m && typeof m === "object" && m.k === k && m.sid === sid && m.pn === pn && !!m.add === add && !m.move) {
+    if (m && typeof m === "object" && m.type === "spmenu" && m.k === k && m.sid === sid && m.pn === pn && !!m.add === add && !m.move) {
       act.setUi({ menu: null });
       return;
     }
@@ -386,7 +386,7 @@ export function placeValues(s: Snapshot, ui: UiState, act: PlaceActs) {
         act.setUi({ menu: { ...wt, copied: true } });
         setTimeout(() => {
           const m = act.getUi().menu;
-          if (m && typeof m === "object" && m.copied) act.setUi({ menu: null });
+          if (m && typeof m === "object" && m.type === "spmenu" && m.copied) act.setUi({ menu: null });
         }, 900);
       },
       fav: () => {
@@ -638,12 +638,12 @@ export function placeValues(s: Snapshot, ui: UiState, act: PlaceActs) {
     show: !!openProject,
     notesOn: !!openProject && ui.projectNotes,
     name: openProject?.name ?? "",
-    view: ui.mtView,
-    setView: (view: "list" | "board") => act.setUi({ mtView: view }),
+    view: ui.mtView.project === "board" ? ("board" as const) : ("list" as const),
+    setView: (view: "list" | "board") => act.setUi({ mtView: { ...act.getUi().mtView, project: view }, menu: null }),
     pickNotes: () => openProject && setProjectTab(openProject.id, "notes"),
     pickView: (view: "list" | "board") => {
       if (!openProject) return;
-      act.setUi({ mtView: view });
+      act.setUi({ mtView: { ...act.getUi().mtView, project: view } });
       setProjectTab(openProject.id, "tasks");
     },
   };

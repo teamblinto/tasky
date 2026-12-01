@@ -11,9 +11,13 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { pathFromRoute, routeFromPath, splitWorkspacePath, workspaceUrl, type Page, type ShellRoute } from "@/lib/routes";
 import { isTypingTarget, isWidgetTarget } from "@/lib/shortcuts";
 import { liveQueue } from "@/lib/live";
+import { taskUiFromPrefs } from "@/lib/selectors/tasks";
 import { httpTransport, Store } from "@/lib/store";
 import type { Snapshot } from "@/server/snapshot";
 import { placeValues } from "@/ui/places/placeValues";
+import { taskActs } from "@/ui/tasks/taskActs";
+import { taskValues } from "@/ui/tasks/taskValues";
+import { todayIso } from "@/lib/dates";
 import { useModalFocus } from "@/ui/hooks/useModalFocus";
 import { ImageLightbox } from "@/ui/ImageLightbox";
 import { PopoverClamp } from "@/ui/PopoverClamp";
@@ -36,6 +40,25 @@ const searchCovered = () =>
   [...document.querySelectorAll('[aria-modal="true"]')].some((el) => isShown(el) && !el.matches('.zt-task-detail[data-mode="inline"]'));
 
 const focusSearch = () => document.querySelector<HTMLInputElement>('input[aria-label="Search"]')?.focus();
+
+// J / K / ↓ / ↑: list rows, board cards and the Dashboard's rows (AppRoot.jsx:15-18, 347-364).
+const TASK_ROW = '[data-task-id][role="button"]';
+const NAV_ROW = `${TASK_ROW}, [data-nav-row]`;
+const rowKey = (el: HTMLElement) => el.dataset.taskId || el.dataset.navRow || "";
+let lastTask = "";
+/** Focuses the next (`dir` 1) or previous (-1) task row; false when there is none. */
+function moveTask(dir: 1 | -1): boolean {
+  const rows = [...document.querySelectorAll<HTMLElement>(NAV_ROW)].filter((el) => isShown(el) && !el.closest(".zt-task-detail"));
+  if (!rows.length) return false;
+  const cur = (document.activeElement as HTMLElement | null)?.closest?.<HTMLElement>(NAV_ROW) ?? null;
+  let i = cur ? rows.indexOf(cur) : -1;
+  if (i < 0 && lastTask) i = rows.findIndex((el) => rowKey(el) === lastTask);
+  const next = rows[i < 0 ? 0 : Math.max(0, Math.min(rows.length - 1, i + dir))];
+  lastTask = rowKey(next);
+  next.focus({ preventScroll: true });
+  next.scrollIntoView({ block: "nearest" });
+  return true;
+}
 
 const routeOf = (ui: UiState): ShellRoute => ({ page: ui.page, setTab: ui.setTab, teamId: ui.teamId, projectId: ui.projectId, spaceId: ui.spaceId, projectNotes: ui.projectNotes });
 /** Every route field, so opening one page clears the last one's ids. */
@@ -76,7 +99,11 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     const ui: UiState = {
       ...(fullRoute(route) as Pick<UiState, "page" | "setTab" | "teamId" | "projectId" | "spaceId" | "projectNotes">),
       projectTabs: route.projectId ? { [route.projectId]: route.projectNotes ? "notes" : "tasks" } : {},
-      mtView: "list",
+      ...taskUiFromPrefs(snapshot.membership.prefs),
+      mtDraft: "",
+      mtDraftTask: { priority: snapshot.settings.defPrio, assignee: snapshot.me.id, due: "", time: "", start: "", startTime: "" },
+      dash: { dragId: null, dragSrc: null, overId: null, overAfter: false, zoneOver: false },
+      fView: null,
       closed: route.spaceId ? { [route.spaceId]: false } : {},
       fdSecClosed: false,
       pjSecClosed: false,
@@ -330,9 +357,28 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       }),
     [view.server, ui, store, openPage, menuAnchor, slug],
   );
+  const acts = useMemo(() => taskActs(() => store.getView().server, (m) => void store.mutate(m)), [store]);
+  const [taskAnchor, setTaskAnchor] = useState<HTMLElement | null>(null);
+  const [drag] = useState<{ current: { src: "prio" | "mine"; id: string } | null }>(() => ({ current: null }));
+  const tasks = useMemo(
+    () =>
+      taskValues(view.server, ui, {
+        acts,
+        getUi: () => store.getView().ui,
+        setUi: (patch) => store.setUi(patch),
+        getServer: () => store.getView().server,
+        anchor: taskAnchor,
+        setAnchor: setTaskAnchor,
+        drag,
+        workspaceSlug: slug,
+        today: todayIso(),
+      }),
+    [view.server, ui, acts, store, taskAnchor, drag, slug],
+  );
   const v: Omit<Shell, "mobileNav"> = {
     ...base,
     ...places,
+    ...tasks,
     myEmail: view.server.me.email,
     roleLabel: ROLE_LABELS[role],
     search: {
@@ -472,6 +518,12 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         // New note (Phase 8 opens the composer): the Notes page.
         event.preventDefault();
         shell.go("notes");
+      } else if (k === "j" || k === "k") {
+        if (moveTask(k === "j" ? 1 : -1)) event.preventDefault();
+      } else if (k === "ArrowDown" || k === "ArrowUp") {
+        // Arrows only from a task row or with nothing focused (other controls keep theirs).
+        const a = document.activeElement;
+        if ((!a || a === document.body || a.matches(NAV_ROW)) && moveTask(k === "ArrowDown" ? 1 : -1)) event.preventDefault();
       }
     };
     document.addEventListener("keydown", onKey);

@@ -17,7 +17,7 @@ const empty = (role: "guest" | "member"): Snapshot => ({
   membership: { role, title: "", dept: "", profile: {}, prefs: {}, priorityOrder: [], timer: null },
   workspace: { id: "w", slug: "w", name: "W", company: "W", statuses: null },
   settings: { defPrio: "Normal", depts: [], subtaskLevels: 3 },
-  myWorkspaces: [], canCreateWorkspace: false, people: [], spaces: [], folders: [], projects: [], placeAccess: [], favorites: [], projectStats: {}, tasks: {}, sprints: [],
+  myWorkspaces: [], canCreateWorkspace: false, people: [], spaces: [], folders: [], projects: [], placeAccess: [], favorites: [], projectStats: {}, projectMembers: {}, tasks: {}, sprints: [],
 });
 
 describe("task selectors", () => {

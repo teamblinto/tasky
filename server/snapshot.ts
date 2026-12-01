@@ -33,6 +33,8 @@ export type Snapshot = {
   favorites: { targetType: "folder" | "project"; targetId: string }[];
   /** Live tasks and project notes per visible project (the delete confirm's counts). */
   projectStats: Record<string, { tasks: number; notes: number }>;
+  /** Per visible project, the people listed in `people` who can open it: who a task there may be assigned to (TM:1804-1823). */
+  projectMembers: Record<string, string[]>;
   /** Every live task in a visible project (architecture §14 item 9; spike S8), without descriptions. */
   tasks: Record<string, Task>;
   /** The workspace's sprints (read by everyone; no done stats, security.md F21). */
@@ -173,6 +175,10 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?
         : { id: r.u.id, name: r.u.name, image: r.u.image, role: r.m.role, email: r.m.email, title: r.m.title, dept: r.m.dept },
     );
 
+  const projectMembers: Snapshot["projectMembers"] = Object.fromEntries(
+    projects.map((p) => [p.id, people.filter((person) => canAccessProject(person.role, person.id, placeOf.get(p.id)!, access)).map((person) => person.id)]),
+  );
+
   const mineAll = await db
     .select({ slug: schema.workspaces.slug, name: schema.workspaces.name, settings: schema.workspaces.settings })
     .from(schema.memberships)
@@ -219,6 +225,7 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?
     placeAccess,
     favorites,
     projectStats,
+    projectMembers,
     tasks,
     sprints,
   };
