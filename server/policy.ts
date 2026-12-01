@@ -20,11 +20,13 @@ export type MemberCtx = {
 
 /** An HTTP failure with a fixed, non-identifying body. */
 export class HttpError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-  ) {
+  readonly status: number;
+  readonly code: string;
+  // Plain fields, not parameter properties: Node's type stripping runs this file (parity/selectors).
+  constructor(status: number, code: string) {
     super(code);
+    this.status = status;
+    this.code = code;
   }
   toResponse(): Response {
     return Response.json({ error: this.code }, { status: this.status });
@@ -135,7 +137,7 @@ export async function visibleProjectIds(ctx: MemberCtx, db = getDb()): Promise<S
 /** Who acts. `null` is someone with no active membership (removed): denied everything. */
 export type Actor = { role: Role; userId: string } | null;
 
-export type PlaceAction = "view" | "create" | "rename" | "move" | "reorder" | "delete" | "share" | "favorite";
+export type PlaceAction = "view" | "create" | "rename" | "move" | "reorder" | "delete" | "share" | "favorite" | "statuses";
 
 const isManager = (role: Role) => role === "owner" || role === "manager";
 
@@ -207,7 +209,9 @@ export function canPlace(actor: Actor, action: PlaceAction, target: PlaceRef | n
     case "share":
       return !!target && canManage(actor, target, data);
     case "delete":
-      // A space or folder takes (or moves) every project inside with it.
+    case "statuses":
+      // A space or folder takes (or moves) every project inside with it; its
+      // status list applies to every project inside that sets none.
       return !!target && canManage(actor, target, data, target.type !== "project");
     case "move":
       if (!target || !to || target.type === "space" || to.type === "project") return false;
@@ -224,6 +228,43 @@ export function canPlace(actor: Actor, action: PlaceAction, target: PlaceRef | n
         canManage(actor, to, data)
       );
   }
+}
+
+// ---------------------------------------------------------------------------
+// Tasks (security.md §5 task rows): access follows the task's project,
+// resolved by project_id only (F11). Every role that can open the project
+// may create, edit, move and delete its tasks (O5 default: prototype
+// behaviour, F24/D2).
+// ---------------------------------------------------------------------------
+
+export type TaskAction = "view" | "create" | "edit" | "move" | "setParent" | "delete";
+
+/**
+ * Whether `actor` may do `action` to a task in `projectId`. A move needs
+ * the destination too (`to`); setParent needs the new parent's project
+ * (`to`, the same project: TMB parentTaskCandidates), so a conversion is
+ * checked like a move on both the old and the new parent (F18).
+ */
+export function canTask(actor: Actor, action: TaskAction, projectId: string, data: PlaceData, to?: string): boolean {
+  if (!actor) return false;
+  const open = (id: string | undefined) => {
+    const p = id ? data.projects.find((x) => x.id === id) : undefined;
+    return !!p && canAccessProject(actor.role, actor.userId, p, data.access);
+  };
+  if (!open(projectId)) return false;
+  if (action === "move") return !!to && open(to);
+  if (action === "setParent") return to === undefined || (to === projectId && open(to));
+  return true;
+}
+
+/**
+ * Whether `userId` (with workspace role `role`, or none) can be a task's
+ * assignee or manager in the project: an active member who can open it
+ * (isActiveProjectMember, TM:885-915).
+ */
+export function isProjectMember(role: Role | undefined, userId: string, projectId: string, data: PlaceData): boolean {
+  const p = data.projects.find((x) => x.id === projectId);
+  return !!role && !!p && canAccessProject(role, userId, p, data.access);
 }
 
 /** Every place `actor` sees (canSeePlace), as "type:id" keys: what the event bus routes by. */

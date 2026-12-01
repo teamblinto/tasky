@@ -173,6 +173,30 @@ describe.skipIf(!hasDb)("SEC-16: /api/events", () => {
     owner.ac.abort();
   });
 
+  it("task events reach only people who can open the task's project (now or before a move)", async () => {
+    const guest = await open(GUEST);
+    const owner = await open(OWNER);
+    const CAMPAIGN_TASK = "w6e3q9kd1z";
+    const WEBSITE_TASK = "k3m9x2qa7d";
+    // In Campaign (hidden from the guest): create, edit, complete, delete.
+    const base = { parent: "", status: "todo", priority: "Normal", assignee: OWNER, pm: OWNER, dept: "", due: "", start: "", startTime: "", time: "", estimate: {}, repeat: null, descHtml: "", links: [] };
+    await call("task.create", { ...base, id: "zzhidden01", projectId: CAMPAIGN, name: "Hidden" });
+    await call("task.update", { id: CAMPAIGN_TASK, patch: { status: "done" } });
+    await call("task.delete", { id: "zzhidden01" });
+    // Moving a guest-visible task into Campaign reaches the guest once (they could read it before) ...
+    await call("task.move", { id: WEBSITE_TASK, projectId: CAMPAIGN });
+    await until(guest, (e) => e.type === "task" && e.id === WEBSITE_TASK);
+    // ... and later edits there don't.
+    await call("task.update", { id: WEBSITE_TASK, patch: { name: "Now hidden" } });
+    await sentinel(guest, 2);
+    for (const id of ["zzhidden01", CAMPAIGN_TASK]) expect(guest.raw, `leaked ${id}`).not.toContain(id);
+    expect(guest.events.filter((e) => e.id === WEBSITE_TASK)).toEqual([{ type: "task", id: WEBSITE_TASK, op: "upd", tab: "ownr" }]);
+    await until(owner, (e) => e.id === "zzhidden01" && e.op === "del");
+    for (const e of [...guest.events, ...owner.events]) expect(Object.keys(e).sort()).toEqual(["id", "op", "tab", "type"]);
+    guest.ac.abort();
+    owner.ac.abort();
+  });
+
   it("a removed member's stream ends at the next re-scope", async () => {
     const guest = await open(GUEST);
     await getDb().update(schema.memberships).set({ status: "invited" }).where(eq(schema.memberships.userId, GUEST));

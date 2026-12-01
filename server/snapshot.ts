@@ -6,6 +6,7 @@
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
+import { asStatusList, taskFromRow, type SprintLite, type Status, type Task } from "../lib/tasks.ts";
 import { canAccessProject, canSeePlace, loadAccessData, type AccessRow, type MemberCtx, type Role } from "./policy.ts";
 
 export type PersonView = { id: string; name: string; image: string | null; role: Role; email?: string; title?: string; dept?: string };
@@ -13,14 +14,16 @@ export type PersonView = { id: string; name: string; image: string | null; role:
 export type Snapshot = {
   me: { id: string; name: string; email: string; image: string | null };
   membership: { role: Role; title: string; dept: string; profile: unknown; prefs: unknown; priorityOrder: string[]; timer: unknown };
-  workspace: { id: string; slug: string; name: string; company: string };
+  workspace: { id: string; slug: string; name: string; company: string; statuses: Status[] | null };
+  /** The workspace settings task screens read (Settings → Tasks, departments). */
+  settings: { defPrio: string; depts: { name: string; color: string }[]; subtaskLevels: number | null };
   /** The caller's own workspaces, for the workspace switcher; and whether they may create one. */
   myWorkspaces: { slug: string; name: string }[];
   canCreateWorkspace: boolean;
   people: PersonView[];
-  spaces: { id: string; name: string; position: number }[];
-  folders: { id: string; spaceId: string; name: string; position: number }[];
-  projects: { id: string; spaceId: string; folderId: string | null; name: string; position: number }[];
+  spaces: { id: string; name: string; position: number; statuses: Status[] | null }[];
+  folders: { id: string; spaceId: string; name: string; position: number; statuses: Status[] | null }[];
+  projects: { id: string; spaceId: string; folderId: string | null; name: string; position: number; statuses: Status[] | null }[];
   /**
    * Share lists. Owners and managers: every active person's entries on the
    * places they see (the Share dialog). Members and guests: their own only.
@@ -30,9 +33,57 @@ export type Snapshot = {
   favorites: { targetType: "folder" | "project"; targetId: string }[];
   /** Live tasks and project notes per visible project (the delete confirm's counts). */
   projectStats: Record<string, { tasks: number; notes: number }>;
+  /** Per visible project, the people listed in `people` who can open it: who a task there may be assigned to (TM:1804-1823). */
+  projectMembers: Record<string, string[]>;
+  /** Every live task in a visible project (architecture §14 item 9; spike S8), without descriptions. */
+  tasks: Record<string, Task>;
+  /** The workspace's sprints (read by everyone; no done stats, security.md F21). */
+  sprints: (SprintLite & { name: string })[];
 };
 
-export async function buildSnapshot(ctx: MemberCtx, db = getDb()): Promise<Snapshot> {
+/** The task columns the snapshot carries (no description, no block note: lazy, Phase 6). */
+export const TASK_COLUMNS = {
+  id: schema.tasks.id,
+  projectId: schema.tasks.projectId,
+  parentId: schema.tasks.parentId,
+  name: schema.tasks.name,
+  status: schema.tasks.status,
+  priority: schema.tasks.priority,
+  assigneeId: schema.tasks.assigneeId,
+  pmId: schema.tasks.pmId,
+  dept: schema.tasks.dept,
+  due: schema.tasks.due,
+  start: schema.tasks.start,
+  startTime: schema.tasks.startTime,
+  time: schema.tasks.time,
+  estimate: schema.tasks.estimate,
+  repeat: schema.tasks.repeat,
+  sprintId: schema.tasks.sprintId,
+  outOfSprint: schema.tasks.outOfSprint,
+  outcome: schema.tasks.outcome,
+  completedAt: schema.tasks.completedAt,
+};
+
+/** Live tasks of `projectIds` (optionally only `ids`), keyed by id. The caller passes visible projects only. */
+export async function loadTasks(db: Pick<ReturnType<typeof getDb>, "select"> = getDb(), workspaceId: string, projectIds: string[], ids?: string[]): Promise<Record<string, Task>> {
+  if (!projectIds.length || (ids && !ids.length)) return {};
+  const where = [eq(schema.tasks.workspaceId, workspaceId), inArray(schema.tasks.projectId, projectIds), isNull(schema.tasks.deletedAt)];
+  if (ids) where.push(inArray(schema.tasks.id, ids));
+  const rows = await db.select(TASK_COLUMNS).from(schema.tasks).where(and(...where)).orderBy(asc(schema.tasks.seq));
+  return Object.fromEntries(rows.map((r) => [r.id, taskFromRow(r)]));
+}
+
+/** Workspace settings the task screens read. */
+export function taskSettings(settings: unknown): Snapshot["settings"] {
+  const s = (settings ?? {}) as { defPrio?: unknown; depts?: unknown; subtaskLevels?: unknown };
+  const depts = Array.isArray(s.depts)
+    ? s.depts.filter((d): d is { name: string; color?: string } => !!d && typeof d.name === "string").map((d) => ({ name: d.name, color: typeof d.color === "string" ? d.color : "gray" }))
+    : [];
+  return { defPrio: typeof s.defPrio === "string" ? s.defPrio : "Normal", depts, subtaskLevels: typeof s.subtaskLevels === "number" ? s.subtaskLevels : null };
+}
+
+/** `tasks: false` leaves the task slice empty (the places refetch, which never needs it). */
+export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?: boolean } = {}): Promise<Snapshot> {
   const [ws] = await db.select().from(schema.workspaces).where(eq(schema.workspaces.id, ctx.workspaceId)).limit(1);
   const members = await db
     .select({ m: schema.memberships, u: schema.user })
@@ -53,27 +104,31 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb()): Promise<Snaps
   // folderId comes from loadAccessData: null when its folder is gone.
   const projects = (
     await db
-      .select({ id: schema.projects.id, spaceId: schema.projects.spaceId, name: schema.projects.name, position: schema.projects.position })
+      .select({ id: schema.projects.id, spaceId: schema.projects.spaceId, name: schema.projects.name, position: schema.projects.position, statuses: schema.projects.statuses })
       .from(schema.projects)
       .where(and(eq(schema.projects.workspaceId, ctx.workspaceId), isNull(schema.projects.deletedAt)))
       .orderBy(asc(schema.projects.position), asc(schema.projects.createdAt))
   )
     .filter((p) => visible.has(p.id))
-    .map((p) => ({ id: p.id, spaceId: p.spaceId, folderId: placeOf.get(p.id)!.folderId, name: p.name, position: p.position }));
+    .map((p) => ({ id: p.id, spaceId: p.spaceId, folderId: placeOf.get(p.id)!.folderId, name: p.name, position: p.position, statuses: asStatusList(p.statuses) }));
   const spaces = (
     await db
-      .select({ id: schema.spaces.id, name: schema.spaces.name, position: schema.spaces.position })
+      .select({ id: schema.spaces.id, name: schema.spaces.name, position: schema.spaces.position, statuses: schema.spaces.statuses })
       .from(schema.spaces)
       .where(and(eq(schema.spaces.workspaceId, ctx.workspaceId), isNull(schema.spaces.deletedAt)))
       .orderBy(asc(schema.spaces.position), asc(schema.spaces.createdAt))
-  ).filter((s) => sees("space", s.id));
+  )
+    .filter((s) => sees("space", s.id))
+    .map((s) => ({ ...s, statuses: asStatusList(s.statuses) }));
   const folders = (
     await db
-      .select({ id: schema.folders.id, spaceId: schema.folders.spaceId, name: schema.folders.name, position: schema.folders.position })
+      .select({ id: schema.folders.id, spaceId: schema.folders.spaceId, name: schema.folders.name, position: schema.folders.position, statuses: schema.folders.statuses })
       .from(schema.folders)
       .where(and(eq(schema.folders.workspaceId, ctx.workspaceId), isNull(schema.folders.deletedAt)))
       .orderBy(asc(schema.folders.position), asc(schema.folders.createdAt))
-  ).filter((f) => sees("folder", f.id));
+  )
+    .filter((f) => sees("folder", f.id))
+    .map((f) => ({ ...f, statuses: asStatusList(f.statuses) }));
   const shown = { space: new Set(spaces.map((s) => s.id)), folder: new Set(folders.map((f) => f.id)), project: visible };
 
   const activeIds = new Set(members.map((r) => r.u.id));
@@ -120,6 +175,10 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb()): Promise<Snaps
         : { id: r.u.id, name: r.u.name, image: r.u.image, role: r.m.role, email: r.m.email, title: r.m.title, dept: r.m.dept },
     );
 
+  const projectMembers: Snapshot["projectMembers"] = Object.fromEntries(
+    projects.map((p) => [p.id, people.filter((person) => canAccessProject(person.role, person.id, placeOf.get(p.id)!, access)).map((person) => person.id)]),
+  );
+
   const mineAll = await db
     .select({ slug: schema.workspaces.slug, name: schema.workspaces.name, settings: schema.workspaces.settings })
     .from(schema.memberships)
@@ -136,6 +195,14 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb()): Promise<Snaps
     .where(sql`lower(${schema.creatorAllowlist.email}) = ${mine.u.email.trim().toLowerCase()}`)
     .limit(1);
   const settings = (ws.settings ?? {}) as { company?: unknown };
+  const tasks = opts.tasks === false ? {} : await loadTasks(db, ctx.workspaceId, projects.map((p) => p.id));
+  const sprints = (
+    await db
+      .select({ id: schema.sprints.id, name: schema.sprints.name, status: schema.sprints.status, start: schema.sprints.start, end: schema.sprints.end })
+      .from(schema.sprints)
+      .where(eq(schema.sprints.workspaceId, ctx.workspaceId))
+      .orderBy(asc(schema.sprints.createdAt))
+  ).map((r) => ({ id: r.id, name: r.name, status: r.status, start: r.start ?? "", end: r.end ?? "" }));
   return {
     me: { id: mine.u.id, name: mine.u.name, email: mine.u.email, image: mine.u.image },
     membership: {
@@ -147,7 +214,8 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb()): Promise<Snaps
       priorityOrder: mine.m.priorityOrder,
       timer: mine.m.timer,
     },
-    workspace: { id: ws.id, slug: ws.slug, name: ws.name, company: typeof settings.company === "string" ? settings.company : "" },
+    workspace: { id: ws.id, slug: ws.slug, name: ws.name, company: typeof settings.company === "string" ? settings.company : "", statuses: asStatusList(ws.statuses) },
+    settings: taskSettings(ws.settings),
     myWorkspaces: mineAll.map((w) => ({ slug: w.slug, name: companyOf(w.settings) || w.name })),
     canCreateWorkspace: !!creator,
     people,
@@ -157,5 +225,8 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb()): Promise<Snaps
     placeAccess,
     favorites,
     projectStats,
+    projectMembers,
+    tasks,
+    sprints,
   };
 }

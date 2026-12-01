@@ -2,6 +2,7 @@
 // the actions WorkspaceApp wires up.
 import type { Page } from "@/lib/routes";
 import type { PlaceValues } from "@/ui/places/placeValues";
+import type { TaskValues } from "@/ui/tasks/taskValues";
 import type { ShellValues } from "./viewModel";
 
 export type MobileNav = { active: boolean; open: boolean; openNavigation: () => void; close: () => void };
@@ -17,7 +18,7 @@ export type SearchVals = {
   key: (event: React.KeyboardEvent<HTMLInputElement>) => void;
 };
 
-export type Shell = ShellValues & PlaceValues & {
+export type Shell = ShellValues & PlaceValues & TaskValues & {
   mobileNav: MobileNav;
   search: SearchVals;
   /** Opens a page (through the unsaved-changes check). */

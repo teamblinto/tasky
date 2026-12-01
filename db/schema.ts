@@ -371,6 +371,8 @@ export const tasks = pgTable(
     descText: text("desc_text").notNull().default(""),
     ...deletable(),
     trashId: text("trash_id").references(() => trash.id, { onDelete: "set null" }),
+    /** Insertion order: lists break due-date ties by it, as the prototype's task map did (TMB:4838-4858). */
+    seq: seq(),
     createdAt: createdAt(),
   },
   (t) => [

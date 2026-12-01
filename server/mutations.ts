@@ -9,6 +9,7 @@ import { ID_PATTERN } from "../lib/ids.ts";
 import { isValidWorkspaceSlug } from "../lib/routes.ts";
 import { defineMutation, type MutationDef } from "./mutation.ts";
 import { PLACE_MUTATIONS } from "./places.ts";
+import { TASK_MUTATIONS } from "./tasks.ts";
 import { HttpError } from "./policy.ts";
 
 const isTimeZone = (tz: string) => {
@@ -68,5 +69,5 @@ const workspaceCreate = defineMutation({
 });
 
 export const MUTATIONS: Readonly<Record<string, MutationDef>> = Object.fromEntries(
-  [workspaceVisit, workspaceCreate, ...PLACE_MUTATIONS].map((m) => [m.name, m as unknown as MutationDef]),
+  [workspaceVisit, workspaceCreate, ...PLACE_MUTATIONS, ...TASK_MUTATIONS].map((m) => [m.name, m as unknown as MutationDef]),
 );

@@ -10,6 +10,13 @@ import { ProjectShareDialog } from "@/ui/places/ProjectShareDialog";
 import { SpaceDialog } from "@/ui/places/SpaceDialog";
 import { SpaceMenu } from "@/ui/places/SpaceMenu";
 import { SpaceView } from "@/ui/places/SpaceView";
+import { Dashboard } from "@/ui/tasks/Dashboard";
+import { FilterPanel } from "@/ui/tasks/FilterPanel";
+import { FilterPopover } from "@/ui/tasks/FilterPopover";
+import { MyTasksOptionsMenu } from "@/ui/tasks/MyTasksOptionsMenu";
+import { MyTasksView } from "@/ui/tasks/MyTasksView";
+import { SubtaskMenu } from "@/ui/tasks/SubtaskMenu";
+import { TaskMenu } from "@/ui/tasks/TaskMenu";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 import type { Shell } from "./types";
@@ -63,13 +70,27 @@ export function AppShell({ v: base, page }: { v: Omit<Shell, "mobileNav">; page:
           <div className="zt-app-main grow min-w-0 min-h-0 flex flex-col">
             <Topbar v={v} />
             <div className="zt-app-content grow min-w-0 min-h-0 flex flex-col" inert={v.mobileNav.open || undefined} aria-hidden={v.mobileNav.open || undefined}>
-              {v.space.show ? <SpaceView v={v} /> : v.pjv.show ? <ProjectPage v={v} /> : <StubPage page={page} />}
+              <Dashboard v={v} />
+              {v.space.show ? (
+                <SpaceView v={v} />
+              ) : v.mt.show ? (
+                <MyTasksView v={v} />
+              ) : v.pjv.show ? (
+                <ProjectPage v={v} />
+              ) : (
+                !v.pgDash && <StubPage page={page} />
+              )}
             </div>
           </div>
         </div>
+        {v.mm.open && <TaskMenu v={v} />}
+        {v.sm.open && <SubtaskMenu v={v} />}
+        {v.mt.optOpen && <MyTasksOptionsMenu v={v} />}
         {v.spm.open && <SpaceMenu v={v} />}
         {v.projectShare.open && <ProjectShareDialog v={v} />}
         {v.spx.open && <SpaceDialog v={v} />}
+        {v.fl.open && <FilterPanel v={v} />}
+        {v.fp.open && <FilterPopover v={v} />}
       </div>
     </div>
   );

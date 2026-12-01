@@ -79,6 +79,11 @@ const ROWS: Row[] = [
   ["favourite a project mgoff was taken off", "favorite", pj("p2"), null, ["owner", "manager", "member"]],
   ["favourite a folder", "favorite", fd("f1"), null, ALL],
   ["favourite a space (no such favourite)", "favorite", sp("s1"), null, []],
+
+  ["edit a project's statuses", "statuses", pj("p3"), null, STAFF],
+  ["edit the statuses of a project mgoff was taken off", "statuses", pj("p2"), null, ["owner", "manager"]],
+  ["edit a folder's statuses (holds a project mgoff was taken off)", "statuses", fd("f1"), null, ["owner", "manager"]],
+  ["edit a space's statuses mgoff sees whole", "statuses", sp("s2"), null, STAFF],
 ];
 
 describe("SEC-1: place actions × personas", () => {
@@ -89,7 +94,7 @@ describe("SEC-1: place actions × personas", () => {
   }
 
   it("covers every action", () => {
-    const actions: PlaceAction[] = ["view", "create", "rename", "move", "reorder", "delete", "share", "favorite"];
+    const actions: PlaceAction[] = ["view", "create", "rename", "move", "reorder", "delete", "share", "favorite", "statuses"];
     expect(new Set(ROWS.map((r) => r[1]))).toEqual(new Set(actions));
   });
 
