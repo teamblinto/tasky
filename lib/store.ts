@@ -89,9 +89,9 @@ export class Store<S, U> {
     this.changed();
   }
 
-  /** Replaces the server slice (re-snapshot); pending changes re-apply on top. */
-  hydrate(server: S) {
-    this.server = server;
+  /** Replaces the server slice (re-snapshot), or updates it (a refetched part); pending changes re-apply on top. */
+  hydrate(server: S | ((current: S) => S)) {
+    this.server = typeof server === "function" ? (server as (current: S) => S)(this.server) : server;
     this.loadError = null;
     this.changed();
   }

@@ -62,9 +62,12 @@ const dropProjects = (s: S, ids: Set<string>): Partial<S> => ({
   projectStats: Object.fromEntries(Object.entries(s.projectStats).filter(([id]) => !ids.has(id))),
 });
 
-/** Optimistic `apply` per mutation. Each returns the snapshot as the server will have it. */
+/**
+ * Optimistic `apply` per mutation. Each returns the snapshot as the server will have it.
+ * A create is a no-op when the id is already there: a live refetch can bring it in before our own commit returns.
+ */
 export const PLACE_APPLY: { [N in PlaceMutationName]: (s: S, a: PlaceArgs<N>) => S } = {
-  "space.create": (s, a) => ({ ...s, spaces: [...s.spaces, { id: a.id, name: a.name, position: nextPos(s.spaces) }] }),
+  "space.create": (s, a) => (s.spaces.some((x) => x.id === a.id) ? s : { ...s, spaces: [...s.spaces, { id: a.id, name: a.name, position: nextPos(s.spaces) }] }),
   "space.rename": (s, a) => ({ ...s, spaces: s.spaces.map((x) => (x.id === a.id ? { ...x, name: a.name } : x)) }),
   "space.delete": (s, a) => {
     const folders = new Set(s.folders.filter((f) => f.spaceId === a.id).map((f) => f.id));
@@ -77,10 +80,10 @@ export const PLACE_APPLY: { [N in PlaceMutationName]: (s: S, a: PlaceArgs<N>) =>
       favorites: next.favorites.filter((f) => !(f.targetType === "folder" && folders.has(f.targetId))),
     };
   },
-  "folder.create": (s, a) => ({
-    ...s,
-    folders: [...s.folders, { id: a.id, spaceId: a.spaceId, name: a.name, position: nextPos(s.folders.filter((f) => f.spaceId === a.spaceId)) }],
-  }),
+  "folder.create": (s, a) =>
+    s.folders.some((f) => f.id === a.id)
+      ? s
+      : { ...s, folders: [...s.folders, { id: a.id, spaceId: a.spaceId, name: a.name, position: nextPos(s.folders.filter((f) => f.spaceId === a.spaceId)) }] },
   "folder.rename": (s, a) => ({ ...s, folders: s.folders.map((f) => (f.id === a.id ? { ...f, name: a.name } : f)) }),
   "folder.move": (s, a) => {
     const folder = s.folders.find((f) => f.id === a.id);
@@ -104,11 +107,14 @@ export const PLACE_APPLY: { [N in PlaceMutationName]: (s: S, a: PlaceArgs<N>) =>
       favorites: s.favorites.filter((f) => !(f.targetType === "folder" && f.targetId === a.id)),
     };
   },
-  "project.create": (s, a) => ({
-    ...s,
-    projects: [...s.projects, { id: a.id, spaceId: a.spaceId, folderId: a.folderId, name: a.name, position: nextPos(s.projects.filter((p) => p.spaceId === a.spaceId)) }],
-    projectStats: { ...s.projectStats, [a.id]: { tasks: 0, notes: 0 } },
-  }),
+  "project.create": (s, a) =>
+    s.projects.some((p) => p.id === a.id)
+      ? s
+      : {
+          ...s,
+          projects: [...s.projects, { id: a.id, spaceId: a.spaceId, folderId: a.folderId, name: a.name, position: nextPos(s.projects.filter((p) => p.spaceId === a.spaceId)) }],
+          projectStats: { ...s.projectStats, [a.id]: { tasks: 0, notes: 0 } },
+        },
   "project.rename": (s, a) => ({ ...s, projects: s.projects.map((p) => (p.id === a.id ? { ...p, name: a.name } : p)) }),
   "project.move": (s, a) => {
     const p = s.projects.find((x) => x.id === a.id);

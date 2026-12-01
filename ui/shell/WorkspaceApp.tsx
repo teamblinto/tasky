@@ -10,6 +10,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
 import { pathFromRoute, routeFromPath, splitWorkspacePath, workspaceUrl, type Page, type ShellRoute } from "@/lib/routes";
 import { isTypingTarget, isWidgetTarget } from "@/lib/shortcuts";
+import { liveQueue } from "@/lib/live";
 import { httpTransport, Store } from "@/lib/store";
 import type { Snapshot } from "@/server/snapshot";
 import { placeValues } from "@/ui/places/placeValues";
@@ -56,6 +57,8 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   // Settings → Workspaces shows to people who can create or switch workspaces.
   const workspacesTab = snapshot.canCreateWorkspace || snapshot.myWorkspaces.length > 1;
 
+  // This tab's id: the server echoes it on events our own writes caused.
+  const [tab] = useState(() => Math.random().toString(36).slice(2, 6));
   const [store] = useState(() => {
     const prefs = (snapshot.membership.prefs ?? {}) as Partial<Record<"collapsed" | "favSecOpen" | "wsSecOpen", unknown>>;
     const route = routeFromPath(splitWorkspacePath(pathname).segments, role, { workspacesTab, places: placesOf(snapshot) }) ?? { page: "dashboard" as Page, setTab: null, teamId: null };
@@ -78,7 +81,6 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       searchQuery: "",
       shortcutsOpen: false,
     };
-    const tab = Math.random().toString(36).slice(2, 6);
     return new Store<Snapshot, UiState>(snapshot, ui, httpTransport(slug, tab));
   });
   const view = useSyncExternalStore(store.subscribe, store.getView, store.getView);
@@ -103,6 +105,44 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   useEffect(() => {
     if (placeGone) store.setUi({ ...fullRoute({ page: "dashboard" }), menu: null });
   }, [placeGone, store]);
+
+  // ---- Live updates (architecture.md §6) ------------------------------
+  useEffect(() => {
+    const base = `/api/w/${encodeURIComponent(slug)}/snapshot`;
+    const live = liveQueue({
+      tab,
+      busy: () => document.body.classList.contains("zt-sorting") || isTypingTarget(document.activeElement),
+      refetch: async (what) => {
+        const res = await fetch(what === "places" ? `${base}?only=places` : base, { cache: "no-store" });
+        // Signed out or no longer a member: the page itself shows the no-access message.
+        if (res.status === 401 || res.status === 403) return window.location.reload();
+        // Anything else: the next event or reconnect tries again.
+        if (!res.ok) return;
+        const part = (await res.json()) as Partial<Snapshot>;
+        store.hydrate((s) => ({ ...s, ...part }));
+      },
+    });
+    let source: EventSource;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const connect = () => {
+      source = new EventSource(`/api/events?ws=${encodeURIComponent(slug)}`);
+      // Every (re)connect re-reads the snapshot: events missed meanwhile aren't replayed.
+      source.onopen = () => live.resync();
+      source.onmessage = (message) => live.push(JSON.parse(message.data as string));
+      source.onerror = () => {
+        // CLOSED: the server refused the stream (e.g. 403). Re-read (which handles a lost workspace), then try again.
+        if (source.readyState !== EventSource.CLOSED) return;
+        live.resync();
+        retry = setTimeout(connect, 5000);
+      };
+    };
+    connect();
+    return () => {
+      source.close();
+      clearTimeout(retry);
+      live.stop();
+    };
+  }, [slug, store, tab]);
 
   // Opening the workspace: "/" comes back to it next time (a POST, never a GET side effect).
   // Bookkeeping only: a failure here never shows the SyncNotice.
