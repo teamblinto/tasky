@@ -3,7 +3,7 @@
 // slices; each later phase adds its own. Personal fields (prefs, profile,
 // timer, email) are the caller's own; guests get no one's email
 // (security.md F2, SEC-2).
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { canAccessProject, loadAccessData, type MemberCtx, type Role } from "./policy.ts";
@@ -14,6 +14,9 @@ export type Snapshot = {
   me: { id: string; name: string; email: string; image: string | null };
   membership: { role: Role; title: string; dept: string; profile: unknown; prefs: unknown; priorityOrder: string[]; timer: unknown };
   workspace: { id: string; slug: string; name: string; company: string };
+  /** The caller's own workspaces, for the workspace switcher; and whether they may create one. */
+  myWorkspaces: { slug: string; name: string }[];
+  canCreateWorkspace: boolean;
   people: PersonView[];
   spaces: { id: string; name: string; position: number }[];
   folders: { id: string; spaceId: string; name: string; position: number }[];
@@ -74,6 +77,21 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb()): Promise<Snaps
         : { id: r.u.id, name: r.u.name, image: r.u.image, role: r.m.role, email: r.m.email, title: r.m.title, dept: r.m.dept },
     );
 
+  const mineAll = await db
+    .select({ slug: schema.workspaces.slug, name: schema.workspaces.name, settings: schema.workspaces.settings })
+    .from(schema.memberships)
+    .innerJoin(schema.workspaces, eq(schema.workspaces.id, schema.memberships.workspaceId))
+    .where(and(eq(schema.memberships.userId, ctx.userId), eq(schema.memberships.status, "active")))
+    .orderBy(asc(schema.workspaces.createdAt));
+  const companyOf = (settings: unknown) => {
+    const company = (settings as { company?: unknown } | null)?.company;
+    return typeof company === "string" && company.trim() ? company.trim() : "";
+  };
+  const [creator] = await db
+    .select({ email: schema.creatorAllowlist.email })
+    .from(schema.creatorAllowlist)
+    .where(sql`lower(${schema.creatorAllowlist.email}) = ${mine.u.email.trim().toLowerCase()}`)
+    .limit(1);
   const settings = (ws.settings ?? {}) as { company?: unknown };
   return {
     me: { id: mine.u.id, name: mine.u.name, email: mine.u.email, image: mine.u.image },
@@ -87,6 +105,8 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb()): Promise<Snaps
       timer: mine.m.timer,
     },
     workspace: { id: ws.id, slug: ws.slug, name: ws.name, company: typeof settings.company === "string" ? settings.company : "" },
+    myWorkspaces: mineAll.map((w) => ({ slug: w.slug, name: companyOf(w.settings) || w.name })),
+    canCreateWorkspace: !!creator,
     people,
     spaces,
     folders,

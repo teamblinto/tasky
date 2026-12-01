@@ -1,0 +1,36 @@
+// What the shell components receive: the view values (viewModel.ts) plus
+// the actions WorkspaceApp wires up.
+import type { Page } from "@/lib/routes";
+import type { ShellValues } from "./viewModel";
+
+export type MobileNav = { active: boolean; open: boolean; openNavigation: () => void; close: () => void };
+
+export type SearchVals = {
+  open: boolean;
+  query: string;
+  activeId: string | undefined;
+  setQuery: (event: React.ChangeEvent<HTMLInputElement>) => void;
+  focus: () => void;
+  clear: (event: React.MouseEvent) => void;
+  close: () => void;
+  key: (event: React.KeyboardEvent<HTMLInputElement>) => void;
+};
+
+export type Shell = ShellValues & {
+  mobileNav: MobileNav;
+  search: SearchVals;
+  /** Opens a page (through the unsaved-changes check). */
+  go: (page: Page | "trash") => void;
+  goSettings: (event: React.MouseEvent) => void;
+  toggleSidebar: () => void;
+  toggleFavSec: () => void;
+  toggleWsSec: () => void;
+  newSpace: () => void;
+  openCreate: () => void;
+  openShortcuts: () => void;
+  closeMenus: () => void;
+  signOut: () => void;
+  myWorkspaces: { list: { slug: string; name: string; current: boolean; logo: string; switchTo: () => void }[] };
+  myEmail: string;
+  roleLabel: string;
+};
