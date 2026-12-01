@@ -18,7 +18,8 @@ function prototypeAlias(): Plugin {
       let target: string | null = null;
       if (source.startsWith("@prototype/")) target = path.join(prototype, "src", source.slice("@prototype/".length));
       else if (source.startsWith("@/")) {
-        const inPrototype = importer?.startsWith(prototype + path.sep);
+        // Importers use forward slashes on Windows too: normalise before comparing.
+        const inPrototype = !!importer && path.normalize(importer).startsWith(prototype + path.sep);
         target = path.join(inPrototype ? path.join(prototype, "src") : root, source.slice(2));
       }
       if (!target) return null;
