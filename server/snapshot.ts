@@ -67,7 +67,7 @@ export async function loadTasks(db: Pick<ReturnType<typeof getDb>, "select"> = g
   if (!projectIds.length || (ids && !ids.length)) return {};
   const where = [eq(schema.tasks.workspaceId, workspaceId), inArray(schema.tasks.projectId, projectIds), isNull(schema.tasks.deletedAt)];
   if (ids) where.push(inArray(schema.tasks.id, ids));
-  const rows = await db.select(TASK_COLUMNS).from(schema.tasks).where(and(...where)).orderBy(asc(schema.tasks.createdAt), asc(schema.tasks.id));
+  const rows = await db.select(TASK_COLUMNS).from(schema.tasks).where(and(...where)).orderBy(asc(schema.tasks.seq));
   return Object.fromEntries(rows.map((r) => [r.id, taskFromRow(r)]));
 }
 

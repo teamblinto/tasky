@@ -9,7 +9,8 @@ import { importPrototype } from "../../scripts/lib/prototype.ts";
 
 type Vals = Record<string, unknown>;
 
-export async function prototypeRenderVals(opts: { uid: string; page?: string; seedPath?: string }): Promise<Vals> {
+/** `patch`: more prototype state for the route (e.g. `projName`, a grouping), merged like DemoStore.applyRoute. */
+export async function prototypeRenderVals(opts: { uid: string; page?: string; patch?: Record<string, unknown>; seedPath?: string }): Promise<Vals> {
   freezeTimeAndRandomness();
   const seed = JSON.parse(readFileSync(opts.seedPath ?? path.resolve(import.meta.dirname, "../../fixtures/seed.json"), "utf8"));
   const memory = new Map<string, string>([[seed.storage.dataKey, JSON.stringify(seed.data)]]);
@@ -28,7 +29,7 @@ export async function prototypeRenderVals(opts: { uid: string; page?: string; se
   const { DemoStore } = await importPrototype<{ DemoStore: new (...args: unknown[]) => { model: { renderVals(): Vals; setState(p: object): void; state: Vals }; applyRoute(p: object): void } }>("demo/DemoStore.js");
   const { DEMO_WORKSPACE } = await importPrototype<{ DEMO_WORKSPACE: object }>("demo/workspaces.js");
   const store = new DemoStore(storage, () => {}, {}, DEMO_WORKSPACE, opts.uid);
-  if (opts.page) store.applyRoute({ page: opts.page });
+  if (opts.page || opts.patch) store.applyRoute({ ...(opts.page ? { page: opts.page } : {}), ...opts.patch });
   return store.model.renderVals();
 }
 

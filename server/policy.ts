@@ -20,11 +20,13 @@ export type MemberCtx = {
 
 /** An HTTP failure with a fixed, non-identifying body. */
 export class HttpError extends Error {
-  constructor(
-    readonly status: number,
-    readonly code: string,
-  ) {
+  readonly status: number;
+  readonly code: string;
+  // Plain fields, not parameter properties: Node's type stripping runs this file (parity/selectors).
+  constructor(status: number, code: string) {
     super(code);
+    this.status = status;
+    this.code = code;
   }
   toResponse(): Response {
     return Response.json({ error: this.code }, { status: this.status });
