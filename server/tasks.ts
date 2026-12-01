@@ -1,0 +1,501 @@
+// Task mutations (Phase 5): create, edit and complete, move, convert to a
+// subtask or a parent, delete to Trash, the Priority List, and status-list
+// edits. Each checks server/policy.ts (canTask: the task's project, by id
+// only, F11) inside the transaction, sets the server-owned fields itself
+// (security.md §8.3), records task history in `activity` (model/history.js
+// recordActivity), and emits {type,id,op} events routed to the task's
+// project (a move: the old and the new one), published after commit.
+// Input schemas and the client's optimistic applies: lib/taskMutations.ts;
+// the domain rules both run: lib/tasks.ts, lib/repeat.ts.
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import * as schema from "../db/schema.ts";
+import { createId } from "../lib/ids.ts";
+import { nextOccurrence } from "../lib/repeat.ts";
+import { richTextToPlain, safeUrl, sanitizeRichHtml } from "../lib/richText.ts";
+import { TASK_SCHEMAS, validStatusList, type TaskResult } from "../lib/taskMutations.ts";
+import {
+  asStatusList,
+  canNestUnder,
+  normalizeStatusList,
+  projectStatuses,
+  statusForPlacement,
+  subtreeIds,
+  taskFromRow,
+  withOutOfSprint,
+  withParentSprint,
+  type SprintLite,
+  type Status,
+  type StatusPlaces,
+  type Task,
+} from "../lib/tasks.ts";
+import type { AppEvent, Route } from "./events.ts";
+import { defineMutation, type Tx } from "./mutation.ts";
+import { canPlace, canTask, HttpError, isProjectMember, loadAccessData, type MemberCtx, type PlaceData, type Role, type TaskAction } from "./policy.ts";
+import { loadTasks, TASK_COLUMNS } from "./snapshot.ts";
+
+const forbidden = () => new HttpError(403, "forbidden");
+const notFound = () => new HttpError(404, "not_found");
+
+const ev = (type: AppEvent["type"], id: string, op: AppEvent["op"]): AppEvent => ({ type, id, op });
+/** Whoever can open one of these projects now (or could before: the bus keeps the old visible set). */
+const atProjects = (...ids: string[]): Route => ({ places: [...new Set(ids)].map((id) => ({ type: "project" as const, id })) });
+
+/** "Today" in the workspace's time zone (architecture §4.2 `timezone`). */
+export function todayIn(timeZone: string, now = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+  } catch {
+    return now.toISOString().slice(0, 10);
+  }
+}
+
+/** What every task write reads: access data, roles, status lists, sprints, settings. */
+type World = {
+  data: PlaceData;
+  roles: Map<string, Role>;
+  places: StatusPlaces;
+  sprints: SprintLite[];
+  subtaskLevels: unknown;
+  timezone: string;
+};
+
+async function loadWorld(tx: Tx, ctx: MemberCtx): Promise<World> {
+  const data = await loadAccessData(ctx.workspaceId, tx);
+  const [ws] = await tx
+    .select({ settings: schema.workspaces.settings, statuses: schema.workspaces.statuses, timezone: schema.workspaces.timezone })
+    .from(schema.workspaces)
+    .where(eq(schema.workspaces.id, ctx.workspaceId));
+  const live = (t: typeof schema.spaces | typeof schema.folders | typeof schema.projects) => and(eq(t.workspaceId, ctx.workspaceId), isNull(t.deletedAt));
+  const spaces = await tx.select({ id: schema.spaces.id, statuses: schema.spaces.statuses }).from(schema.spaces).where(live(schema.spaces));
+  const folders = await tx.select({ id: schema.folders.id, statuses: schema.folders.statuses }).from(schema.folders).where(live(schema.folders));
+  const projects = await tx.select({ id: schema.projects.id, statuses: schema.projects.statuses }).from(schema.projects).where(live(schema.projects));
+  const lists = (rows: { id: string; statuses: unknown }[]) => new Map(rows.map((r) => [r.id, asStatusList(r.statuses)]));
+  const sl = lists(spaces);
+  const fl = lists(folders);
+  const pl = lists(projects);
+  const memberRows = await tx
+    .select({ userId: schema.memberships.userId, role: schema.memberships.role })
+    .from(schema.memberships)
+    .where(and(eq(schema.memberships.workspaceId, ctx.workspaceId), eq(schema.memberships.status, "active")));
+  const sprints = await tx
+    .select({ id: schema.sprints.id, status: schema.sprints.status, start: schema.sprints.start, end: schema.sprints.end })
+    .from(schema.sprints)
+    .where(eq(schema.sprints.workspaceId, ctx.workspaceId));
+  return {
+    data,
+    roles: new Map(memberRows.filter((m) => m.userId).map((m) => [m.userId!, m.role as Role])),
+    places: {
+      workspaceStatuses: asStatusList(ws?.statuses),
+      spaces: data.spaces.map((s) => ({ id: s.id, statuses: sl.get(s.id) ?? null })),
+      folders: data.folders.map((f) => ({ id: f.id, spaceId: f.spaceId, statuses: fl.get(f.id) ?? null })),
+      projects: data.projects.map((p) => ({ ...p, statuses: pl.get(p.id) ?? null })),
+    },
+    sprints: sprints.map((s) => ({ id: s.id, status: s.status, start: s.start ?? "", end: s.end ?? "" })),
+    subtaskLevels: (ws?.settings as { subtaskLevels?: unknown } | null)?.subtaskLevels,
+    timezone: ws?.timezone ?? "UTC",
+  };
+}
+
+const actorOf = (ctx: MemberCtx) => ({ role: ctx.role, userId: ctx.userId });
+
+function allowTask(ctx: MemberCtx, w: World, action: TaskAction, projectId: string, to?: string) {
+  if (!canTask(actorOf(ctx), action, projectId, w.data, to)) throw forbidden();
+}
+
+/**
+ * A live task of this workspace in a project the caller can open, or 404:
+ * a task they can't read answers as if it didn't exist, so its id is never
+ * confirmed (security.md §6.5).
+ */
+async function loadTask(tx: Tx, ctx: MemberCtx, w: World, id: string): Promise<Task> {
+  const [row] = await tx
+    .select(TASK_COLUMNS)
+    .from(schema.tasks)
+    .where(and(eq(schema.tasks.id, id), eq(schema.tasks.workspaceId, ctx.workspaceId), isNull(schema.tasks.deletedAt)));
+  if (!row || !canTask(actorOf(ctx), "view", row.projectId, w.data)) throw notFound();
+  return taskFromRow(row);
+}
+
+/** The project's live tasks (id and parent): what depth and subtree checks read. */
+async function projectTree(tx: Tx, ctx: MemberCtx, projectId: string): Promise<Record<string, { id: string; parent: string }>> {
+  const rows = await tx
+    .select({ id: schema.tasks.id, parentId: schema.tasks.parentId })
+    .from(schema.tasks)
+    .where(and(eq(schema.tasks.workspaceId, ctx.workspaceId), eq(schema.tasks.projectId, projectId), isNull(schema.tasks.deletedAt)));
+  return Object.fromEntries(rows.map((r) => [r.id, { id: r.id, parent: r.parentId ?? "" }]));
+}
+
+/** The DB columns for (part of) a store Task. */
+function columns(t: Partial<Task>): Partial<typeof schema.tasks.$inferInsert> {
+  const out: Partial<typeof schema.tasks.$inferInsert> = {};
+  const nul = (v: string) => (v === "" ? null : v);
+  if (t.projectId !== undefined) out.projectId = t.projectId;
+  if (t.parent !== undefined) out.parentId = nul(t.parent);
+  if (t.name !== undefined) out.name = t.name;
+  if (t.status !== undefined) out.status = t.status;
+  if (t.priority !== undefined) out.priority = t.priority;
+  if (t.assignee !== undefined) out.assigneeId = nul(t.assignee);
+  if (t.pm !== undefined) out.pmId = nul(t.pm);
+  if (t.dept !== undefined) out.dept = t.dept;
+  if (t.due !== undefined) out.due = nul(t.due);
+  if (t.start !== undefined) out.start = nul(t.start);
+  if (t.startTime !== undefined) out.startTime = t.startTime;
+  if (t.time !== undefined) out.time = t.time;
+  if (t.estimate !== undefined) out.estimate = t.estimate;
+  if (t.repeat !== undefined) out.repeat = t.repeat;
+  if (t.sprintId !== undefined) out.sprintId = nul(t.sprintId);
+  if (t.outOfSprint !== undefined) out.outOfSprint = nul(t.outOfSprint);
+  if (t.outcome !== undefined) out.outcome = t.outcome;
+  if (t.completedAt !== undefined) out.completedAt = nul(t.completedAt);
+  return out;
+}
+
+/** Only the fields that differ. */
+function diff(before: Task, after: Task): Partial<Task> {
+  const out: Record<string, unknown> = {};
+  for (const k of Object.keys(after) as (keyof Task)[]) if (JSON.stringify(before[k]) !== JSON.stringify(after[k])) out[k] = after[k];
+  return out as Partial<Task>;
+}
+
+type ActivityRow = typeof schema.activity.$inferInsert;
+const FIELD_EVENTS = ["status", "assignee", "pm", "due", "start", "priority", "name"] as const;
+
+/** History lines for a change (recordActivity, history.js:224-300): the fields shown, subtasks done, project moves. */
+function activityFor(ctx: MemberCtx, before: Task, after: Task, opts: { repeated: boolean; parentLive: boolean; at: Date }): ActivityRow[] {
+  const rows: ActivityRow[] = [];
+  const push = (taskId: string, e: { type: string; from?: unknown; to?: unknown; subId?: string }) =>
+    rows.push({ id: createId(), workspaceId: ctx.workspaceId, taskId, actorId: ctx.userId, type: e.type, from: e.from ?? null, to: e.to ?? null, subId: e.subId ?? null, at: opts.at });
+  for (const field of FIELD_EVENTS) {
+    if (opts.repeated && (field === "status" || field === "due" || field === "start")) continue;
+    if ((before[field] || "") !== (after[field] || "")) push(before.id, { type: field, from: before[field] || "", to: after[field] || "" });
+  }
+  if (opts.repeated) {
+    if (before.status !== "done") push(before.id, { type: "status", from: before.status || "", to: "done" });
+    push(before.id, { type: "repeat", to: "" });
+  }
+  if (after.parent && opts.parentLive && (opts.repeated || (before.status !== "done" && after.status === "done"))) {
+    push(after.parent, { type: "subdone", to: after.name, subId: before.id });
+  }
+  if (before.projectId !== after.projectId) push(before.id, { type: "project", from: before.projectId, to: after.projectId });
+  return rows;
+}
+
+async function record(tx: Tx, rows: ActivityRow[]) {
+  if (rows.length) await tx.insert(schema.activity).values(rows);
+}
+
+/** The committed rows to hand back (the client merges them, lib/taskMutations.ts mergeTaskResult). */
+async function rowsOf(tx: Tx, ctx: MemberCtx, w: World, ids: string[]): Promise<Task[]> {
+  const visible = w.data.projects.filter((p) => canTask(actorOf(ctx), "view", p.id, w.data)).map((p) => p.id);
+  return Object.values(await loadTasks(tx, ctx.workspaceId, visible, ids));
+}
+
+function assertMembers(w: World, projectId: string, people: (string | undefined)[]) {
+  for (const uid of people) if (uid !== undefined && uid !== "" && !isProjectMember(w.roles.get(uid), uid, projectId, w.data)) throw forbidden();
+}
+
+const cleanLinks = (links: { url: string; title: string }[]) =>
+  links.flatMap((l) => {
+    const url = safeUrl(l.url);
+    return url ? [{ url, title: l.title.trim() }] : [];
+  });
+
+// ---------------------------------------------------------------------------
+
+/** Emits: task new (the task's project). */
+const taskCreate = defineMutation({
+  name: "task.create",
+  scope: "workspace",
+  schema: TASK_SCHEMAS["task.create"],
+  run: async ({ ctx, input, tx, emit }): Promise<TaskResult> => {
+    const w = await loadWorld(tx, ctx);
+    allowTask(ctx, w, "create", input.projectId);
+    assertMembers(w, input.projectId, [input.assignee, input.pm]);
+    let parent: Task | undefined;
+    if (input.parent) {
+      parent = await loadTask(tx, ctx, w, input.parent);
+      if (parent.projectId !== input.projectId) throw new HttpError(400, "invalid");
+      const tree = await projectTree(tx, ctx, input.projectId);
+      tree[input.id] = { id: input.id, parent: "" };
+      if (!canNestUnder(tree, input.id, input.parent, w.subtaskLevels)) throw new HttpError(409, "too_deep");
+    }
+    let t: Task = {
+      id: input.id,
+      projectId: input.projectId,
+      parent: input.parent,
+      name: input.name.trim(),
+      status: statusForPlacement(input.status, projectStatuses(w.places, input.projectId)),
+      priority: input.priority,
+      assignee: input.assignee,
+      pm: input.pm,
+      dept: input.dept.trim(),
+      due: input.due,
+      start: input.start,
+      startTime: input.startTime,
+      time: input.time,
+      estimate: input.estimate,
+      repeat: input.repeat,
+      sprintId: "",
+      outOfSprint: "",
+      outcome: null,
+      completedAt: "",
+    };
+    t = withOutOfSprint(withParentSprint(t, parent, w.sprints), undefined, w.sprints);
+    const descHtml = sanitizeRichHtml(input.descHtml);
+    await tx.insert(schema.tasks).values({
+      ...(columns(t) as typeof schema.tasks.$inferInsert),
+      id: t.id,
+      workspaceId: ctx.workspaceId,
+      links: cleanLinks(input.links),
+      descHtml,
+      descText: richTextToPlain(descHtml),
+      createdBy: ctx.userId,
+    });
+    // "added subtask “X”" on the parent; creation itself is shown from created_by/at (history.js:236-245).
+    if (parent) await record(tx, [{ id: createId(), workspaceId: ctx.workspaceId, taskId: parent.id, actorId: ctx.userId, type: "subtask", to: t.name, subId: t.id, at: new Date() }]);
+    emit(ev("task", t.id, "new"), atProjects(t.projectId));
+    if (parent) emit(ev("task", parent.id, "upd"), atProjects(t.projectId));
+    return { tasks: await rowsOf(tx, ctx, w, [t.id]), removed: [] };
+  },
+});
+
+/** Emits: task upd; task new for a repeat's next copy. */
+const taskUpdate = defineMutation({
+  name: "task.update",
+  scope: "workspace",
+  schema: TASK_SCHEMAS["task.update"],
+  run: async ({ ctx, input, tx, emit }): Promise<TaskResult> => {
+    const w = await loadWorld(tx, ctx);
+    const before = await loadTask(tx, ctx, w, input.id);
+    allowTask(ctx, w, "edit", before.projectId);
+    const p = input.patch;
+    // Assigning someone: an active member who can open the project (TM:902-915).
+    assertMembers(w, before.projectId, [p.assignee !== before.assignee ? p.assignee : undefined, p.pm !== before.pm ? p.pm : undefined]);
+    let after: Task = { ...before, ...(p as Partial<Task>) };
+    if (p.name !== undefined) after.name = p.name.trim();
+    if (p.dept !== undefined) after.dept = p.dept.trim();
+    // An unknown status is undone (TM:1335-1343).
+    if (p.status !== undefined && !projectStatuses(w.places, before.projectId).some((s) => s.id === p.status)) after.status = before.status;
+    after = withOutOfSprint(after, before, w.sprints);
+    const now = new Date();
+    let copy: Task | null = null;
+    let lastDone: string | undefined;
+    let repeated = false;
+    if (before.status !== "done" && after.status === "done") {
+      const today = todayIn(w.timezone, now);
+      after = { ...after, completedAt: today };
+      const rp = nextOccurrence(after, today);
+      if (rp) {
+        repeated = true;
+        const { lastDone: ld, ...task } = rp.task;
+        lastDone = ld;
+        after = task;
+        if (rp.copy) copy = { ...rp.copy, id: input.copyId ?? createId() };
+      }
+    }
+    const changed = diff(before, after);
+    if (Object.keys(changed).length || lastDone) {
+      await tx
+        .update(schema.tasks)
+        .set({ ...columns(changed), ...(lastDone ? { lastDone } : {}) })
+        .where(eq(schema.tasks.id, before.id));
+    }
+    const [parentRow] = after.parent ? await tx.select({ id: schema.tasks.id }).from(schema.tasks).where(and(eq(schema.tasks.id, after.parent), isNull(schema.tasks.deletedAt))) : [];
+    const lines = activityFor(ctx, before, after, { repeated, parentLive: !!parentRow, at: now });
+    if (copy) {
+      const [src] = await tx.select({ descHtml: schema.tasks.descHtml, descText: schema.tasks.descText, links: schema.tasks.links, blockNoteHtml: schema.tasks.blockNoteHtml, pmEstimate: schema.tasks.pmEstimate }).from(schema.tasks).where(eq(schema.tasks.id, before.id));
+      await tx.insert(schema.tasks).values({ ...(columns(copy) as typeof schema.tasks.$inferInsert), id: copy.id, workspaceId: ctx.workspaceId, ...src, createdBy: ctx.userId });
+      lines.push({ id: createId(), workspaceId: ctx.workspaceId, taskId: copy.id, actorId: ctx.userId, type: "created", from: null, to: { repeat: true }, at: now });
+      emit(ev("task", copy.id, "new"), atProjects(copy.projectId));
+    }
+    await record(tx, lines);
+    emit(ev("task", before.id, "upd"), atProjects(before.projectId));
+    if (lines.some((l) => l.type === "subdone")) emit(ev("task", after.parent, "upd"), atProjects(before.projectId));
+    return { tasks: await rowsOf(tx, ctx, w, [before.id, ...(copy ? [copy.id] : [])]), removed: [] };
+  },
+});
+
+/** Emits: task upd for the task and each subtask, to the old and the new project. */
+const taskMove = defineMutation({
+  name: "task.move",
+  scope: "workspace",
+  schema: TASK_SCHEMAS["task.move"],
+  run: async ({ ctx, input, tx, emit }): Promise<TaskResult> => {
+    const w = await loadWorld(tx, ctx);
+    const root = await loadTask(tx, ctx, w, input.id);
+    allowTask(ctx, w, "move", root.projectId, input.projectId);
+    if (root.projectId === input.projectId) return { tasks: [], removed: [] };
+    const tree = await projectTree(tx, ctx, root.projectId);
+    const ids = subtreeIds(tree, root.id);
+    const list = projectStatuses(w.places, input.projectId);
+    const now = new Date();
+    const lines: ActivityRow[] = [];
+    const moving = await loadTasks(tx, ctx.workspaceId, [root.projectId], ids);
+    for (const before of Object.values(moving)) {
+      // Someone who can't open the new project is replaced by the mover (TM:885-901).
+      const keep = (uid: string) => (uid && isProjectMember(w.roles.get(uid), uid, input.projectId, w.data) ? uid : ctx.userId);
+      const after: Task = {
+        ...before,
+        projectId: input.projectId,
+        parent: before.id === root.id ? "" : before.parent,
+        status: statusForPlacement(before.status, list),
+        assignee: keep(before.assignee),
+        pm: keep(before.pm),
+      };
+      await tx.update(schema.tasks).set(columns(diff(before, after))).where(eq(schema.tasks.id, before.id));
+      lines.push(...activityFor(ctx, before, after, { repeated: false, parentLive: false, at: now }));
+      emit(ev("task", before.id, "upd"), atProjects(root.projectId, input.projectId));
+    }
+    await record(tx, lines);
+    return { tasks: await rowsOf(tx, ctx, w, ids), removed: [] };
+  },
+});
+
+/** Convert to subtask / to parent task (security.md F18: checked like a move). Emits: task upd. */
+const taskSetParent = defineMutation({
+  name: "task.setParent",
+  scope: "workspace",
+  schema: TASK_SCHEMAS["task.setParent"],
+  run: async ({ ctx, input, tx, emit }): Promise<TaskResult> => {
+    const w = await loadWorld(tx, ctx);
+    const t = await loadTask(tx, ctx, w, input.id);
+    const parent = input.parent ? await loadTask(tx, ctx, w, input.parent) : undefined;
+    allowTask(ctx, w, "setParent", t.projectId, parent?.projectId);
+    // The old parent's project is the task's own; it was checked above.
+    if (t.parent === input.parent) return { tasks: [], removed: [] };
+    if (parent && !canNestUnder(await projectTree(tx, ctx, t.projectId), t.id, parent.id, w.subtaskLevels)) throw new HttpError(409, "too_deep");
+    const after = withParentSprint({ ...t, parent: input.parent }, parent, w.sprints);
+    await tx.update(schema.tasks).set(columns(diff(t, after))).where(eq(schema.tasks.id, t.id));
+    emit(ev("task", t.id, "upd"), atProjects(t.projectId));
+    return { tasks: await rowsOf(tx, ctx, w, [t.id]), removed: [] };
+  },
+});
+
+/**
+ * Delete: the task and its subtasks go to Trash as one entry, in one batch
+ * (TMB:4683-4700; TM:1169-1222), keeping the deleter's Priority List
+ * positions and favourites for a restore. Emits: task del for each.
+ */
+const taskDelete = defineMutation({
+  name: "task.delete",
+  scope: "workspace",
+  schema: TASK_SCHEMAS["task.delete"],
+  run: async ({ ctx, input, tx, emit }): Promise<TaskResult> => {
+    const w = await loadWorld(tx, ctx);
+    const root = await loadTask(tx, ctx, w, input.id);
+    allowTask(ctx, w, "delete", root.projectId);
+    const ids = subtreeIds(await projectTree(tx, ctx, root.projectId), root.id);
+    const batch = createId();
+    const now = new Date();
+    const mine = and(eq(schema.memberships.workspaceId, ctx.workspaceId), eq(schema.memberships.userId, ctx.userId));
+    const [me] = await tx.select({ order: schema.memberships.priorityOrder }).from(schema.memberships).where(mine);
+    const favs = await tx
+      .select({ id: schema.favorites.targetId })
+      .from(schema.favorites)
+      .where(and(eq(schema.favorites.workspaceId, ctx.workspaceId), eq(schema.favorites.userId, ctx.userId), eq(schema.favorites.targetType, "task"), inArray(schema.favorites.targetId, ids)));
+    const trashId = createId();
+    await tx.insert(schema.trash).values({
+      id: trashId,
+      workspaceId: ctx.workspaceId,
+      type: "task",
+      rootId: root.id,
+      name: root.name,
+      projectId: root.projectId,
+      ownerId: ctx.userId,
+      deletedBy: ctx.userId,
+      deletedAt: now,
+      deletedBatch: batch,
+      priorityIds: (me?.order ?? []).filter((id) => ids.includes(id)),
+      favoriteIds: favs.map((f) => f.id),
+    });
+    await tx.update(schema.tasks).set({ deletedAt: now, deletedBatch: batch, trashId }).where(inArray(schema.tasks.id, ids));
+    if (me && me.order.some((id) => ids.includes(id))) await tx.update(schema.memberships).set({ priorityOrder: me.order.filter((id) => !ids.includes(id)) }).where(mine);
+    if (favs.length) await tx.delete(schema.favorites).where(and(eq(schema.favorites.workspaceId, ctx.workspaceId), eq(schema.favorites.userId, ctx.userId), eq(schema.favorites.targetType, "task"), inArray(schema.favorites.targetId, ids)));
+    for (const id of ids) emit(ev("task", id, "del"), atProjects(root.projectId));
+    emit(ev("trash", trashId, "new"), { userId: ctx.userId });
+    return { tasks: [], removed: ids, batch };
+  },
+});
+
+/** The caller's Priority List. Only tasks they can open are kept (no hidden ids stored). Emits: task upd to the caller. */
+const prioritySet = defineMutation({
+  name: "priority.set",
+  scope: "workspace",
+  schema: TASK_SCHEMAS["priority.set"],
+  run: async ({ ctx, input, tx, emit }): Promise<TaskResult> => {
+    const w = await loadWorld(tx, ctx);
+    const wanted = [...new Set([...input.order, ...input.removed])];
+    const visible = new Set(Object.keys(await loadTasks(tx, ctx.workspaceId, w.data.projects.filter((p) => canTask(actorOf(ctx), "view", p.id, w.data)).map((p) => p.id), wanted)));
+    const order = [...new Set(input.order)].filter((id) => visible.has(id));
+    const removed = [...new Set(input.removed)].filter((id) => visible.has(id));
+    await tx
+      .update(schema.memberships)
+      .set({ priorityOrder: order, prefs: sql`jsonb_set(coalesce(${schema.memberships.prefs}, '{}'::jsonb), '{removed}', ${JSON.stringify(removed)}::jsonb)` })
+      .where(and(eq(schema.memberships.workspaceId, ctx.workspaceId), eq(schema.memberships.userId, ctx.userId)));
+    emit(ev("favorite", ctx.userId, "upd"), { userId: ctx.userId });
+    return { tasks: [], removed: [] };
+  },
+});
+
+/**
+ * StatusEditorDialog save (TMB:~12100-12152): the workspace list (owners and
+ * managers, Settings → Tasks) or a place's own list (null: inherit again).
+ * Every task in an affected project whose status the list no longer has
+ * goes back to To Do. Emits: settings (workspace) or the place upd, and
+ * task upd for each task reset.
+ */
+const statusesSet = defineMutation({
+  name: "statuses.set",
+  scope: "workspace",
+  schema: TASK_SCHEMAS["statuses.set"],
+  run: async ({ ctx, input, tx, emit }): Promise<TaskResult> => {
+    const w = await loadWorld(tx, ctx);
+    const actor = actorOf(ctx);
+    if (input.placeType === "workspace") {
+      if (ctx.role !== "owner" && ctx.role !== "manager") throw forbidden();
+      if (input.statuses === null) throw new HttpError(400, "invalid");
+    } else if (!input.placeId || !canPlace(actor, "statuses", { type: input.placeType, id: input.placeId }, w.data)) throw forbidden();
+    const list = input.statuses ? normalizeStatusList(input.statuses as Status[]) : null;
+    if (list && !validStatusList(list)) throw new HttpError(400, "invalid");
+    const prior = input.placeType === "workspace" ? w.places.workspaceStatuses : input.placeType === "space" ? w.places.spaces.find((s) => s.id === input.placeId)?.statuses : input.placeType === "folder" ? w.places.folders.find((f) => f.id === input.placeId)?.statuses : w.places.projects.find((p) => p.id === input.placeId)?.statuses;
+    if (input.placeType === "workspace") await tx.update(schema.workspaces).set({ statuses: list }).where(eq(schema.workspaces.id, ctx.workspaceId));
+    else {
+      const t = input.placeType === "space" ? schema.spaces : input.placeType === "folder" ? schema.folders : schema.projects;
+      await tx.update(t).set({ statuses: list }).where(and(eq(t.id, input.placeId), eq(t.workspaceId, ctx.workspaceId)));
+    }
+    const after: StatusPlaces = {
+      ...w.places,
+      workspaceStatuses: input.placeType === "workspace" ? list : w.places.workspaceStatuses,
+      spaces: w.places.spaces.map((s) => (input.placeType === "space" && s.id === input.placeId ? { ...s, statuses: list } : s)),
+      folders: w.places.folders.map((f) => (input.placeType === "folder" && f.id === input.placeId ? { ...f, statuses: list } : f)),
+      projects: w.places.projects.map((p) => (input.placeType === "project" && p.id === input.placeId ? { ...p, statuses: list } : p)),
+    };
+    // Reset tasks whose status left their project's list (a project the caller can't open included: its list changed too).
+    const reset: { id: string; projectId: string }[] = [];
+    for (const p of w.data.projects) {
+      const ids = projectStatuses(after, p.id).map((s) => s.id);
+      const rows = await tx
+        .update(schema.tasks)
+        .set({ status: "todo" })
+        .where(and(eq(schema.tasks.projectId, p.id), isNull(schema.tasks.deletedAt), sql`not (${schema.tasks.status} = any(${sql.param(ids)}::text[]))`))
+        .returning({ id: schema.tasks.id });
+      reset.push(...rows.map((r) => ({ id: r.id, projectId: p.id })));
+    }
+    await tx.insert(schema.auditLog).values({
+      id: createId(),
+      workspaceId: ctx.workspaceId,
+      actorId: ctx.userId,
+      via: "session",
+      action: "statuses.set",
+      targetType: input.placeType,
+      targetId: input.placeId || ctx.workspaceId,
+      details: { from: prior ?? null, to: list, reset: reset.length },
+    });
+    if (input.placeType === "workspace") emit(ev("settings", ctx.workspaceId, "upd"), "workspace");
+    else emit(ev(input.placeType, input.placeId, "upd"), { places: [{ type: input.placeType, id: input.placeId }] });
+    for (const r of reset) emit(ev("task", r.id, "upd"), atProjects(r.projectId));
+    return { tasks: await rowsOf(tx, ctx, w, reset.map((r) => r.id)), removed: [] };
+  },
+});
+
+export const TASK_MUTATIONS = [taskCreate, taskUpdate, taskMove, taskSetParent, taskDelete, prioritySet, statusesSet];

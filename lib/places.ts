@@ -67,7 +67,7 @@ const dropProjects = (s: S, ids: Set<string>): Partial<S> => ({
  * A create is a no-op when the id is already there: a live refetch can bring it in before our own commit returns.
  */
 export const PLACE_APPLY: { [N in PlaceMutationName]: (s: S, a: PlaceArgs<N>) => S } = {
-  "space.create": (s, a) => (s.spaces.some((x) => x.id === a.id) ? s : { ...s, spaces: [...s.spaces, { id: a.id, name: a.name, position: nextPos(s.spaces) }] }),
+  "space.create": (s, a) => (s.spaces.some((x) => x.id === a.id) ? s : { ...s, spaces: [...s.spaces, { id: a.id, name: a.name, position: nextPos(s.spaces), statuses: null }] }),
   "space.rename": (s, a) => ({ ...s, spaces: s.spaces.map((x) => (x.id === a.id ? { ...x, name: a.name } : x)) }),
   "space.delete": (s, a) => {
     const folders = new Set(s.folders.filter((f) => f.spaceId === a.id).map((f) => f.id));
@@ -83,7 +83,7 @@ export const PLACE_APPLY: { [N in PlaceMutationName]: (s: S, a: PlaceArgs<N>) =>
   "folder.create": (s, a) =>
     s.folders.some((f) => f.id === a.id)
       ? s
-      : { ...s, folders: [...s.folders, { id: a.id, spaceId: a.spaceId, name: a.name, position: nextPos(s.folders.filter((f) => f.spaceId === a.spaceId)) }] },
+      : { ...s, folders: [...s.folders, { id: a.id, spaceId: a.spaceId, name: a.name, position: nextPos(s.folders.filter((f) => f.spaceId === a.spaceId)), statuses: null }] },
   "folder.rename": (s, a) => ({ ...s, folders: s.folders.map((f) => (f.id === a.id ? { ...f, name: a.name } : f)) }),
   "folder.move": (s, a) => {
     const folder = s.folders.find((f) => f.id === a.id);
@@ -112,7 +112,7 @@ export const PLACE_APPLY: { [N in PlaceMutationName]: (s: S, a: PlaceArgs<N>) =>
       ? s
       : {
           ...s,
-          projects: [...s.projects, { id: a.id, spaceId: a.spaceId, folderId: a.folderId, name: a.name, position: nextPos(s.projects.filter((p) => p.spaceId === a.spaceId)) }],
+          projects: [...s.projects, { id: a.id, spaceId: a.spaceId, folderId: a.folderId, name: a.name, position: nextPos(s.projects.filter((p) => p.spaceId === a.spaceId)), statuses: null }],
           projectStats: { ...s.projectStats, [a.id]: { tasks: 0, notes: 0 } },
         },
   "project.rename": (s, a) => ({ ...s, projects: s.projects.map((p) => (p.id === a.id ? { ...p, name: a.name } : p)) }),

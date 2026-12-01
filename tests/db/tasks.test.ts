@@ -1,0 +1,316 @@
+// Phase 5 task mutations against real Postgres and the parity seed, through
+// the real mutation route: validation, the task rows of security.md §5
+// (SEC-1, DB side: a guest outside their project, a removed user, assignee
+// rules, F18 convert-to-parent), the domain rules (status placement, depth,
+// completion and repeats, moves, delete to Trash), activity, routing of
+// events, and that the client's optimistic apply matches what the server
+// stores (implementation-plan risk 8).
+import { readFileSync } from "node:fs";
+import { makeSignature } from "better-auth/crypto";
+import { and, eq, isNull } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { closePool, getDb } from "@/db/client";
+import * as schema from "@/db/schema";
+import { deleteWorkspace, insertRows } from "@/db/seed/db";
+import { SEED_WORKSPACE_ID, seedToRows, type SeedFile } from "@/db/seed/mapping";
+import { TASK_APPLY, type TaskResult } from "@/lib/taskMutations";
+import { DEFAULT_STATUSES, type Task } from "@/lib/tasks";
+import type { Routed } from "@/server/events";
+import type { Snapshot } from "@/server/snapshot";
+
+const hasDb = !!process.env.DATABASE_URL;
+if (!hasDb && process.env.REQUIRE_DB === "1") throw new Error("REQUIRE_DB=1 but DATABASE_URL is not set");
+
+const ORIGIN = "https://tasky.test";
+Object.assign(process.env, {
+  BETTER_AUTH_URL: ORIGIN,
+  BETTER_AUTH_SECRET: "test-only-secret-0123456789abcdef0123456789abcdef",
+  GOOGLE_CLIENT_ID: "fake",
+  GOOGLE_CLIENT_SECRET: "fake",
+});
+
+const { getAuth } = await import("@/server/auth");
+const { setPublisher } = await import("@/server/events");
+const snapshotRoute = await import("@/app/api/w/[ws]/snapshot/route");
+const mutationRoute = await import("@/app/api/w/[ws]/m/[name]/route");
+
+const SLUG = "noor-studio";
+const db = () => getDb();
+// Seed projects: Website (shared with the guest), Online Store, Campaign (Noor Studio); Operations, Hiring (Internal).
+const WEBSITE = "r4x8b3nf6a";
+const STORE = "d289ftm4io";
+const CAMPAIGN = "g7t2k9cm5w";
+const OPERATIONS = "y1q6v4hd8e";
+const HIRING = "10r4763hh0";
+const INTERNAL = "d6w9m2qj4t";
+const OWNER = "demo-omar";
+const MANAGER = "demo-amina";
+const MEMBER = "demo-yusuf";
+const GUEST = "demo-ibrahim";
+// Seed tasks. Website: PLAN (top-level, To Do); DEV → PREP → INSTALL (levels 0–2);
+// WRITE (assigned to the guest) with two subtasks. Campaign: CAMPAIGN_PLAN.
+// Operations: DOCS repeats weekly, due 2026-12-01.
+const PLAN = "k3m9x2qa7d";
+const DEV = "p8w4n1zr6t";
+const PREP = "h2v7c5ye9m";
+const INSTALL = "q6t1b8ws3k";
+const LAYOUTS = "x9d4f7ja2n";
+const WRITE = "m5r2k8pv1g";
+const CAMPAIGN_PLAN = "w6e3q9kd1z";
+const DOCS = "j2p7m4xb9s";
+
+async function cookieFor(userId: string): Promise<string> {
+  const ctx = await getAuth().$context;
+  const session = await ctx.internalAdapter.createSession(userId);
+  if (!session) throw new Error(`no session for ${userId}`);
+  return `${ctx.authCookies.sessionToken.name}=${encodeURIComponent(`${session.token}.${await makeSignature(session.token, ctx.secret)}`)}`;
+}
+const params = <T>(p: T) => ({ params: Promise.resolve(p) });
+const cookies: Record<string, string> = {};
+async function call(who: string, name: string, body: unknown) {
+  const res = await mutationRoute.POST(
+    new Request(`${ORIGIN}/api/w/${SLUG}/m/${name}`, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, cookie: cookies[who] }, body: JSON.stringify(body) }),
+    params({ ws: SLUG, name }),
+  );
+  return { status: res.status, body: (await res.json()) as { ok?: boolean; result?: TaskResult; error?: string } };
+}
+async function snap(who: string): Promise<Snapshot> {
+  const res = await snapshotRoute.GET(new Request(`${ORIGIN}/api/w/${SLUG}/snapshot`, { headers: { cookie: cookies[who] } }), params({ ws: SLUG }));
+  expect(res.status).toBe(200);
+  return res.json();
+}
+const row = async (id: string) => (await db().select().from(schema.tasks).where(eq(schema.tasks.id, id)))[0];
+
+let n = 0;
+const nid = () => `zt${(n++).toString(36).padStart(8, "0")}`;
+const newTask = (over: Record<string, unknown> = {}) => ({
+  id: nid(),
+  projectId: WEBSITE,
+  parent: "",
+  name: "A new task",
+  status: "todo",
+  priority: "Normal",
+  assignee: OWNER,
+  pm: OWNER,
+  dept: "",
+  due: "",
+  start: "",
+  startTime: "",
+  time: "",
+  estimate: {},
+  repeat: null,
+  descHtml: "",
+  links: [],
+  ...over,
+});
+
+const VALID: Record<string, () => Record<string, unknown>> = {
+  "task.create": () => newTask(),
+  "task.update": () => ({ id: PLAN, patch: { name: "Renamed" } }),
+  "task.move": () => ({ id: PLAN, projectId: STORE }),
+  "task.setParent": () => ({ id: PLAN, parent: "" }),
+  "task.delete": () => ({ id: PLAN }),
+  "priority.set": () => ({ order: [PLAN], removed: [] }),
+  "statuses.set": () => ({ placeType: "project", placeId: HIRING, statuses: null }),
+};
+
+describe.skipIf(!hasDb)("Phase 5: task mutations", () => {
+  const events: Routed[] = [];
+
+  beforeAll(() => setPublisher((_ws, evs) => events.push(...evs)));
+  beforeEach(async () => {
+    const seed = JSON.parse(readFileSync("fixtures/seed.json", "utf8")) as SeedFile;
+    await deleteWorkspace(db(), SEED_WORKSPACE_ID);
+    await insertRows(db(), seedToRows(seed).rows);
+    for (const uid of [OWNER, MANAGER, MEMBER, GUEST]) cookies[uid] = await cookieFor(uid);
+    events.length = 0;
+  });
+  afterAll(async () => {
+    setPublisher(undefined);
+    await closePool();
+  });
+
+  describe("validation (SEC-4)", () => {
+    it.each(Object.keys(VALID))("%s rejects an unknown field and a missing one", async (name) => {
+      expect((await call(OWNER, name, { ...VALID[name](), extra: 1 })).status).toBe(400);
+      expect((await call(OWNER, name, {})).status).toBe(400);
+    });
+    it("refuses server-owned fields, a bad id, a blank name, an unknown priority and a bad date", async () => {
+      for (const extra of [{ createdBy: GUEST }, { completedAt: "2026-01-01" }, { outOfSprint: "x" }, { workspaceId: "other" }, { project: "Website" }]) {
+        expect((await call(OWNER, "task.create", newTask(extra))).status).toBe(400);
+      }
+      expect((await call(OWNER, "task.update", { id: PLAN, patch: { completedAt: "2026-01-01" } })).status).toBe(400);
+      expect((await call(OWNER, "task.create", newTask({ id: "Bad-Id" }))).status).toBe(400);
+      expect((await call(OWNER, "task.create", newTask({ name: "   " }))).status).toBe(400);
+      expect((await call(OWNER, "task.create", newTask({ priority: "Huge" }))).status).toBe(400);
+      expect((await call(OWNER, "task.update", { id: PLAN, patch: { due: "12/01/2026" } })).status).toBe(400);
+    });
+    it("reusing an id is a 409 id conflict (R3)", async () => {
+      const body = newTask();
+      expect((await call(OWNER, "task.create", body)).status).toBe(200);
+      expect(await call(OWNER, "task.create", body)).toMatchObject({ status: 409, body: { error: "id_conflict" } });
+    });
+  });
+
+  describe("SEC-1 task rows (DB side)", () => {
+    it("a guest works in their shared project (F24) but nowhere else, and never learns a hidden id", async () => {
+      expect((await call(GUEST, "task.create", newTask({ assignee: GUEST, pm: GUEST }))).status).toBe(200);
+      expect((await call(GUEST, "task.update", { id: PLAN, patch: { status: "progress" } })).status).toBe(200);
+      expect((await call(GUEST, "task.create", newTask({ projectId: CAMPAIGN, assignee: GUEST, pm: GUEST }))).status).toBe(403);
+      for (const [name, body] of [
+        ["task.update", { id: CAMPAIGN_PLAN, patch: { name: "x" } }],
+        ["task.delete", { id: CAMPAIGN_PLAN }],
+        ["task.move", { id: CAMPAIGN_PLAN, projectId: WEBSITE }],
+        ["task.setParent", { id: CAMPAIGN_PLAN, parent: "" }],
+      ] as const) {
+        expect(await call(GUEST, name, body)).toMatchObject({ status: 404, body: { error: "not_found" } });
+      }
+      // Moving out of their project into a hidden one is refused too.
+      expect((await call(GUEST, "task.move", { id: PLAN, projectId: CAMPAIGN })).status).toBe(403);
+      expect((await row(CAMPAIGN_PLAN)).name).toBe("Plan the autumn campaign");
+      expect((await call(GUEST, "task.delete", { id: PLAN })).status).toBe(200);
+    });
+    it("a manager taken off a project can't touch its tasks", async () => {
+      await db().insert(schema.placeAccess).values({ workspaceId: SEED_WORKSPACE_ID, placeType: "project", placeId: CAMPAIGN, userId: MANAGER, kind: "revoke" });
+      expect((await call(MANAGER, "task.update", { id: CAMPAIGN_PLAN, patch: { name: "x" } })).status).toBe(404);
+      expect((await call(MANAGER, "task.move", { id: PLAN, projectId: CAMPAIGN })).status).toBe(403);
+    });
+    it("a removed user gets 403 on every task mutation", async () => {
+      await db().update(schema.memberships).set({ status: "invited" }).where(eq(schema.memberships.userId, MEMBER));
+      for (const name of Object.keys(VALID)) expect((await call(MEMBER, name, VALID[name]())).status).toBe(403);
+    });
+    it("the assignee and manager must be active members who can open the project (TM:902-915)", async () => {
+      expect((await call(OWNER, "task.update", { id: CAMPAIGN_PLAN, patch: { assignee: GUEST } })).status).toBe(403);
+      expect((await call(OWNER, "task.create", newTask({ projectId: CAMPAIGN, pm: GUEST }))).status).toBe(403);
+      expect((await call(OWNER, "task.create", newTask({ assignee: "nobody-at-all" }))).status).toBe(403);
+      expect((await call(OWNER, "task.update", { id: PLAN, patch: { assignee: GUEST } })).status).toBe(200);
+    });
+    it("convert to a subtask needs a parent in the same project and within the level limit (F18)", async () => {
+      expect((await call(OWNER, "task.setParent", { id: PLAN, parent: CAMPAIGN_PLAN })).status).toBe(403);
+      // INSTALL is at level 2: under it PLAN would be at 3 (limit 3), but DEV's subtree (3 levels) can't go under PLAN.
+      expect((await call(OWNER, "task.setParent", { id: PLAN, parent: INSTALL })).status).toBe(200);
+      expect((await row(PLAN)).parentId).toBe(INSTALL);
+      expect(await call(OWNER, "task.setParent", { id: DEV, parent: LAYOUTS })).toMatchObject({ status: 409, body: { error: "too_deep" } });
+      // A cycle is refused the same way.
+      expect((await call(OWNER, "task.setParent", { id: DEV, parent: INSTALL })).status).toBe(409);
+      // To a parent task: checked like an edit of the task's own project.
+      expect((await call(GUEST, "task.setParent", { id: LAYOUTS, parent: "" })).status).toBe(200);
+      expect((await row(LAYOUTS)).parentId).toBeNull();
+    });
+  });
+
+  describe("domain rules", () => {
+    it("a new task with a status its project doesn't have starts in To Do; a subtask joins the parent's open sprint", async () => {
+      expect((await call(MANAGER, "statuses.set", { placeType: "project", placeId: STORE, statuses: DEFAULT_STATUSES.filter((s) => s.id !== "review") })).status).toBe(200);
+      const a = newTask({ projectId: STORE, status: "review" });
+      expect((await call(OWNER, "task.create", a)).status).toBe(200);
+      expect((await row(a.id)).status).toBe("todo");
+      const sub = newTask({ parent: DEV, status: "progress" });
+      const res = await call(OWNER, "task.create", sub);
+      expect(res.body.result?.tasks[0]).toMatchObject({ id: sub.id, sprintId: "s2m4t7xc9b", status: "progress", parent: DEV });
+      expect(await db().select().from(schema.activity).where(and(eq(schema.activity.taskId, DEV), eq(schema.activity.type, "subtask")))).toHaveLength(1);
+    });
+    it("a subtask deeper than the limit is refused", async () => {
+      const level3 = newTask({ parent: INSTALL });
+      expect((await call(OWNER, "task.create", level3)).status).toBe(200);
+      expect(await call(OWNER, "task.create", newTask({ parent: level3.id }))).toMatchObject({ status: 409, body: { error: "too_deep" } });
+    });
+    it("editing records history; an unknown status is undone", async () => {
+      expect((await call(MEMBER, "task.update", { id: PLAN, patch: { name: "  Plan it  ", priority: "Urgent", status: "nope" } })).status).toBe(200);
+      const r = await row(PLAN);
+      expect([r.name, r.priority, r.status]).toEqual(["Plan it", "Urgent", "todo"]);
+      const lines = await db().select().from(schema.activity).where(eq(schema.activity.taskId, PLAN));
+      expect(lines.map((l) => [l.type, l.from, l.to, l.actorId]).sort()).toEqual([
+        ["name", "Plan the website launch", "Plan it", MEMBER],
+        ["priority", "High", "Urgent", MEMBER],
+      ]);
+    });
+    it("completing stamps the day; a repeating task makes its next copy under the client's id", async () => {
+      expect((await call(OWNER, "task.update", { id: PLAN, patch: { status: "done" } })).status).toBe(200);
+      expect((await row(PLAN)).completedAt).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      const copyId = nid();
+      const res = await call(MANAGER, "task.update", { id: DOCS, patch: { status: "done" }, copyId });
+      expect(res.status).toBe(200);
+      const [done, copy] = [await row(DOCS), await row(copyId)];
+      expect(done).toMatchObject({ status: "done", repeat: null });
+      expect(copy).toMatchObject({ status: "todo", due: "2026-12-08", projectId: OPERATIONS, name: done.name, createdBy: MANAGER });
+      expect((copy.repeat as { done: number }).done).toBe(1);
+      expect(res.body.result?.tasks.map((t) => t.id).sort()).toEqual([DOCS, copyId].sort());
+      const types = (await db().select().from(schema.activity).where(eq(schema.activity.taskId, DOCS))).map((l) => l.type).sort();
+      expect(types).toEqual(["repeat", "status"]);
+      expect(events.map((e) => [e.event.type, e.event.id, e.event.op])).toContainEqual(["task", copyId, "new"]);
+    });
+    it("a move takes the subtasks, resets unknown statuses, replaces people who can't open the new project and routes to both projects", async () => {
+      await call(OWNER, "statuses.set", { placeType: "project", placeId: CAMPAIGN, statuses: DEFAULT_STATUSES.filter((s) => s.id !== "review") });
+      events.length = 0;
+      expect((await call(OWNER, "task.move", { id: WRITE, projectId: CAMPAIGN })).status).toBe(200);
+      const moved = await db().select().from(schema.tasks).where(eq(schema.tasks.projectId, CAMPAIGN));
+      const byId = Object.fromEntries(moved.map((t) => [t.id, t]));
+      expect(byId[WRITE]).toMatchObject({ parentId: null, assigneeId: OWNER, status: "progress" });
+      expect(byId.hhz630s6hz).toMatchObject({ parentId: WRITE, assigneeId: OWNER, status: "todo" });
+      expect(byId.i35wrk5no5).toMatchObject({ parentId: WRITE, status: "progress" });
+      const routes = events.filter((e) => e.event.id === WRITE).map((e) => e.to);
+      expect(routes).toEqual([{ places: [{ type: "project", id: WEBSITE }, { type: "project", id: CAMPAIGN }] }]);
+      expect((await db().select().from(schema.activity).where(and(eq(schema.activity.taskId, WRITE), eq(schema.activity.type, "project"))))[0]).toMatchObject({ from: WEBSITE, to: CAMPAIGN });
+    });
+    it("delete sends the task and its subtasks to Trash in one batch and out of the Priority List", async () => {
+      await call(OWNER, "priority.set", { order: [PREP, PLAN], removed: [] });
+      const res = await call(OWNER, "task.delete", { id: DEV });
+      expect(res.status).toBe(200);
+      const gone = await db().select().from(schema.tasks).where(eq(schema.tasks.deletedBatch, res.body.result!.batch!));
+      expect(gone.map((t) => t.id).sort()).toEqual(res.body.result!.removed.slice().sort());
+      expect(gone.length).toBe(6);
+      const [entry] = await db().select().from(schema.trash).where(eq(schema.trash.deletedBatch, res.body.result!.batch!));
+      expect(entry).toMatchObject({ type: "task", rootId: DEV, ownerId: OWNER, priorityIds: [PREP] });
+      const [me] = await db().select().from(schema.memberships).where(eq(schema.memberships.userId, OWNER));
+      expect(me.priorityOrder).toEqual([PLAN]);
+      expect((await snap(OWNER)).tasks[PREP]).toBeUndefined();
+    });
+    it("the Priority List keeps only tasks the caller can open", async () => {
+      expect((await call(GUEST, "priority.set", { order: [PLAN, CAMPAIGN_PLAN, "nonexistent"], removed: [CAMPAIGN_PLAN] })).status).toBe(200);
+      const [me] = await db().select().from(schema.memberships).where(eq(schema.memberships.userId, GUEST));
+      expect(me.priorityOrder).toEqual([PLAN]);
+      expect((me.prefs as { removed: string[] }).removed).toEqual([]);
+    });
+    it("status lists: owners and managers only; removed statuses send tasks to To Do; audited", async () => {
+      const list = DEFAULT_STATUSES.filter((s) => s.id !== "progress");
+      expect((await call(MEMBER, "statuses.set", { placeType: "space", placeId: INTERNAL, statuses: list })).status).toBe(403);
+      expect((await call(MEMBER, "statuses.set", { placeType: "workspace", placeId: "", statuses: list })).status).toBe(403);
+      expect((await call(MANAGER, "statuses.set", { placeType: "space", placeId: INTERNAL, statuses: DEFAULT_STATUSES.filter((s) => s.id !== "todo") })).status).toBe(400);
+      const res = await call(MANAGER, "statuses.set", { placeType: "space", placeId: INTERNAL, statuses: list });
+      expect(res.status).toBe(200);
+      const ops = await db().select().from(schema.tasks).where(and(eq(schema.tasks.projectId, OPERATIONS), isNull(schema.tasks.deletedAt)));
+      expect(ops.filter((t) => t.status === "progress")).toEqual([]);
+      expect(res.body.result!.tasks.map((t) => t.status)).toEqual(res.body.result!.tasks.map(() => "todo"));
+      expect((await row(DEV)).status).toBe("progress"); // Website (another space) is untouched
+      const [audit] = await db().select().from(schema.auditLog).where(eq(schema.auditLog.action, "statuses.set"));
+      expect(audit).toMatchObject({ actorId: MANAGER, targetType: "space", targetId: INTERNAL });
+      // Back to the inherited list.
+      expect((await call(MANAGER, "statuses.set", { placeType: "space", placeId: INTERNAL, statuses: null })).status).toBe(200);
+      expect((await snap(MANAGER)).spaces.find((s) => s.id === INTERNAL)?.statuses).toBeNull();
+    });
+  });
+
+  describe("the client's apply matches the server (risk 8)", () => {
+    const strip = (t: Task) => ({ ...t, completedAt: t.completedAt ? "day" : "" });
+    it.each([
+      ["task.create", () => newTask({ parent: DEV, status: "review", due: "2026-12-02", priority: "High" })],
+      ["task.update", () => ({ id: PLAN, patch: { name: "Renamed", due: "2026-12-04", status: "done", priority: "Low" } })],
+      ["task.update", () => ({ id: DOCS, patch: { status: "done" }, copyId: nid() })],
+      ["task.move", () => ({ id: WRITE, projectId: STORE })],
+      ["task.setParent", () => ({ id: PLAN, parent: PREP })],
+    ] as const)("%s", async (name, body) => {
+      const args = body();
+      const before = await snap(OWNER);
+      const optimistic = (TASK_APPLY[name] as (s: Snapshot, a: unknown) => Snapshot)(before, args);
+      const res = await call(OWNER, name, args);
+      expect(res.status).toBe(200);
+      const after = await snap(OWNER);
+      for (const t of res.body.result!.tasks) {
+        expect(strip(t)).toEqual(strip(after.tasks[t.id]));
+        // The move replaces people who can't open the new project: the client can't see share lists it isn't given, so the server's rows win there.
+        expect({ ...strip(optimistic.tasks[t.id]), assignee: "", pm: "" }).toEqual({ ...strip(t), assignee: "", pm: "" });
+      }
+    });
+  });
+});

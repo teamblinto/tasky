@@ -47,7 +47,7 @@ describe("place schemas", () => {
 
 describe("optimistic applies", () => {
   it("create appends at the next position", () => {
-    expect(PLACE_APPLY["space.create"](base, { id: "s3", name: "Three" }).spaces.at(-1)).toEqual({ id: "s3", name: "Three", position: 2 });
+    expect(PLACE_APPLY["space.create"](base, { id: "s3", name: "Three" }).spaces.at(-1)).toEqual({ id: "s3", name: "Three", position: 2, statuses: null });
     expect(PLACE_APPLY["project.create"](base, { id: "p5", spaceId: "s1", folderId: null, name: "E" }).projects.at(-1)).toMatchObject({ position: 3 });
   });
   it("a create whose id a live refetch already brought in changes nothing", () => {
