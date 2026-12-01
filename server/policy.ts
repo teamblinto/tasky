@@ -85,23 +85,159 @@ export function canAccessProject(role: Role, userId: string, project: ProjectPla
   return role === "guest" ? onPlace("grant") : !onPlace("revoke");
 }
 
-/** The workspace's live projects and its access rows (one read each). */
-export async function loadAccessData(workspaceId: string, db = getDb()) {
-  const projects = await db
-    .select({ id: schema.projects.id, spaceId: schema.projects.spaceId, folderId: schema.projects.folderId })
-    .from(schema.projects)
-    .where(and(eq(schema.projects.workspaceId, workspaceId), isNull(schema.projects.deletedAt)));
+export type PlaceType = AccessRow["placeType"];
+export type PlaceRef = { type: PlaceType; id: string };
+/** The workspace's live places and access rows: everything the place policy reads. */
+export type PlaceData = {
+  spaces: { id: string }[];
+  folders: { id: string; spaceId: string }[];
+  projects: ProjectPlace[];
+  access: AccessRow[];
+};
+
+/**
+ * The workspace's live places and its access rows. A project whose folder
+ * is gone (deleted, or in another space) counts as directly in its space,
+ * as in the prototype (folders.js:8-10), so a grant or revoke left on a dead
+ * folder never applies.
+ */
+export async function loadAccessData(workspaceId: string, db: Pick<ReturnType<typeof getDb>, "select"> = getDb()): Promise<PlaceData> {
+  const live = (t: typeof schema.spaces | typeof schema.folders | typeof schema.projects) => and(eq(t.workspaceId, workspaceId), isNull(t.deletedAt));
+  const spaces = await db.select({ id: schema.spaces.id }).from(schema.spaces).where(live(schema.spaces));
+  const folders = await db.select({ id: schema.folders.id, spaceId: schema.folders.spaceId }).from(schema.folders).where(live(schema.folders));
+  const spaceIds = new Set(spaces.map((s) => s.id));
+  const folderSpace = new Map(folders.filter((f) => spaceIds.has(f.spaceId)).map((f) => [f.id, f.spaceId]));
+  const projects = (
+    await db
+      .select({ id: schema.projects.id, spaceId: schema.projects.spaceId, folderId: schema.projects.folderId })
+      .from(schema.projects)
+      .where(live(schema.projects))
+  )
+    .filter((p) => spaceIds.has(p.spaceId))
+    .map((p) => ({ ...p, folderId: p.folderId && folderSpace.get(p.folderId) === p.spaceId ? p.folderId : null }));
   const access = await db
     .select({ placeType: schema.placeAccess.placeType, placeId: schema.placeAccess.placeId, userId: schema.placeAccess.userId, kind: schema.placeAccess.kind })
     .from(schema.placeAccess)
     .where(eq(schema.placeAccess.workspaceId, workspaceId));
-  return { projects, access };
+  return { spaces: spaces.filter((s) => spaceIds.has(s.id)), folders: folders.filter((f) => folderSpace.has(f.id)), projects, access };
 }
 
 /** Ids of the projects `ctx` may open (architecture.md §5.1). */
 export async function visibleProjectIds(ctx: MemberCtx, db = getDb()): Promise<Set<string>> {
   const { projects, access } = await loadAccessData(ctx.workspaceId, db);
   return new Set(projects.filter((p) => canAccessProject(ctx.role, ctx.userId, p, access)).map((p) => p.id));
+}
+
+// ---------------------------------------------------------------------------
+// Places: spaces, folders and projects (security.md §5 hierarchy rows).
+// ---------------------------------------------------------------------------
+
+/** Who acts. `null` is someone with no active membership (removed): denied everything. */
+export type Actor = { role: Role; userId: string } | null;
+
+export type PlaceAction = "view" | "create" | "rename" | "move" | "reorder" | "delete" | "share" | "favorite";
+
+const isManager = (role: Role) => role === "owner" || role === "manager";
+
+function revokedOn(actor: { userId: string }, data: PlaceData, type: PlaceType, id: string) {
+  return data.access.some((a) => a.userId === actor.userId && a.kind === "revoke" && a.placeType === type && a.placeId === id);
+}
+
+/** The projects inside a place (a project: itself). */
+function projectsIn(data: PlaceData, place: PlaceRef): ProjectPlace[] {
+  return data.projects.filter((p) => (place.type === "project" ? p.id : place.type === "folder" ? p.folderId : p.spaceId) === place.id);
+}
+
+/** The space a place is in (a space: itself), or null when the place doesn't exist. */
+function spaceOf(data: PlaceData, place: PlaceRef): string | null {
+  if (place.type === "space") return data.spaces.some((s) => s.id === place.id) ? place.id : null;
+  if (place.type === "folder") return data.folders.find((f) => f.id === place.id)?.spaceId ?? null;
+  return data.projects.find((p) => p.id === place.id)?.spaceId ?? null;
+}
+
+/**
+ * Whether `actor` sees a place (the prototype's scoped view, P:166-279): a
+ * project they can open; a folder or space holding one of those, or (not
+ * for guests) one they weren't taken off.
+ */
+export function canSeePlace(actor: Actor, place: PlaceRef, data: PlaceData): boolean {
+  if (!actor) return false;
+  const space = spaceOf(data, place);
+  if (!space) return false;
+  if (place.type === "project") return canAccessProject(actor.role, actor.userId, data.projects.find((p) => p.id === place.id)!, data.access);
+  if (projectsIn(data, place).some((p) => canAccessProject(actor.role, actor.userId, p, data.access))) return true;
+  if (actor.role === "guest") return false;
+  return !revokedOn(actor, data, "space", space) && !(place.type === "folder" && revokedOn(actor, data, "folder", place.id));
+}
+
+/**
+ * Whether an owner or manager may change a place: they see it, and (for a
+ * change that reaches every project inside, `whole`) they can open every
+ * project in it. A manager taken off a project never changes it through its
+ * folder or space (security.md §5: "not where taken off"; TM:842-855).
+ */
+function canManage(actor: Actor, place: PlaceRef, data: PlaceData, whole = false): boolean {
+  if (!actor || !isManager(actor.role) || !canSeePlace(actor, place, data)) return false;
+  return !whole || projectsIn(data, place).every((p) => canAccessProject(actor.role, actor.userId, p, data.access));
+}
+
+/**
+ * The hierarchy rows of security.md §5 as one decision. `target` is the
+ * place acted on; for "create" it is the parent (a space or folder), or
+ * null for a new space; for "move" `to` is the new parent; for "reorder"
+ * `to` is the project it moves next to.
+ *
+ * - view: canSeePlace.
+ * - create, rename, delete, move, reorder, share: owners and managers, on
+ *   places they manage; members and guests never (TM:983-986).
+ * - favorite: anyone who sees the folder or project (spaces have no
+ *   favourite, TMB:11154).
+ */
+export function canPlace(actor: Actor, action: PlaceAction, target: PlaceRef | null, data: PlaceData, to?: PlaceRef | null): boolean {
+  if (!actor) return false;
+  switch (action) {
+    case "view":
+      return !!target && canSeePlace(actor, target, data);
+    case "favorite":
+      return !!target && target.type !== "space" && canSeePlace(actor, target, data);
+    case "create":
+      if (!target) return isManager(actor.role);
+      return target.type !== "project" && canManage(actor, target, data);
+    case "rename":
+    case "share":
+      return !!target && canManage(actor, target, data);
+    case "delete":
+      // A space or folder takes (or moves) every project inside with it.
+      return !!target && canManage(actor, target, data, target.type !== "project");
+    case "move":
+      if (!target || !to || target.type === "space" || to.type === "project") return false;
+      if (target.type === "folder" && to.type !== "space") return false;
+      return canManage(actor, target, data, true) && canManage(actor, to, data);
+    case "reorder":
+      return (
+        !!target &&
+        !!to &&
+        target.type === "project" &&
+        to.type === "project" &&
+        spaceOf(data, target) === spaceOf(data, to) &&
+        canManage(actor, target, data) &&
+        canManage(actor, to, data)
+      );
+  }
+}
+
+/** A person a share list can name, with their workspace role. */
+export type SharePerson = { userId: string; role: Role };
+
+/**
+ * Whether `actor` may change `person`'s entry on a share list
+ * (TM:842-855): nobody changes the owner's or their own; only the owner
+ * changes a manager's.
+ */
+export function canChangeShareOf(actor: Actor, person: SharePerson): boolean {
+  if (!actor || !isManager(actor.role) || person.userId === actor.userId) return false;
+  if (person.role === "owner") return false;
+  return person.role !== "manager" || actor.role === "owner";
 }
 
 /** Where "/" sends a signed-in person: last workspace → onboarding → /no-access (WS:129-141). */
