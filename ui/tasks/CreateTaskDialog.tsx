@@ -110,6 +110,7 @@ export function CreateTaskDialog({ v: e }: { v: { ct: CtVals; stop: (event: Mous
                 aria-label="Description"
                 value={e.ct.desc}
                 onChange={e.ct.setDesc}
+                uploadImage={e.ct.uploadImage}
                 placeholder="Add description…"
               />
               <div className="zt-ct-chips flex flex-wrap [gap:8px]">
@@ -254,6 +255,7 @@ export function CreateTaskDialog({ v: e }: { v: { ct: CtVals; stop: (event: Mous
                     aria-label="Blocked reason"
                     value={e.ct.blockNote}
                     onChange={e.ct.setBlockNote}
+                    uploadImage={e.ct.uploadImage}
                     placeholder="What is blocking this task?"
                   />
                 </div>

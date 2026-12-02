@@ -1,14 +1,26 @@
 // The task detail read (lib/taskDetail.ts TaskDetail): the lazy task fields,
-// comments with their likes, the newest 200 history lines, logged time and
-// the subtask flags. Null for a task the caller can't open, so the route
+// comments with their likes and files, the task's attachments (metadata
+// only), the newest 200 history lines, logged time and the subtask flags. Null for a task the caller can't open, so the route
 // answers 404 and never confirms the id (security.md §6.5). Read-only.
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
-import { MAX_TASK_ACTIVITY, type TaskDetail } from "../lib/taskDetail.ts";
+import { MAX_TASK_ACTIVITY, type DetailFile, type TaskDetail } from "../lib/taskDetail.ts";
 import { canTask, loadAccessData, type MemberCtx } from "./policy.ts";
 
 type Db = Pick<ReturnType<typeof getDb>, "select">;
+
+/** Live attachments (not images inside text) of these owners, oldest first: metadata only. */
+async function filesOf(db: Db, ownerType: "task" | "comment", ownerIds: string[]): Promise<(DetailFile & { ownerId: string })[]> {
+  if (!ownerIds.length) return [];
+  const rows = await db
+    .select({ id: schema.files.id, name: schema.files.name, size: schema.files.size, type: schema.files.mime, addedBy: schema.files.uploadedBy, createdAt: schema.files.createdAt, ownerId: schema.files.ownerId })
+    .from(schema.files)
+    .where(and(eq(schema.files.ownerType, ownerType), inArray(schema.files.ownerId, ownerIds), eq(schema.files.inline, false), isNull(schema.files.deletedAt)))
+    .orderBy(asc(schema.files.createdAt), asc(schema.files.id));
+  return rows.map((r) => ({ id: r.id, name: r.name, size: r.size, type: r.type, addedBy: r.addedBy ?? "", addedOn: ms(r.createdAt), ownerId: r.ownerId }));
+}
+const fileOut = (f: DetailFile & { ownerId: string }): DetailFile => ({ id: f.id, name: f.name, size: f.size, type: f.type, addedBy: f.addedBy, addedOn: f.addedOn });
 
 const ms = (d: Date | string | null) => (d ? new Date(d).getTime() : 0);
 
@@ -43,6 +55,8 @@ export async function loadTaskDetail(db: Db = getDb(), ctx: MemberCtx, taskId: s
         .where(inArray(schema.commentLikes.commentId, comments.map((c) => c.id)))
         .orderBy(asc(schema.commentLikes.createdAt))
     : [];
+  const attachments = await filesOf(db, "task", [t.id]);
+  const commentFiles = await filesOf(db, "comment", comments.map((c) => c.id));
   const activity = (
     await db
       .select()
@@ -81,7 +95,9 @@ export async function loadTaskDetail(db: Db = getDb(), ctx: MemberCtx, taskId: s
       createdAt: ms(c.createdAt),
       edited: !!c.editedAt,
       likes: likes.filter((l) => l.commentId === c.id).map((l) => l.userId),
+      files: commentFiles.filter((f) => f.ownerId === c.id).map(fileOut),
     })),
+    attachments: attachments.map(fileOut),
     activity: activity.map((a) => ({ id: a.id, actor: a.actorId ?? "", type: a.type, from: a.from, to: a.to, sub: a.subId ?? "", at: ms(a.at) })),
     subFlags: Object.fromEntries(kids.map((k) => [k.id, { desc: !!k.desc, links: !!k.links }])),
   };

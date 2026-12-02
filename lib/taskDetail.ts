@@ -12,6 +12,9 @@ import { ID_PATTERN } from "./ids.ts";
 import { richTextToPlain } from "./richText.ts";
 import type { Mutation } from "./store.ts";
 
+/** A file's metadata (the bytes are at /api/files/<id>, lib/files.ts fileUrl). */
+export type DetailFile = { id: string; name: string; size: number; type: string; addedBy: string; addedOn: number };
+
 export type DetailComment = {
   id: string;
   /** The author's user id ("" when the account is gone). */
@@ -25,6 +28,8 @@ export type DetailComment = {
   edited: boolean;
   /** Who liked it, oldest first. */
   likes: string[];
+  /** Its attachments (not the images inside its text), oldest first. */
+  files: DetailFile[];
 };
 
 /** One task history line (model/history.js; the `activity` table). */
@@ -36,6 +41,8 @@ export type TaskDetail = {
   desc: string;
   blockNote: string;
   links: { url: string; title: string }[];
+  /** The task's attachments, oldest first. */
+  attachments: DetailFile[];
   /** The manager's estimate (model/managerTime.js). */
   pmEstimate: string;
   createdBy: string;
@@ -75,6 +82,10 @@ export const DETAIL_SCHEMAS = {
   "task.setLinks": z.object({ id: ref, links: z.array(link).max(50) }).strict(),
   /** The manager's own estimate ("2h", "" to clear): the manager, or an owner or manager role. */
   "task.setPmEstimate": z.object({ id: ref, pmEstimate: z.string().max(40) }).strict(),
+  /** Remove an attachment (soft, in a batch): anyone who can edit its task or comment. */
+  "file.remove": z.object({ id: ref }).strict(),
+  /** Bring a removed batch back (Undo, Phase 13). */
+  "file.restore": z.object({ batch: ref }).strict(),
 } as const;
 
 export type DetailMutationName = keyof typeof DETAIL_SCHEMAS;
@@ -120,7 +131,7 @@ export function detailApply(me: string, now: () => number = Date.now): { [N in D
               ...d,
               comments: [
                 ...d.comments,
-                { id: a.id, author: me, replyTo: a.replyTo && d.comments.some((c) => c.id === a.replyTo) ? a.replyTo : "", html: a.html, createdAt: now(), edited: false, likes: [] },
+                { id: a.id, author: me, replyTo: a.replyTo && d.comments.some((c) => c.id === a.replyTo) ? a.replyTo : "", html: a.html, createdAt: now(), edited: false, likes: [], files: [] },
               ],
             },
       ),
@@ -131,6 +142,19 @@ export function detailApply(me: string, now: () => number = Date.now): { [N in D
     "task.setText": (s, a) => withDetail(s, a.id, (d) => ({ ...d, [a.field]: a.html })),
     "task.setLinks": (s, a) => withDetail(s, a.id, (d) => ({ ...d, links: a.links })),
     "task.setPmEstimate": (s, a) => withDetail(s, a.id, (d) => ({ ...d, pmEstimate: a.pmEstimate.trim() })),
+    "file.remove": (s, a) => {
+      const details = Object.fromEntries(
+        Object.entries(s.details ?? {}).map(([k, d]) => [
+          k,
+          d.attachments.some((f) => f.id === a.id) || d.comments.some((c) => c.files.some((f) => f.id === a.id))
+            ? { ...d, attachments: d.attachments.filter((f) => f.id !== a.id), comments: d.comments.map((c) => ({ ...c, files: c.files.filter((f) => f.id !== a.id) })) }
+            : d,
+        ]),
+      );
+      return s.details ? { ...s, details } : s;
+    },
+    // What comes back is the server's to say: the result's detail.
+    "file.restore": (s) => s,
   };
 }
 

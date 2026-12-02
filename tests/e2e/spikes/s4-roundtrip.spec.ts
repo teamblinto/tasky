@@ -13,13 +13,11 @@ import { expect, test, type Page } from "@playwright/test";
 import { sanitizeRichHtml, toRichHtml } from "../../../lib/richText";
 
 type Win = Window & { __s4: (html: string[]) => string[] };
-
-const PNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 const FIXTURES = [
   "<h1>One</h1><h2>Two</h2><h3>Three</h3><h4>Four</h4><p>Text with <b>bold</b>, <i>italic</i>, <u>under</u>, <s>strike</s>, <strike>old</strike> and <code>code</code>.</p>",
   '<ul><li>Bullet</li><li>Second</li></ul><ol><li>First</li><li>Next</li></ol><ul class="zt-check"><li data-done="1">Done</li><li>Open</li></ul>',
   "<blockquote>A quote with <em>style</em></blockquote><pre>const a = 1;\n  indented\n\nend</pre><hr><p>Line one<br>line two</p>",
-  '<p>See <a href="https://example.com/a?b=1&amp;c=2">the doc</a> or <a href="mailto:hi@example.com">mail</a>.</p><p><img src="https://example.com/x.png" alt="Shot" width="120" height="80"> and <img src="' + PNG + '" alt=""></p>',
+  '<p>See <a href="https://example.com/a?b=1&amp;c=2">the doc</a> or <a href="mailto:hi@example.com">mail</a>.</p><p><img src="/api/files/abcde12345" alt="Shot" width="120" height="80"> and <img src="/api/files/fghij67890" alt=""></p>',
   '<p data-align="center">Centred</p><h2 data-align="right" data-indent="2">Right</h2><p data-indent="3">Indented</p><ul data-align="center"><li>Item</li></ul><blockquote data-indent="1">Q</blockquote><pre data-align="right">x</pre>',
   '<p>Hi <span data-mention-uid="demo-yusuf" contenteditable="false" class="zt-mention">@Yusuf Khan</span>&nbsp;there</p><p><a href="javascript:alert(1)">bad</a><script>alert(1)</script></p>',
 ];

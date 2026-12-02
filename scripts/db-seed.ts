@@ -9,8 +9,9 @@
 // Production never sets it.
 import { readFileSync } from "node:fs";
 import { closePool, getDb } from "../db/client.ts";
-import { deleteWorkspace, insertRows } from "../db/seed/db.ts";
+import { deleteWorkspace, insertRows, uploadSeedFiles } from "../db/seed/db.ts";
 import { SEED_WORKSPACE_ID, seedToRows, type SeedFile } from "../db/seed/mapping.ts";
+import { storage } from "../server/bucket.ts";
 
 if (process.env.TASKY_DEPLOYED === "1" && process.env.TASKY_ALLOW_SEED !== "1") {
   console.error("db-seed: refusing to seed a deployed database without TASKY_ALLOW_SEED=1 (preview only)");
@@ -22,16 +23,20 @@ const file = args.find((a) => !a.startsWith("--")) ?? "fixtures/seed.json";
 const reset = args.includes("--reset");
 
 const seed = JSON.parse(readFileSync(file, "utf8")) as SeedFile;
-const { rows, skippedImages } = seedToRows(seed);
+// With a bucket (S3_*), the seed's data-URL images and attachments become
+// files (R7); without one, they're skipped and reported, as in Phase 1.
+const files = !!storage();
+const { rows, skippedImages, uploads } = seedToRows(seed, { files });
 const db = getDb();
 try {
   if (reset) await deleteWorkspace(db, SEED_WORKSPACE_ID);
+  await uploadSeedFiles(uploads);
   await insertRows(db, rows);
   const counts = Object.fromEntries(Object.entries(rows).map(([k, v]) => [k, v.length]).filter(([, n]) => n));
   console.log(JSON.stringify({ seeded: file, workspace: SEED_WORKSPACE_ID, counts }));
-  // R7: data-URL images never go into new columns. With no bucket wired yet
-  // (Phase 7), any found are skipped and listed here.
-  console.log(JSON.stringify({ skippedDataUrlImages: skippedImages.length, skipped: skippedImages }));
+  // R7: data URLs never go into new columns. Without a bucket, or when a
+  // file isn't allowed (type, size), they're skipped and listed here.
+  console.log(JSON.stringify({ bucket: files, uploadedFiles: uploads.length, skippedDataUrls: skippedImages.length, skipped: skippedImages }));
 } finally {
   await closePool();
 }

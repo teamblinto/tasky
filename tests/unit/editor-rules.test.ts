@@ -2,7 +2,7 @@
 // lib/richTextBehavior.js: link popup validation (RTB:1734-1741) and what a
 // paste becomes (RTB:2340-2370), the slash filter and shortcut labels.
 import { describe, expect, it } from "vitest";
-import { linkFromInput, pastedContent, shortcutLabel, slashFilter } from "@/lib/richTextEditing";
+import { dataUrlBlob, linkFromInput, pastedContent, pastedDataImages, shortcutLabel, slashFilter } from "@/lib/richTextEditing";
 
 describe("link popup address", () => {
   it("adds https:// when there is no scheme", () => {
@@ -37,10 +37,17 @@ describe("Markdown paste", () => {
       html: '<a target="_blank" rel="noopener noreferrer">x</a> <a href="https://ok.test" target="_blank" rel="noopener noreferrer">https://ok.test</a>',
     });
   });
-  it("pasted HTML is sanitised; only embedded images within 1 MiB stay", () => {
+  it("pasted HTML is sanitised; only our own images stay, embedded ones are taken out to upload (R7)", () => {
     const png = "data:image/png;base64,AAAA";
-    const out = pastedContent(`<p onclick="x()">a<script>b</script><img src="https://web.test/x.png"><img src="${png}"></p>`, "a", null);
-    expect(out).toEqual({ html: `<p>a<img src="${png}" alt="" /></p>` });
+    const html = `<p onclick="x()">a<script>b</script><img src="https://web.test/x.png"><img src="${png}"><img src="/api/files/abcde12345"></p>`;
+    expect(pastedContent(html, "a", null)).toEqual({ html: '<p>a<img src="/api/files/abcde12345" alt="" /></p>' });
+    expect(pastedDataImages(html)).toEqual([png]);
+    // Over the prototype's 1 MiB, or not an allowed type: left out.
+    const big = `data:image/png;base64,${"A".repeat(1024 * 1024)}`;
+    expect(pastedDataImages(`<img src="${big}"><img src='data:image/svg+xml;base64,PHN2Zz4='><img alt=x src=${png}>`)).toEqual([png]);
+    expect(dataUrlBlob(png)?.type).toBe("image/png");
+    expect(dataUrlBlob(png)?.size).toBe(3);
+    expect(dataUrlBlob("data:text/html;base64,AAAA")).toBeNull();
   });
   it("in a code block it is plain text; in inline code, one line", () => {
     expect(pastedContent("<b>x</b>", "a\r\nb", "pre")).toEqual({ text: "a\nb" });

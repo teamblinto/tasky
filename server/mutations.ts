@@ -11,6 +11,7 @@ import { defineMutation, type MutationDef } from "./mutation.ts";
 import { PLACE_MUTATIONS } from "./places.ts";
 import { TASK_MUTATIONS } from "./tasks.ts";
 import { COMMENT_MUTATIONS } from "./comments.ts";
+import { FILE_MUTATIONS } from "./files.ts";
 import { HttpError } from "./policy.ts";
 
 const isTimeZone = (tz: string) => {
@@ -70,5 +71,5 @@ const workspaceCreate = defineMutation({
 });
 
 export const MUTATIONS: Readonly<Record<string, MutationDef>> = Object.fromEntries(
-  [workspaceVisit, workspaceCreate, ...PLACE_MUTATIONS, ...TASK_MUTATIONS, ...COMMENT_MUTATIONS].map((m) => [m.name, m as unknown as MutationDef]),
+  [workspaceVisit, workspaceCreate, ...PLACE_MUTATIONS, ...TASK_MUTATIONS, ...COMMENT_MUTATIONS, ...FILE_MUTATIONS].map((m) => [m.name, m as unknown as MutationDef]),
 );

@@ -33,6 +33,7 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { SyncNotice } from "./SyncNotice";
 import type { Shell } from "./types";
 import { UnsavedChangesDialog, type LeaveRequest } from "./UnsavedChangesDialog";
+import { uploadFile, type FileDeps } from "@/ui/files";
 import { PAGE_TITLES, shellValues, type UiState } from "./viewModel";
 
 const ROLE_LABELS = { owner: "Owner", manager: "Manager", member: "Member", guest: "Guest" } as const;
@@ -151,6 +152,8 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       textDraftError: "",
       cDrafts: {},
       cReply: null,
+      cFiles: {},
+      cNext: {},
       cmEdit: null,
     };
     return new Store<Snapshot, UiState>(snapshot, ui, httpTransport(slug, tab));
@@ -478,12 +481,14 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
    */
   const mutateTask = useCallback(
     (m: Parameters<typeof store.mutate>[0]) =>
-      void store.mutate(m).then((ok) => {
+      store.mutate(m).then((ok) => {
         const open = store.getView().ui.detailId;
         if (ok && open && store.getView().server.details?.[open]) void loadDetail(open);
+        return ok;
       }),
     [store, loadDetail],
   );
+  const files = useMemo<FileDeps>(() => ({ upload: (target, body, name) => uploadFile(slug, tab, target, body, name), reloadDetail: loadDetail }), [slug, tab, loadDetail]);
   const acts = useMemo(() => taskActs(() => store.getView().server, mutateTask), [store, mutateTask]);
   const [drafts] = useState(() =>
     textDrafts({ getUi: () => store.getView().ui, setUi: (patch) => store.setUi(patch), getServer: () => store.getView().server, acts: taskActs(() => store.getView().server, mutateTask), mutate: (m) => void store.mutate(m) }),
@@ -531,8 +536,9 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         drafts,
         setTaskLinks: (id, links) => void store.mutate(detailMutation(store.getView().server.me.id, "task.setLinks", { id, links })),
         openTask,
+        files,
       }),
-    [view.server, ui, acts, store, taskAnchor, drag, refs, slug, confirmLeave, openPage, unsavedApi, drafts, openTask],
+    [view.server, ui, acts, store, taskAnchor, drag, refs, slug, confirmLeave, openPage, unsavedApi, drafts, openTask, files],
   );
   const v: Omit<Shell, "mobileNav"> = {
     ...base,

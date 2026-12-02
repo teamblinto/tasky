@@ -1,8 +1,9 @@
 // Writes seed rows into Postgres in one transaction, and reads them back.
 import { asc, eq } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import { putObject } from "../../server/bucket.ts";
 import * as schema from "../schema.ts";
-import type { Rows } from "./mapping.ts";
+import type { Rows, SeedUpload } from "./mapping.ts";
 
 type Db = NodePgDatabase<typeof schema>;
 
@@ -63,6 +64,14 @@ export async function insertRows(db: Db, rows: Rows): Promise<void> {
       }
     }
   });
+}
+
+/** Puts the seed's files in the bucket (seedToRows with `files`). Overwrites: the keys are the seed's own. */
+export async function uploadSeedFiles(uploads: readonly SeedUpload[]): Promise<void> {
+  for (const u of uploads) {
+    const bytes = Buffer.from(u.data, "base64");
+    await putObject(u.key, bytes, bytes.length, u.mime);
+  }
 }
 
 /** Every row that belongs to one workspace (and its users), for export. */

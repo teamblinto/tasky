@@ -57,8 +57,14 @@ const commentCreate = defineMutation({
     const task = await loadTask(tx, ctx, w, input.taskId);
     allow(ctx, w, "create", task.projectId);
     const html = cleanHtml(input.html);
-    // Files-only comments arrive with Phase 7; until then a comment needs text.
-    if (!html) throw new HttpError(400, "empty");
+    // Its attachments were uploaded first, under this id (server/files.ts: a
+    // pending owner is the uploader's alone). A comment may be files only.
+    const files = await tx
+      .select({ name: schema.files.name })
+      .from(schema.files)
+      .where(and(eq(schema.files.ownerType, "comment"), eq(schema.files.ownerId, input.id), eq(schema.files.uploadedBy, ctx.userId), eq(schema.files.inline, false), isNull(schema.files.deletedAt)))
+      .orderBy(schema.files.createdAt);
+    if (!html && !files.length) throw new HttpError(400, "empty");
     let replyTo: { id: string; authorId: string | null } | undefined;
     if (input.replyTo) {
       [replyTo] = await tx
@@ -78,7 +84,7 @@ const commentCreate = defineMutation({
 
     // Notifications (TaskyModel.js:1390-1425), one per person at most.
     const notify = await notifier(tx, ctx, w.data, emit);
-    const text = commentNoteText(html);
+    const text = commentNoteText(html, files);
     const base = { taskId: task.id, projectId: task.projectId, text, commentId: input.id };
     const active = [...w.roles.keys()];
     const people = active.length ? await tx.select({ uid: schema.user.id, name: schema.user.name }).from(schema.user).where(inArray(schema.user.id, active)) : [];

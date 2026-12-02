@@ -13,8 +13,21 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type HTMLAttribute
 import { createPortal } from "react-dom";
 import { filterMentionPeople, findMentionQuery } from "@/lib/mentions";
 import { isRichTextEmpty, toRichHtml } from "@/lib/richText";
-import { pastedContent } from "@/lib/richTextEditing";
-import { editorBlurred, editorKey as ownKey, insertImages, installEditorBehavior, markTouched, onSelection, popupKey, registerEditor, slashTyped, slashUpdate } from "./behavior";
+import { dataUrlBlob, pastedContent, pastedDataImages } from "@/lib/richTextEditing";
+import {
+  editorBlurred,
+  editorKey as ownKey,
+  insertImages,
+  installEditorBehavior,
+  markTouched,
+  onSelection,
+  popupKey,
+  registerEditor,
+  registerImageUpload,
+  slashTyped,
+  slashUpdate,
+  type ImageUpload,
+} from "./behavior";
 import { popoverPosition } from "./position";
 import { editorExtensions } from "./schema";
 import "./editor.css";
@@ -44,6 +57,8 @@ type Props = Omit<HTMLAttributes<HTMLDivElement>, "onChange" | "onKeyDown" | "on
   readOnly?: boolean;
   /** People the @ list offers (comment editors only, R6). */
   mentions?: MentionPerson[];
+  /** Where pasted, dropped and picked images are uploaded (R7); without it the editor takes none. */
+  uploadImage?: ImageUpload;
   "data-rte"?: string;
 };
 
@@ -60,17 +75,17 @@ function docEmpty(doc: PMNode): boolean {
 
 type MentionMenu = { people: MentionPerson[]; left: number; top: number; from: number; to: number };
 
-export function Editor({ value = "", onChange, onKeyDown, onBlur, placeholder, autoFocus, editorKey, id, className = "", mentions, readOnly = false, ...rest }: Props) {
+export function Editor({ value = "", onChange, onKeyDown, onBlur, placeholder, autoFocus, editorKey, id, className = "", mentions, uploadImage, readOnly = false, ...rest }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const editor = useRef<TEditor | null>(null);
   const last = useRef(value);
   const [menu, setMenu] = useState<MentionMenu | null>(null);
   const [active, setActive] = useState(0);
   const listId = useId();
-  const props = useRef({ onChange, onKeyDown, onBlur, mentions, readOnly, placeholder, className, id, rest });
+  const props = useRef({ onChange, onKeyDown, onBlur, mentions, uploadImage, readOnly, placeholder, className, id, rest });
   const ui = useRef({ menu, active });
   useLayoutEffect(() => {
-    props.current = { onChange, onKeyDown, onBlur, mentions, readOnly, placeholder, className, id, rest };
+    props.current = { onChange, onKeyDown, onBlur, mentions, uploadImage, readOnly, placeholder, className, id, rest };
     ui.current = { menu, active };
   });
 
@@ -208,6 +223,7 @@ export function Editor({ value = "", onChange, onKeyDown, onBlur, placeholder, a
       },
     });
     registerEditor(ed.view.dom, ed);
+    registerImageUpload(ed, () => props.current.uploadImage);
     editor.current = ed;
     return () => {
       editorBlurred(ed);
@@ -331,4 +347,12 @@ function paste(ed: TEditor, html: string, text: string) {
   const out = pastedContent(html, plain, inCode);
   if ("text" in out) ed.chain().focus().insertContent({ type: "text", text: out.text }).run();
   else if (out.html) ed.chain().focus().insertContent(out.html, { parseOptions: { preserveWhitespace: false } }).run();
+  // Embedded images in pasted HTML are uploaded, then go where the paste ended (R7).
+  if (!inCode && html) {
+    const files = pastedDataImages(html).flatMap((src) => {
+      const blob = dataUrlBlob(src);
+      return blob ? [new File([blob], `image.${blob.type.slice(6)}`, { type: blob.type })] : [];
+    });
+    if (files.length) insertImages(ed, files, ed.state.selection.to);
+  }
 }

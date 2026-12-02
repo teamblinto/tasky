@@ -935,6 +935,7 @@ Blocked reason
                         aria-label="Blocked reason"
                         value={e.dt.blockNote}
                         onChange={e.dt.setBlockNote}
+                        uploadImage={e.dt.uploadDescImage}
                         onBlur={e.dt.saveBlockNote}
                         readOnly={e.dt.readOnly}
                         placeholder="What is blocking this task?"
@@ -956,6 +957,7 @@ Blocked reason
                     aria-label="Description"
                     value={e.dt.desc}
                     onChange={e.dt.setDesc}
+                    uploadImage={e.dt.uploadDescImage}
                     onBlur={e.dt.saveDesc}
                     readOnly={e.dt.readOnly}
                     placeholder="Add details, links or notes…"
@@ -1697,6 +1699,7 @@ Add link
                                   className="min-h-[64px] zt-valin w-full box-border [border:1px_solid_#0091FF] [border-radius:8px] [padding:10px_12px] font-sans [font-size:14px] [line-height:21px] [color:#111827]  outline-none [background:#FFFFFF]"
                                   value={i.editText}
                                   onChange={i.setEdit}
+                                  uploadImage={e.dt.uploadEditImage}
                                   onKeyDown={i.editKey}
                                   aria-label="Edit comment"
                                   autoFocus={true}
@@ -1778,6 +1781,7 @@ Add link
                       aria-label="Write a comment"
                       placeholder="Write a comment…"
                       value={e.dt.draft}
+                      uploadImage={e.dt.uploadCommentImage}
                       onChange={e.dt.typeDraft}
                       readOnly={e.dt.readOnly}
                       onKeyDown={(ev) => {

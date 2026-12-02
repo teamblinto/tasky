@@ -7,6 +7,7 @@
 import type { ChangeEvent, KeyboardEvent, MouseEvent } from "react";
 import { formatDate, formatDateTime } from "@/lib/dateFormat";
 import { estimateMinutes, formatDuration, parseDurationMinutes, parseEstimateInput } from "@/lib/estimates";
+import { attachmentKind, fileSizeLabel, fileUrl } from "@/lib/files";
 import { createId } from "@/lib/ids";
 import { repeatDraft, repeatLong, repeatShort } from "@/lib/repeat";
 import { isRichTextEmpty, toRichHtml } from "@/lib/richText";
@@ -22,6 +23,7 @@ import {
   showsActivity,
   type ActivityIcon,
   type DetailArgs,
+  type DetailFile,
   type DetailMutationName,
   type TaskDetail,
 } from "@/lib/taskDetail";
@@ -29,6 +31,7 @@ import { DEFAULT_STATUSES, inSprintDates, subtaskLevelLimit, subtreeDepth, taskL
 import type { Snapshot } from "@/server/snapshot";
 import { openRichTextToolbar, type MentionPerson } from "@/ui/editor/Editor";
 import type { TaskMenu, UiState } from "@/ui/shell/viewModel";
+import { pendingFiles, type PendingFile } from "@/ui/files";
 import { PRIORITY_COLORS } from "@/ui/palette";
 import type { DialogValues } from "./dialogValues";
 import type { TaskDeps } from "./taskValues";
@@ -104,6 +107,12 @@ export function focusComposer(selector: string) {
 }
 
 const COMPOSER = '[data-rte="dt-comment"]';
+
+/** A sent comment's file (TaskyModel.js:2467-2471 fileRow): images get a thumbnail. */
+const fileRow = (f: DetailFile) => {
+  const url = fileUrl(f.id);
+  return { id: f.id, name: f.name, sizeLabel: fileSizeLabel(f.size), kind: attachmentKind(f.type, f.name), url, thumb: /^image\//.test(f.type) ? url : "" };
+};
 const OUT_OF_SPRINT = "out";
 
 export function detailValues(
@@ -440,7 +449,7 @@ export function detailValues(
       ...relativeTime(c.createdAt, now, fullDate),
       text: c.html,
       hasText: !isRichTextEmpty(c.html),
-      files: [] as never[],
+      files: c.files.map(fileRow),
       anchor,
       editing,
       notEditing: !editing,
@@ -536,13 +545,50 @@ export function detailValues(
     d.setUi({ cReply: null });
     focusComposer(COMPOSER);
   };
+  /** The id the next comment here will have: its images and files upload under it first (R3). */
+  const nextCommentId = () => {
+    const now = d.getUi();
+    const known = now.cNext[id];
+    if (known) return known;
+    const fresh = createId();
+    d.setUi({ cNext: { ...now.cNext, [id]: fresh } });
+    return fresh;
+  };
+  const pending = ui.cFiles[id] ?? [];
+  const setPending = (list: PendingFile[]) => {
+    const all = { ...d.getUi().cFiles };
+    if (list.length) all[id] = list;
+    else delete all[id];
+    d.setUi({ cFiles: all });
+  };
+  const addFiles = (files: FileList | File[]) => {
+    const added = pendingFiles(files);
+    if (added.length) setPending([...(d.getUi().cFiles[id] ?? []), ...added]);
+  };
+  /** Sends the comment: its files upload first, under its id, then the comment (a files-only one too). */
   const send = () => {
     const nowUi = d.getUi();
     const text = nowUi.cDrafts[id] ?? "";
-    if (isRichTextEmpty(text)) return;
+    const files = nowUi.cFiles[id] ?? [];
+    if (isRichTextEmpty(text) && !files.length) return;
     const r = nowUi.cReply && nowUi.cReply.taskId === id && d.getServer().details?.[id]?.comments.some((c) => c.id === nowUi.cReply!.id) ? nowUi.cReply.id : undefined;
-    act("comment.create", { id: createId(), taskId: id, html: toRichHtml(text), ...(r ? { replyTo: r } : {}) });
-    d.setUi({ cDrafts: { ...nowUi.cDrafts, [id]: "" }, cReply: nowUi.cReply && nowUi.cReply.taskId === id ? null : nowUi.cReply });
+    const cid = nextCommentId();
+    const nextUi = d.getUi();
+    const rest = { ...nextUi.cFiles };
+    delete rest[id];
+    d.setUi({ cDrafts: { ...nextUi.cDrafts, [id]: "" }, cFiles: rest, cNext: { ...nextUi.cNext, [id]: createId() }, cReply: nextUi.cReply && nextUi.cReply.taskId === id ? null : nextUi.cReply });
+    const create = () => act("comment.create", { id: cid, taskId: id, html: toRichHtml(text), ...(r ? { replyTo: r } : {}) });
+    if (!files.length || !d.files) return create();
+    const up = d.files;
+    void (async () => {
+      for (const f of files) {
+        if (await up.upload({ ownerType: "comment", ownerId: cid }, f.file, f.name)) continue;
+        // Refused or offline: the draft and its files come back, nothing is sent.
+        const back = d.getUi();
+        return d.setUi({ cDrafts: { ...back.cDrafts, [id]: back.cDrafts[id] || text }, cFiles: { ...back.cFiles, [id]: [...files, ...(back.cFiles[id] ?? [])] } });
+      }
+      create();
+    })();
   };
 
   // ---- Estimate (2.4.1) and manager time (managerTime.js) -----------------------------------
@@ -613,6 +659,7 @@ export function detailValues(
   const blockValue = d.drafts.value(id, "blockNote", detail?.blockNote ?? "");
   const lk = helpers.linkForm(`dt:${id}`);
   const links = detail?.links ?? [];
+  const attachments = detail?.attachments ?? [];
   const mentionPeople: MentionPerson[] = (server.projectMembers[task.projectId] ?? [])
     .map((uid) => server.people.find((p) => p.id === uid))
     .filter((p): p is NonNullable<typeof p> => !!p)
@@ -795,10 +842,24 @@ export function detailValues(
     links: links.map((l, i) => helpers.linkRow(`dt:${id}`, i, l)),
     hasLinks: links.length > 0,
     linkCount: links.length || "",
-    // Files arrive with Phase 7 (differences.md #26).
-    attachments: [] as never[],
-    attachmentCount: "",
-    attach: () => undefined,
+    attachments: attachments.map((f) => ({ ...f, url: fileUrl(f.id), sizeLabel: fileSizeLabel(f.size), remove: () => act("file.remove", { id: f.id }) })),
+    attachmentCount: attachments.length || "",
+    attach: (e: ChangeEvent<HTMLInputElement>) => {
+      const picked = pendingFiles(e.target.files ?? []);
+      e.target.value = "";
+      const up = d.files;
+      if (!picked.length || !up) return;
+      void (async () => {
+        for (const f of picked) await up.upload({ ownerType: "task", ownerId: id }, f.file, f.name);
+        await up.reloadDetail(id);
+      })();
+    },
+    /** Images in the description or the Blocked reason (R7). */
+    uploadDescImage: (body: Blob, name: string) => d.files?.upload({ ownerType: "taskdesc", ownerId: id, inline: true }, body, name) ?? Promise.resolve(null),
+    /** Images in the composer, under the next comment's id. */
+    uploadCommentImage: (body: Blob, name: string) => d.files?.upload({ ownerType: "comment", ownerId: nextCommentId(), inline: true }, body, name) ?? Promise.resolve(null),
+    /** Images in a comment being edited: its author's. */
+    uploadEditImage: (body: Blob, name: string) => (cmEdit ? (d.files?.upload({ ownerType: "comment", ownerId: cmEdit.cid, inline: true }, body, name) ?? Promise.resolve(null)) : Promise.resolve(null)),
 
     // Activity.
     createdLabel: creator ? `${creator.name} created this task` : "Task created",
@@ -828,16 +889,25 @@ export function detailValues(
       stop(e);
       send();
     },
-    sendBg: isRichTextEmpty(draft) ? "#9CC7EA" : "#0070C9",
+    sendBg: isRichTextEmpty(draft) && !pending.length ? "#9CC7EA" : "#0070C9",
     replying: replyAt >= 0,
     replyWho: replyAt >= 0 ? ctx.person(comments[replyAt].author)[0] : "",
     replySnippet: replyAt >= 0 ? commentSnippet(comments[replyAt].html) : "",
     cancelReply,
-    // Composer files arrive with Phase 7.
-    pendingFiles: [] as never[],
-    addFiles: () => undefined,
+    pendingFiles: pending.map((f) => ({
+      ...f,
+      sizeLabel: fileSizeLabel(f.size),
+      kind: attachmentKind(f.type, f.name),
+      remove: (e?: Ev) => {
+        stop(e);
+        setPending((d.getUi().cFiles[id] ?? []).filter((g) => g.id !== f.id));
+      },
+    })),
+    addFiles,
     attachFiles: (e: ChangeEvent<HTMLInputElement>) => {
+      const files = [...(e.target.files ?? [])];
       e.target.value = "";
+      addFiles(files);
     },
   };
   return { dt, convertTask, cmm, cf, canConvert };

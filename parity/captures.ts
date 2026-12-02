@@ -29,7 +29,7 @@ export type Capture = {
   /** Text that must be visible before the capture (both apps). */
   waitForText?: string;
   /** Data in both apps (tests/e2e/parity/fixtures.ts). Omitted: whatever is loaded. */
-  fixture?: "seed" | "empty" | "empty-2ws";
+  fixture?: "seed" | "empty" | "empty-2ws" | "files";
   /**
    * Compare only these elements (one screenshot each) instead of the page.
    * The shell rows use it: the content area is a later phase's page.
@@ -86,7 +86,11 @@ export type CaptureAction =
   | "detail-convert"
   | "detail-format-toolbar"
   | "detail-slash-menu"
-  | "detail-mention";
+  | "detail-mention"
+  // Phase 7: files.
+  | "files-details"
+  | "files-activity"
+  | "files-lightbox";
 
 const ALL_ROLES: Persona[] = ["owner", "manager", "member", "guest"];
 const ALL_VIEWPORTS: ViewportName[] = ["desktop", "laptop", "phone"];
@@ -316,7 +320,37 @@ export const CAPTURES: Capture[] = [
   ...placeStates(),
   ...taskStates(),
   ...detailStates(),
+  ...fileStates(),
 ];
+
+/**
+ * Phase 7: files, on the "files" fixture (fixtures/files.ts): Website
+ * Development with two attachments, and a newest comment holding an image
+ * in its text and an image and a PDF attached. Every role can open it.
+ */
+function fileStates(): Capture[] {
+  const comment = `#comment-task-${DEV}-2`;
+  const row = (state: string, extra: Partial<Capture> = {}): Capture => ({
+    id: "task-detail",
+    phase: 7,
+    route: { prototype: `/noor-studio/tasks/${DEV}`, app: `/noor-studio/tasks/${DEV}` },
+    roles: ALL_ROLES,
+    viewports: ALL_VIEWPORTS,
+    state,
+    fixture: "files",
+    waitForText: "Your workspace",
+    regions: [DETAIL],
+    ...extra,
+  });
+  return [
+    // The task's Attachments list (Details).
+    row("attachments", { action: "files-details" }),
+    // The comment: its text with an image, its image thumbnail and its PDF card.
+    row("comment-files", { action: "files-activity", regions: [DETAIL, comment] }),
+    // The image viewer, opened from the comment's thumbnail.
+    row("lightbox", { id: "image-lightbox", action: "files-lightbox", regions: ["[data-zt-lightbox]"] }),
+  ];
+}
 
 /**
  * Phase 6: task detail on the seed, opened from its link (/tasks/{id}, over

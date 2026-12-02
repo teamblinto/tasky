@@ -581,6 +581,8 @@ export const files = pgTable(
     uploadedBy: text("uploaded_by").references(() => user.id, { onDelete: "set null" }),
     ownerType: fileOwnerTypeEnum("owner_type").notNull(),
     ownerId: text("owner_id").notNull(),
+    /** An image inside the owner's text (a comment's), not one of its attachments. */
+    inline: boolean("inline").notNull().default(false),
     ...deletable(),
     createdAt: createdAt(),
   },

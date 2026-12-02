@@ -1,8 +1,10 @@
 // Rich text for comments, notes and descriptions: the sanitiser allow-list,
 // Markdown import and plain-text extraction. Port of the prototype's
-// lib/richText.js; outputs are equal on the same inputs (tested against it).
+// lib/richText.js; outputs are equal on the same inputs (tested against it),
+// except image sources (R7: safeImageSrc).
 // The DOM-only helper (isRichTextNodeEmpty) moves with the editor in Phase 8.
 import sanitizeHtml from "sanitize-html";
+import { FILE_SRC } from "./files.ts";
 
 /** http(s) and mailto links only, with no spaces or control characters; else "". */
 export function safeUrl(value: unknown): string {
@@ -11,15 +13,13 @@ export function safeUrl(value: unknown): string {
 }
 
 /**
- * Image sources: data URLs (png, jpeg, gif or webp only), or https; else "".
- * Phase 7 (R7) stops new content using data URLs; the sanitiser keeps the
- * prototype's behaviour until then.
+ * Image sources: only our own file route, `/api/files/<id>` (R7, security.md
+ * F19); else "". The prototype also kept data URLs and any https image (a
+ * tracking pixel): both are dropped, so no `data:` image is stored again.
  */
 export function safeImageSrc(value: unknown): string {
   const src = String(value || "").trim();
-  if (/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(src)) return src;
-  if (/^https:/i.test(src) && !/[\u0000- ]/.test(src)) return src;
-  return "";
+  return FILE_SRC.test(src) ? src : "";
 }
 
 const ALIGNABLE_TAGS = new Set(["p", "h1", "h2", "h3", "h4", "ul", "ol", "li", "blockquote", "pre"]);
@@ -44,7 +44,8 @@ export function sanitizeRichHtml(html: unknown): string {
       img: ["src", "alt", "width", "height"],
     },
     allowedSchemes: ["http", "https", "mailto"],
-    allowedSchemesByTag: { img: ["data", "https"] },
+    // Image sources are relative (/api/files/<id>); safeImageSrc decides.
+    allowedSchemesByTag: { img: [] },
     allowProtocolRelative: false,
     exclusiveFilter: (frame) => frame.tag === "img" && !frame.attribs.src,
     parseStyleAttributes: false,
