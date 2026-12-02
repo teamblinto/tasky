@@ -131,7 +131,8 @@ test.describe("local-mode editor", () => {
     await expect(bar).toBeVisible();
     await bar.getByRole("button", { name: /^Bold/ }).click();
     await expect(editor(page).locator("strong")).toHaveText("Hello world");
-    // Escape hides the selection toolbar; then the caret's line through the + button.
+    // Escape hides the selection toolbar (the key goes to the editor); then the caret's line through the + button.
+    await expect(editor(page)).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(bar).toHaveCount(0);
     await page.keyboard.press("End");

@@ -76,7 +76,17 @@ export type CaptureAction =
   | "date-picker"
   | "create-dialog"
   | "status-editor-space"
-  | "status-editor-project";
+  | "status-editor-project"
+  // Phase 6: task detail, its menus, the convert dialog and the comment editor's popups.
+  | "detail-from-dashboard"
+  | "detail-task-menu"
+  | "detail-subtask-menu"
+  | "detail-link-menu"
+  | "detail-comment-menu"
+  | "detail-convert"
+  | "detail-format-toolbar"
+  | "detail-slash-menu"
+  | "detail-mention";
 
 const ALL_ROLES: Persona[] = ["owner", "manager", "member", "guest"];
 const ALL_VIEWPORTS: ViewportName[] = ["desktop", "laptop", "phone"];
@@ -86,6 +96,13 @@ const MANAGERS: Persona[] = ["owner", "manager"];
 /** Seed ids (fixtures/seed.json): the Noor Studio space and its Website project. */
 const NOOR = "s3n7c1vk8p";
 const WEBSITE = "r4x8b3nf6a";
+/** Phase 6 seed tasks (task detail states). */
+const DETAIL = ".zt-task-detail";
+const DEV = "p8w4n1zr6t"; // Website Development: description, subtasks, comments, history
+const BLOCKED = "fllnd7l6ln"; // Map redirects from the old site: Blocked, with a reason
+const LINKED = "z7c3h6tq4w"; // Review homepage design: a link
+const DONE_SUB = "r5pzzcslw2"; // Build the contact form: a done subtask with a description
+const REPEAT = "j2p7m4xb9s"; // Operations: a weekly repeat (not shared with the guest)
 
 /** Phase 3 menu and dialog states: the popover or dialog, and the sidebar under it. */
 function placeStates(): Capture[] {
@@ -298,4 +315,44 @@ export const CAPTURES: Capture[] = [
   },
   ...placeStates(),
   ...taskStates(),
+  ...detailStates(),
 ];
+
+/**
+ * Phase 6: task detail on the seed, opened from its link (/tasks/{id}, over
+ * My Tasks) or from the Dashboard (a modal). They compare the panel, and the
+ * menu, dialog or popup open over it. The guest opens Website tasks only; a
+ * task elsewhere is the dashboard for them in both apps.
+ */
+function detailStates(): Capture[] {
+  const row = (state: string, task: string, extra: Partial<Capture> = {}): Capture => ({
+    id: "task-detail",
+    phase: 6,
+    route: { prototype: `/noor-studio/tasks/${task}`, app: `/noor-studio/tasks/${task}` },
+    roles: ALL_ROLES,
+    viewports: ALL_VIEWPORTS,
+    state,
+    fixture: "seed",
+    waitForText: "Your workspace",
+    regions: [DETAIL],
+    ...extra,
+  });
+  const popup = (id: string, state: CaptureAction, task: string, region: string, extra: Partial<Capture> = {}) =>
+    row(state, task, { id, action: state, regions: [DETAIL, region], ...extra });
+  return [
+    row("default", DEV),
+    row("blocked", BLOCKED),
+    row("links", LINKED),
+    row("done-subtask", DONE_SUB),
+    row("repeat", REPEAT, { roles: ["owner", "manager", "member"] }),
+    row("modal", DEV, { route: { prototype: "/noor-studio/dashboard", app: "/noor-studio/dashboard" }, action: "detail-from-dashboard" }),
+    popup("task-detail-menu", "detail-task-menu", DEV, '[role="menu"][aria-label="Task options"]'),
+    popup("task-detail-menu", "detail-subtask-menu", DEV, '[role="menu"][aria-label="Task options"]'),
+    popup("task-detail-menu", "detail-link-menu", LINKED, '[role="menu"]'),
+    popup("task-detail-menu", "detail-comment-menu", DEV, '[role="menu"][aria-label="Comment options"]'),
+    popup("convert-dialog", "detail-convert", DEV, '[aria-labelledby="task-convert-title"]'),
+    popup("comment-editor", "detail-format-toolbar", DEV, ".zt-fbar"),
+    popup("comment-editor", "detail-slash-menu", DEV, ".zt-slash"),
+    popup("comment-editor", "detail-mention", DEV, '[role="listbox"][aria-label="Mention a workspace member"]'),
+  ];
+}
