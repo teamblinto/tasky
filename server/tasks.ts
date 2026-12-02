@@ -530,8 +530,9 @@ async function detailResult(tx: Tx, ctx: MemberCtx, taskId: string): Promise<Det
 }
 
 /**
- * The description or the Blocked reason (TDV:909-951, committed from a
- * draft on blur or after 30 s). Sanitised here (security.md §6.6); a reason
+ * The Blocked reason (TDV:909-951, committed from a draft on blur or after
+ * 30 s). The description is a collaborative document since Phase 8 and is
+ * written only through /api/collab (architecture.md §7). Sanitised here (security.md §6.6); a reason
  * is kept for a Blocked task only. No history line (history.js records
  * neither). Emits: task upd.
  */
@@ -544,11 +545,8 @@ const taskSetText = defineMutation({
     const t = await loadTask(tx, ctx, w, input.id);
     allowTask(ctx, w, "edit", t.projectId);
     const html = sanitizeRichHtml(input.html);
-    if (input.field === "desc") await tx.update(schema.tasks).set({ descHtml: html, descText: richTextToPlain(html) }).where(eq(schema.tasks.id, t.id));
-    else {
-      if (t.status !== "blocked") throw new HttpError(409, "not_blocked");
-      await tx.update(schema.tasks).set({ blockNoteHtml: html || null }).where(eq(schema.tasks.id, t.id));
-    }
+    if (t.status !== "blocked") throw new HttpError(409, "not_blocked");
+    await tx.update(schema.tasks).set({ blockNoteHtml: html || null }).where(eq(schema.tasks.id, t.id));
     emit(ev("task", t.id, "upd"), atProjects(t.projectId));
     return detailResult(tx, ctx, t.id);
   },

@@ -8,6 +8,7 @@ import type { ChangeEvent, KeyboardEvent, MouseEvent } from "react";
 import { formatDate, formatDateTime } from "@/lib/dateFormat";
 import { estimateMinutes, formatDuration, parseDurationMinutes, parseEstimateInput } from "@/lib/estimates";
 import { attachmentKind, fileSizeLabel, fileUrl } from "@/lib/files";
+import { docName } from "@/lib/docNames";
 import { createId } from "@/lib/ids";
 import { repeatDraft, repeatLong, repeatShort } from "@/lib/repeat";
 import { isRichTextEmpty, toRichHtml } from "@/lib/richText";
@@ -58,7 +59,8 @@ export type DetailDeps = TaskDeps & {
   };
 };
 export type DraftSource = { dirty: () => boolean; save: () => unknown; discard: () => void };
-export type TextField = "name" | "desc" | "blockNote";
+/** Fields edited as drafts; the description is collaborative (Phase 8). */
+export type TextField = "name" | "blockNote";
 
 /** The status a task moves to with the arrow (`jl`, TMB:2651-2657): the next in the list; Blocked → To Do; none after Complete. */
 export function nextStatus(list: { id: string }[], status: string): string | null {
@@ -655,7 +657,6 @@ export function detailValues(
         };
 
   const nameValue = d.drafts.value(id, "name", task.name);
-  const descValue = d.drafts.value(id, "desc", detail?.desc ?? "");
   const blockValue = d.drafts.value(id, "blockNote", detail?.blockNote ?? "");
   const lk = helpers.linkForm(`dt:${id}`);
   const links = detail?.links ?? [];
@@ -787,9 +788,11 @@ export function detailValues(
     blockNote: blockValue,
     setBlockNote: (html: string) => d.drafts.edit(id, "blockNote", html),
     saveBlockNote: () => d.drafts.commit(`${id}:blockNote`),
-    desc: descValue,
-    setDesc: (html: string) => d.drafts.edit(id, "desc", html),
-    saveDesc: () => d.drafts.commit(`${id}:desc`),
+    // The description is a shared document (architecture.md §7): its stored
+    // HTML shows until the document syncs; edits go through the collab
+    // socket, not a draft.
+    desc: detail?.desc ?? "",
+    descDoc: docName(server.workspace.id, "task", id),
 
     // Subtasks.
     subs,

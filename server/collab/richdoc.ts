@@ -448,3 +448,32 @@ export function deriveFromUpdate(update: Uint8Array): Derived {
     doc.destroy();
   }
 }
+
+/**
+ * Removes every image whose source isn't one of our files (`/api/files/<id>`,
+ * safeImageSrc) from the live document, in one transaction with `origin`,
+ * so the removal reaches every client too. "Never `data:` in a Y.Doc"
+ * (security.md F19, R7): editors only insert uploaded images, so this only
+ * fires for a crafted update. Returns how many were removed.
+ */
+export function dropUnsafeImages(doc: Y.Doc, origin: unknown): number {
+  const bad: Y.XmlElement[] = [];
+  const walk = (node: Y.XmlFragment | Y.XmlElement) => {
+    for (const child of node.toArray()) {
+      if (!(child instanceof Y.XmlElement)) continue;
+      if (child.nodeName === "image" && !safeImageSrc(child.getAttribute("src") ?? "")) bad.push(child);
+      else walk(child);
+    }
+  };
+  walk(doc.getXmlFragment(DOC_FIELD));
+  if (!bad.length) return 0;
+  doc.transact(() => {
+    for (const el of bad) {
+      const parent = el.parent as Y.XmlFragment | Y.XmlElement | null;
+      if (!parent) continue;
+      const i = parent.toArray().indexOf(el);
+      if (i >= 0) parent.delete(i, 1);
+    }
+  }, origin);
+  return bad.length;
+}

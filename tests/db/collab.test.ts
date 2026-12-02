@@ -40,7 +40,7 @@ Object.assign(process.env, {
 const { getAuth } = await import("@/server/auth");
 const { setPublisher } = await import("@/server/events");
 const { createCollab, CLOSE } = await import("@/server/collab/server");
-const { docName } = await import("@/server/collab/names");
+const { docName } = await import("@/lib/docNames");
 const { deriveFromUpdate, DOC_FIELD } = await import("@/server/collab/richdoc");
 const mutationRoute = await import("@/app/api/w/[ws]/m/[name]/route");
 
@@ -207,6 +207,27 @@ describe.skipIf(!hasDb)("Phase 8: the collaboration server (S3, SEC-10…15)", (
     expect(deriveFromUpdate(after.descYdoc!).html).toBe(after.descHtml);
     const projectId = before.projectId;
     expect(events).toContainEqual({ event: { type: "task", id: WEB_TASK, op: "upd" }, to: { places: [{ type: "project", id: projectId }] } });
+  });
+
+  it("no data: URL in any Y.Doc: an image that isn't one of our files is removed at store, for every client too", async () => {
+    const c = connect(inst, OWNER, docName(WS, "task", WEB_TASK));
+    await c.synced;
+    const p = new Y.XmlElement("paragraph");
+    const bad = new Y.XmlElement("image");
+    bad.setAttribute("src", "data:image/png;base64,iVBORw0KGgo=");
+    const ok = new Y.XmlElement("image");
+    ok.setAttribute("src", "/api/files/abcdefghij");
+    const t = new Y.XmlText();
+    t.insert(0, "with images");
+    p.insert(0, [t, bad, ok]);
+    const frag = c.doc.getXmlFragment(DOC_FIELD);
+    frag.insert(frag.length, [p]);
+    await until(async () => (await taskRow(WEB_TASK)).descText.includes("with images"));
+    await inst.collab.idle();
+    const row = await taskRow(WEB_TASK);
+    expect(Buffer.from(row.descYdoc!).toString("latin1")).not.toContain("data:");
+    expect(row.descHtml).toContain('src="/api/files/abcdefghij"');
+    await until(() => !Buffer.from(Y.encodeStateAsUpdate(c.doc)).toString("latin1").includes("data:image"));
   });
 
   it("a personal note's store records who edited it and tells only its owner", async () => {

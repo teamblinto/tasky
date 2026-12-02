@@ -385,9 +385,11 @@ describe.skipIf(!hasDb || !hasS3)("Phase 7: files (SEC-19)", () => {
       const [edited] = await db().select().from(schema.comments).where(eq(schema.comments.id, "zcinline01"));
       expect(edited.html).toBe("<p>b</p>");
 
-      expect((await call(OWNER, "task.setText", { id: DEV, field: "desc", html: `<p>d<img src="${DATA}"></p>` })).status).toBe(200);
-      const [t] = await db().select({ descHtml: schema.tasks.descHtml }).from(schema.tasks).where(eq(schema.tasks.id, DEV));
-      expect(t.descHtml).not.toMatch(/data:/);
+      // The description is collaborative since Phase 8 (no data: URL in any Y.Doc: tests/e2e/collab); the Blocked reason still goes through task.setText.
+      await call(OWNER, "task.update", { id: DEV, patch: { status: "blocked" } });
+      expect((await call(OWNER, "task.setText", { id: DEV, field: "blockNote", html: `<p>d<img src="${DATA}"></p>` })).status).toBe(200);
+      const [t] = await db().select({ blockNoteHtml: schema.tasks.blockNoteHtml }).from(schema.tasks).where(eq(schema.tasks.id, DEV));
+      expect(t.blockNoteHtml).not.toMatch(/data:/);
     });
   });
 });

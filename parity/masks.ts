@@ -16,6 +16,13 @@ export type Mask = {
 
 export const MASKS: Mask[] = [
   {
+    capture: "*",
+    // Remote carets and selections in shared documents; the prototype has no collaboration.
+    selector: ".collaboration-carets__caret, .collaboration-carets__selection",
+    reason: "new-ui",
+    note: "O8 default: other people's carets in a shared note or description, new UI pending design sign-off (differences.md #36).",
+  },
+  {
     capture: "shell",
     // Prototype: the demo AccountSwitcher; new app: the profile control.
     selector: ".demo-account-switcher, [data-profile-control]",

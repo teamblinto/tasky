@@ -13,3 +13,30 @@
 .zt-rte li > p {
   margin: 0;
 }
+
+/* Remote carets (architecture.md §7.5, O8; new UI pending design sign-off):
+   a 2 px caret in the person's avatar colour with an 11 px first-name label,
+   and their selection tinted at about 20%. */
+.zt-rte .collaboration-carets__caret {
+  position: relative;
+  margin-left: -1px;
+  margin-right: -1px;
+  border-left: 2px solid;
+  word-break: normal;
+  pointer-events: none;
+}
+.zt-rte .collaboration-carets__label {
+  position: absolute;
+  left: -2px;
+  top: -16px;
+  padding: 0 4px;
+  border-radius: 3px 3px 3px 0;
+  font-family: Inter, system-ui, sans-serif;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 15px;
+  font-style: normal;
+  white-space: nowrap;
+  color: #ffffff;
+  user-select: none;
+}

@@ -135,10 +135,12 @@ const InlineImage = Image.extend({
   },
 }).configure({ inline: true, allowBase64: true });
 
-export function editorExtensions(): Extensions {
+export function editorExtensions({ collab = false }: { collab?: boolean } = {}): Extensions {
   return [
     StarterKit.configure({
       heading: { levels: [1, 2, 3, 4] },
+      // Collab mode: Collaboration's Y.UndoManager undoes only your own changes (§7.6).
+      ...(collab ? { undoRedo: false as const } : {}),
       blockquote: false,
       codeBlock: false,
       strike: false,

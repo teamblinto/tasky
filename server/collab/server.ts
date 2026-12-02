@@ -33,9 +33,9 @@ import { publish, type Route } from "../events.ts";
 import { logLine } from "../log.ts";
 import { appOrigin } from "../mutation.ts";
 import { docAccess, loadAccessData, type DocAccess, type DocTarget, type PlaceData, type Role } from "../policy.ts";
-import { parseDocName, type DocRef } from "./names.ts";
+import { parseDocName, type DocRef } from "../../lib/docNames.ts";
 import { setRevoker, type RevokeSpec } from "./revoke.ts";
-import { deriveFromYDoc, htmlToYUpdate } from "./richdoc.ts";
+import { deriveFromYDoc, dropUnsafeImages, htmlToYUpdate } from "./richdoc.ts";
 
 export const LIMITS = {
   /** WebSocket frame (crossws/ws maxPayload). */
@@ -316,6 +316,8 @@ export async function createCollab(options: CollabOptions = {}): Promise<Collab>
       // Another process may have stored edits this one hasn't seen (deploy overlap):
       // merge them in first, so neither overwrites the other.
       if (row.ydoc) Y.applyUpdate(document, row.ydoc, { source: "local", skipStoreHooks: true });
+      const dropped = dropUnsafeImages(document, { source: "local", skipStoreHooks: true });
+      if (dropped) logLine({ level: "warn", msg: "removed images that aren't our files", type: ref.type, count: dropped });
       const state = Y.encodeStateAsUpdate(document);
       if (state.length > LIMITS.maxDoc) {
         oversize = true;
