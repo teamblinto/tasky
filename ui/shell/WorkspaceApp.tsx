@@ -17,6 +17,8 @@ import type { Snapshot } from "@/server/snapshot";
 import { placeValues } from "@/ui/places/placeValues";
 import { taskActs } from "@/ui/tasks/taskActs";
 import { taskValues } from "@/ui/tasks/taskValues";
+import { ctDirty, newCtDraft } from "@/ui/tasks/dialogValues";
+import { sedDirty } from "@/ui/places/statusEditorValues";
 import { todayIso } from "@/lib/dates";
 import { useModalFocus } from "@/ui/hooks/useModalFocus";
 import { ImageLightbox } from "@/ui/ImageLightbox";
@@ -118,6 +120,13 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       searchOpen: false,
       searchQuery: "",
       shortcutsOpen: false,
+      ct: null,
+      ctTried: false,
+      ctBase: null,
+      lk: null,
+      lkEdit: null,
+      dp: { view: { y: 2000, m: 0 }, timeOpen: false, rpOpen: false, rpDraft: null, rpDD: null },
+      sed: null,
     };
     return new Store<Snapshot, UiState>(snapshot, ui, httpTransport(slug, tab));
   });
@@ -206,10 +215,19 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   useEffect(() => {
     leaveRef.current = leaveRequest;
   });
+  /**
+   * Changes not saved yet: mutations the server hasn't confirmed, an open
+   * Create task draft with something in it, or edits in the status editor
+   * (drafts.js sources, `_ct` and `sed`).
+   */
+  const unsaved = useCallback(() => {
+    const now = store.getView().ui;
+    return store.hasUnsaved() || ctDirty(now) || sedDirty(now.sed);
+  }, [store]);
   /** Runs `action` now, or asks first when changes aren't saved yet. Priority 2: leaving the page. */
   const confirmLeave = useCallback(
     (action: () => void, priority = 2) => {
-      if (!store.hasUnsaved()) {
+      if (!unsaved()) {
         action();
         return true;
       }
@@ -218,7 +236,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       setLeaveRequest({ action, priority, busy: false, error: "" });
       return false;
     },
-    [store],
+    [unsaved],
   );
 
   // ---- URL <-> open page (TaskyDemo.jsx:199-252; S7) --------------------
@@ -270,7 +288,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         return;
       }
       const target = splitWorkspacePath(new URL(e.destination.url).pathname).workspace;
-      if (target === slug || !store.hasUnsaved()) return;
+      if (target === slug || !unsaved()) return;
       e.preventDefault();
       const key = e.destination.key;
       confirmLeave(() => {
@@ -280,19 +298,19 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     };
     nav.addEventListener("navigate", onNavigate);
     return () => nav.removeEventListener("navigate", onNavigate);
-  }, [slug, store, confirmLeave]);
+  }, [slug, unsaved, confirmLeave]);
 
   // Closing or reloading the tab with unsaved changes: the browser asks.
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
-      if (store.hasUnsaved()) {
+      if (unsaved()) {
         event.preventDefault();
         event.returnValue = "";
       }
     };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [store]);
+  }, [unsaved]);
 
   const stay = () => {
     if (leaveRef.current?.busy) return;
@@ -305,9 +323,26 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     if (!request || request.busy) return;
     if (!save) {
       store.discard();
+      // The dialogs' drafts go too (DraftManager.discard).
+      store.setUi({ ct: null, ctBase: null, ctTried: false, lk: null, lkEdit: null, sed: null, menu: null });
       setLeaveRequest(null);
       request.action();
       return;
+    }
+    // Save runs the dialogs' own Create / Save first; one that can't (a
+    // missing name or project) stays open with its errors.
+    const now = store.getView().ui;
+    if (ctDirty(now) && !latest.current.v.createTask()) {
+      setLeaveRequest(null);
+      return;
+    }
+    if (sedDirty(store.getView().ui.sed)) {
+      const sed = latest.current.v.sed;
+      if (!sed.open || sed.saveOff) {
+        setLeaveRequest(null);
+        return;
+      }
+      sed.save();
     }
     setLeaveRequest({ ...request, busy: true, error: "" });
     if (await store.retry()) {
@@ -360,6 +395,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   const acts = useMemo(() => taskActs(() => store.getView().server, (m) => void store.mutate(m)), [store]);
   const [taskAnchor, setTaskAnchor] = useState<HTMLElement | null>(null);
   const [drag] = useState<{ current: { src: "prio" | "mine"; id: string } | null }>(() => ({ current: null }));
+  const [refs] = useState<{ date: HTMLElement | null; ctProj: HTMLElement | null }>(() => ({ date: null, ctProj: null }));
   const tasks = useMemo(
     () =>
       taskValues(view.server, ui, {
@@ -370,10 +406,11 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         anchor: taskAnchor,
         setAnchor: setTaskAnchor,
         drag,
+        refs,
         workspaceSlug: slug,
         today: todayIso(),
       }),
-    [view.server, ui, acts, store, taskAnchor, drag, slug],
+    [view.server, ui, acts, store, taskAnchor, drag, refs, slug],
   );
   const v: Omit<Shell, "mobileNav"> = {
     ...base,
@@ -409,8 +446,13 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     toggleSidebar: () => store.setUi((s) => ({ collapsed: !s.collapsed })),
     toggleFavSec: () => store.setUi((s) => ({ favSecOpen: !s.favSecOpen })),
     toggleWsSec: () => store.setUi((s) => ({ wsSecOpen: !s.wsSecOpen })),
-    // Create task arrives with Phase 5.
-    openCreate: () => undefined,
+    // Create task (`NE`, TMB:6727): a new draft, on a project page in that project.
+    openCreate: () => {
+      const s = store.getView();
+      if (!shellValues(s.server, s.ui).canCreateTask) return;
+      const draft = newCtDraft(s.server, s.ui.page === "project" && s.ui.projectId ? s.ui.projectId : "");
+      store.setUi({ ct: draft, ctBase: JSON.stringify(draft), ctTried: false, menu: null, lk: null, lkEdit: null });
+    },
     openShortcuts,
     closeMenus: () => {
       if (store.getView().ui.menu) store.setUi({ menu: null });
@@ -451,8 +493,10 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         if (s.shortcutsOpen) store.setUi({ shortcutsOpen: false });
         else if (s.menu) store.setUi({ menu: null });
         else if (s.searchOpen) store.setUi({ searchOpen: false });
+        else if (s.sed) store.setUi({ sed: null });
         else if (s.spx) store.setUi({ spx: null });
         else if (s.projectShare) store.setUi({ projectShare: null });
+        else if (s.ct) store.setUi({ ct: null, ctBase: null, ctTried: false, lk: null, lkEdit: null });
         else closed = false;
         if (closed) event.preventDefault();
       }
@@ -473,7 +517,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     let gAt = 0;
     const overlay = (): "other" | null => {
       const s = store.getView().ui;
-      if (s.shortcutsOpen || s.menu || s.searchOpen || s.spx || [...document.querySelectorAll('[role="menu"], [role="listbox"]')].some(isShown)) return "other";
+      if (s.shortcutsOpen || s.menu || s.searchOpen || s.spx || s.sed || s.ct || [...document.querySelectorAll('[role="menu"], [role="listbox"]')].some(isShown)) return "other";
       return [...document.querySelectorAll('[aria-modal="true"], [role="dialog"], [role="alertdialog"]')].some(isShown) ? "other" : null;
     };
     const onKey = (event: KeyboardEvent) => {
@@ -513,7 +557,11 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         focusSearch();
         store.setUi({ searchOpen: true, menu: null });
       } else if (k === "c") {
-        if (shell.canCreateTask) shell.openCreate();
+        if (shell.canCreateTask) {
+          // Not typed into the dialog's name field, which takes focus at once.
+          event.preventDefault();
+          shell.openCreate();
+        }
       } else if (k === "n") {
         // New note (Phase 8 opens the composer): the Notes page.
         event.preventDefault();

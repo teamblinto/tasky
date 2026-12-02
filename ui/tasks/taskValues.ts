@@ -24,6 +24,7 @@ import {
 } from "@/lib/selectors/tasks";
 import { createId } from "@/lib/ids";
 import { formatDate } from "@/lib/dateFormat";
+import { monthGrid } from "@/lib/dates";
 import type { Task } from "@/lib/tasks";
 import type { Snapshot } from "@/server/snapshot";
 import type { TaskMenu, UiState } from "@/ui/shell/viewModel";
@@ -31,6 +32,7 @@ import { PRIORITY_COLORS } from "@/ui/palette";
 import type { DashboardVals, MineGroup, MmVals, PriorityRow, SmVals } from "./dashTypes";
 import type { FlDay, FlVals, FpOption, FpVals, OptMenuVals } from "./filterTypes";
 import type { MtGroup, MtRow, MtVals } from "./mtTypes";
+import { dialogValues } from "./dialogValues";
 import type { TaskActs } from "./taskActs";
 
 type Ev = { stopPropagation?: () => void; preventDefault?: () => void } | undefined | null;
@@ -49,6 +51,8 @@ export type TaskDeps = {
   setAnchor: (el: HTMLElement | null) => void;
   /** Drag source, set synchronously on dragstart (the prototype's `t._drag`). */
   drag: { current: { src: "prio" | "mine"; id: string } | null };
+  /** The chips the date picker and the Create task project menu open from (taskDateAnchor, createProjectAnchor). */
+  refs: { date: HTMLElement | null; ctProj: HTMLElement | null };
   workspaceSlug: string;
   today: string;
 };
@@ -81,8 +85,8 @@ export function taskValues(server: Snapshot, ui: UiState, d: TaskDeps) {
     stop(e);
     toggleMenu({ type: "field", field, id }, (m) => m.type === "field" && m.field === field && m.id === id, e.currentTarget as HTMLElement);
   };
-  // The due-date picker is Phase 5 E (DatePickerPopover).
-  const openDue = () => (e: MouseEvent) => stop(e);
+  const dv = dialogValues(server, ui, d, ctx, openField);
+  const openDue = (id: string) => dv.openDate(id, "due");
   // Task detail is Phase 6: opening a task does nothing yet (differences.md #24).
   const openTask = () => undefined;
 
@@ -154,7 +158,7 @@ export function taskValues(server: Snapshot, ui: UiState, d: TaskDeps) {
         );
       },
       openPrio: openField(r.id, "priority"),
-      openDue: openDue(),
+      openDue: openDue(r.id),
       openAssignee: openField(r.id, "assignee"),
       openDept: openField(r.id, "dept"),
     });
@@ -318,7 +322,7 @@ export function taskValues(server: Snapshot, ui: UiState, d: TaskDeps) {
       newPrio: openField("_mtnew", "priority"),
       newPrioLabel: draft.priority,
       newPrioColor: prioColor(draft.priority),
-      newDue: openDue(),
+      newDue: openDue("_mtnew"),
       newHasDue: !!draft.due,
       newNoDue: !draft.due,
       newDueLabel: draft.due ? ctx.dateLabel(draft.due) + (draft.time ? ", " + ctx.timeLabel(draft.time) : "") : "",
@@ -374,18 +378,13 @@ export function taskValues(server: Snapshot, ui: UiState, d: TaskDeps) {
   };
   const anchorDay = f.from || d.today;
   const view = ui.fView ?? { y: +anchorDay.slice(0, 4), m: +anchorDay.slice(5, 7) - 1 };
-  const first = new Date(Date.UTC(view.y, view.m, 1));
-  const start = new Date(Date.UTC(view.y, view.m, 1 - ((first.getUTCDay() + 6) % 7)));
-  const days: FlDay[] = Array.from({ length: 42 }, (_, i) => {
-    const day = new Date(start.getTime() + i * 86400000);
-    const iso = day.toISOString().slice(0, 10);
-    const inMonth = day.getUTCMonth() === view.m;
+  const days: FlDay[] = monthGrid(view.y, view.m).map(({ iso, day, inMonth }) => {
     const isFrom = iso === f.from;
     const isTo = !!f.to && iso === f.to;
     const between = !!f.from && !!f.to && iso > f.from && iso < f.to;
     const end = isFrom || isTo;
     return {
-      label: day.getUTCDate(),
+      label: day,
       iso,
       sel: calField === "to" ? isTo : isFrom,
       today: iso === d.today,
@@ -564,13 +563,18 @@ export function taskValues(server: Snapshot, ui: UiState, d: TaskDeps) {
   const fieldTask: (Pick<Task, "status" | "priority" | "assignee" | "pm" | "dept" | "projectId"> & { id: string }) | null = fMenuField
     ? fMenuField.id === "_mtnew"
       ? { id: "_mtnew", status: "todo", priority: ui.mtDraftTask.priority, assignee: ui.mtDraftTask.assignee, pm: server.me.id, dept: "", projectId: ui.projectId ?? "" }
-      : (server.tasks[fMenuField.id] ?? null)
+      : fMenuField.id === "_ct"
+        ? ui.ct && { id: "_ct", status: ui.ct.status, priority: ui.ct.priority, assignee: ui.ct.assignee, pm: ui.ct.pm, dept: ui.ct.dept, projectId: ui.ct.projectId }
+        : (server.tasks[fMenuField.id] ?? null)
     : null;
   if (fMenuField && fieldTask) {
     const field = fMenuField.field;
     const set = (patch: Partial<Task>) => {
       if (fieldTask.id === "_mtnew") d.setUi({ mtDraftTask: { ...d.getUi().mtDraftTask, ...(patch as object) }, menu: null });
-      else {
+      else if (fieldTask.id === "_ct") {
+        const ct = d.getUi().ct;
+        if (ct) d.setUi({ ct: { ...ct, ...(patch as object) }, menu: null });
+      } else {
         d.acts.update(fieldTask.id, patch as Record<string, string>);
         closeMenu();
       }
@@ -598,7 +602,7 @@ export function taskValues(server: Snapshot, ui: UiState, d: TaskDeps) {
       showTitle: field !== "assignee" && field !== "pm",
       anchor: d.anchor,
       key: `${fieldTask.id}:${field}`,
-      placement: "auto",
+      placement: fieldTask.id === "_ct" ? "above" : "auto",
       title: { status: "Status", priority: "Priority", assignee: "Assignee", pm: "Manager", dept: "Department" }[field],
       options,
     };
@@ -748,7 +752,7 @@ export function taskValues(server: Snapshot, ui: UiState, d: TaskDeps) {
     };
   }
 
-  return { mt, fl, fp, sm, mm, ...dashboardValues(ui, d, dash, openField, openDue, menu) };
+  return { mt, fl, fp, sm, mm, dp: dv.dp, ct: dv.ct, lkm: dv.lkm, createTask: dv.createTask, ...dashboardValues(ui, d, dash, openField, openDue, menu) };
 }
 
 /** The Dashboard's top-level values and its two lists' handlers. */
@@ -757,7 +761,7 @@ function dashboardValues(
   d: TaskDeps,
   dash: ReturnType<typeof selectDashboard> | null,
   openField: (id: string, field: "status" | "priority") => (e: MouseEvent) => void,
-  openDue: () => (e: MouseEvent) => void,
+  openDue: (id: string) => (e: MouseEvent) => void,
   menu: TaskMenu | null,
 ): Omit<DashboardVals, "fl" | "closeMenus" | "stop"> {
   const empty = { pgDash: false, stats: { open: 0, today: 0, overdue: 0, done: 0 }, priorityTasks: [] as PriorityRow[], groups: [] as MineGroup[], guestNothing: false };
@@ -817,7 +821,7 @@ function dashboardValues(
     openStatus: openField(r.id, "status"),
     openDetail: (e) => stop(e),
     openPrio: openField(r.id, "priority"),
-    openDue: openDue(),
+    openDue: openDue(r.id),
     openMore: openMore(r.id),
     onDragStart: startDrag("prio", r.id, 26),
     onDragEnd: () => setTimeout(endDrag, 0),
@@ -858,7 +862,7 @@ function dashboardValues(
       openStatus: openField(t.id, "status"),
       openDetail: (e) => stop(e),
       openPrio: openField(t.id, "priority"),
-      openDue: openDue(),
+      openDue: openDue(t.id),
       onDragStart: startDrag("mine", t.id, 19),
       onDragEnd: () => setTimeout(endDrag, 0),
     })),

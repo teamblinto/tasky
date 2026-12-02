@@ -10,6 +10,11 @@ import { ProjectShareDialog } from "@/ui/places/ProjectShareDialog";
 import { SpaceDialog } from "@/ui/places/SpaceDialog";
 import { SpaceMenu } from "@/ui/places/SpaceMenu";
 import { SpaceView } from "@/ui/places/SpaceView";
+import { StatusEditorDialog } from "@/ui/places/StatusEditorDialog";
+import { CreateTaskDialog } from "@/ui/tasks/CreateTaskDialog";
+import { CreateTaskProjectMenu } from "@/ui/tasks/CreateTaskProjectMenu";
+import { DatePickerPopover } from "@/ui/tasks/DatePickerPopover";
+import { LinkMenu } from "@/ui/tasks/LinkMenu";
 import { Dashboard } from "@/ui/tasks/Dashboard";
 import { FilterPanel } from "@/ui/tasks/FilterPanel";
 import { FilterPopover } from "@/ui/tasks/FilterPopover";
@@ -89,8 +94,13 @@ export function AppShell({ v: base, page }: { v: Omit<Shell, "mobileNav">; page:
         {v.spm.open && <SpaceMenu v={v} />}
         {v.projectShare.open && <ProjectShareDialog v={v} />}
         {v.spx.open && <SpaceDialog v={v} />}
+        {v.sed.open && <StatusEditorDialog v={{ ...v, sed: v.sed }} />}
+        {v.ct.open && <CreateTaskDialog v={{ ...v, ct: v.ct }} />}
+        {v.ct.open && v.ct.projOpen && <CreateTaskProjectMenu v={{ ...v, ct: v.ct }} />}
+        {v.lkm.open && <LinkMenu v={{ ...v, lkm: v.lkm }} />}
         {v.fl.open && <FilterPanel v={v} />}
         {v.fp.open && <FilterPopover v={v} />}
+        {v.dp.open && <DatePickerPopover v={{ ...v, dp: v.dp }} />}
       </div>
     </div>
   );

@@ -115,6 +115,8 @@ export const TASK_SCHEMAS = {
       repeat: repeat.nullable(),
       descHtml: z.string().max(50_000),
       links: z.array(link).max(50),
+      /** The Blocked reason, when created Blocked (CreateTaskDialog, CTD:364-381). */
+      blockNoteHtml: z.string().max(50_000).optional(),
     })
     .strict(),
   /**
