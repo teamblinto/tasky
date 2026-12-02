@@ -8,8 +8,10 @@
 import { getMarkRange, type Editor } from "@tiptap/react";
 import { Fragment, type Node as PMNode } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
+import { fileUrl, INLINE_TYPES } from "@/lib/files";
 import { escapeHtml, safeUrl } from "@/lib/richText";
 import { BLOCK_MARKERS, linkFromInput, shortcutLabel, slashFilter, SLASH_ITEMS } from "@/lib/richTextEditing";
+import { readInlineImage } from "./inlineImage";
 import { popoverPosition } from "./position";
 
 // ---------------------------------------------------------------------------
@@ -254,22 +256,42 @@ function linkAtSelection(ed: Editor) {
   return r && (empty || to <= r.to) ? r : null;
 }
 
-/** Image files as inline images, data URLs within the inline limit (RTB Im). */
-function insertImages(ed: Editor, files: FileList | File[] | null | undefined, at?: number): boolean {
-  const images = [...(files ?? [])].filter((f) => /^image\/(png|jpeg|gif|webp)$/.test(f.type));
+/** Where an editor's images go: the uploaded file's id, or null when it was refused (R7). */
+export type ImageUpload = (body: Blob, name: string) => Promise<string | null>;
+const uploads = new WeakMap<Editor, () => ImageUpload | undefined>();
+/** The editor's upload; an editor without one takes no images. */
+export const registerImageUpload = (ed: Editor, get: () => ImageUpload | undefined) => void uploads.set(ed, get);
+
+/**
+ * Image files pasted, dropped or picked (RTB Im): each is scaled
+ * (readInlineImage), uploaded, then inserted as /api/files/<id> at `at`
+ * (mapped through edits made meanwhile) or else at the caret. No data URL
+ * ever enters the document.
+ */
+function insertImages(ed: Editor, files: ArrayLike<File> | null | undefined, at?: number): boolean {
+  const images = [...Array.from(files ?? [])].filter((f) => INLINE_TYPES.has(f.type));
   if (!images.length) return false;
-  // shortcut: keeps images up to 1 MiB as data URLs without RTB's scaling (readInlineImage); Phase 7 uploads them to the bucket (R7).
-  for (const file of images) {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const src = String(reader.result || "");
-      if (src.length > 1024 * 1024 || ed.isDestroyed) return;
-      const content = { type: "image", attrs: { src, alt: file.name.slice(0, 200) } };
-      if (at !== undefined) ed.chain().focus().insertContentAt(Math.min(at, ed.state.doc.content.size), content).run();
-      else ed.chain().focus().insertContent(content).run();
-    };
-    reader.readAsDataURL(file);
-  }
+  const upload = uploads.get(ed)?.();
+  if (!upload) return true;
+  let pos = at;
+  const track = ({ transaction }: { transaction: { mapping: { map: (p: number) => number } } }) => {
+    if (pos !== undefined) pos = transaction.mapping.map(pos);
+  };
+  ed.on("transaction", track);
+  void (async () => {
+    for (const file of images) {
+      const blob = await readInlineImage(file);
+      const id = blob && !ed.isDestroyed ? await upload(blob, file.name || "image") : null;
+      if (!id || ed.isDestroyed) continue;
+      const alt = /^image\.\w+$/i.test(file.name || "") ? "" : String(file.name || "").replace(/\.\w+$/, "").slice(0, 200);
+      const content = { type: "image", attrs: { src: fileUrl(id), alt } };
+      if (pos !== undefined) {
+        const at2 = Math.min(pos, ed.state.doc.content.size);
+        ed.chain().focus().insertContentAt(at2, content).run();
+        pos = Math.min(at2 + 1, ed.state.doc.content.size);
+      } else ed.chain().focus().insertContent(content).run();
+    }
+  })().finally(() => ed.off("transaction", track));
   return true;
 }
 

@@ -368,4 +368,26 @@ describe.skipIf(!hasDb || !hasS3)("Phase 7: files (SEC-19)", () => {
       expect((await call(MEMBER, "comment.create", { id: cid, taskId: DEV, html: "" })).status).toBe(400);
     });
   });
+
+  describe("images in text (Phase 7 C, R7)", () => {
+    const DATA = `data:image/png;base64,${Buffer.from(PNG).toString("base64")}`;
+    it("no data: or web image is stored by a comment, an edit or a description; our own images stay", async () => {
+      const img = await upload(MEMBER, PNG, { ownerType: "comment", ownerId: "zcinline01", inline: true, name: "shot.png" });
+      const html = `<p>a<img src="${DATA}"><img src="https://tracker.test/p.gif"><img src="/api/files/${img.id}" alt="shot"></p>`;
+      expect((await call(MEMBER, "comment.create", { id: "zcinline01", taskId: DEV, html })).status).toBe(200);
+      const [c] = await db().select().from(schema.comments).where(eq(schema.comments.id, "zcinline01"));
+      expect(c.html).toBe(`<p>a<img src="/api/files/${img.id}" alt="shot" /></p>`);
+      // An inline image isn't one of the comment's attachments, and reads like the comment.
+      expect((await detail(GUEST, DEV))?.comments.find((x) => x.id === "zcinline01")?.files).toEqual([]);
+      expect((await download(GUEST, img.id)).status).toBe(200);
+
+      expect((await call(MEMBER, "comment.edit", { id: "zcinline01", html: `<p>b<img src="${DATA}"></p>` })).status).toBe(200);
+      const [edited] = await db().select().from(schema.comments).where(eq(schema.comments.id, "zcinline01"));
+      expect(edited.html).toBe("<p>b</p>");
+
+      expect((await call(OWNER, "task.setText", { id: DEV, field: "desc", html: `<p>d<img src="${DATA}"></p>` })).status).toBe(200);
+      const [t] = await db().select({ descHtml: schema.tasks.descHtml }).from(schema.tasks).where(eq(schema.tasks.id, DEV));
+      expect(t.descHtml).not.toMatch(/data:/);
+    });
+  });
 });

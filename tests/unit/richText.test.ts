@@ -55,8 +55,39 @@ const MARKDOWN = [
 ];
 
 describe("lib/richText", () => {
-  it.each(HTML.map((h) => [h]))("sanitizeRichHtml matches the prototype: %j", (html) => {
-    expect(rt.sanitizeRichHtml(html)).toBe(proto.sanitizeRichHtml(html));
+  // R7 (security.md F19): images are kept only from /api/files/<id>; the
+  // prototype's data: and https: images are dropped. Everything else matches.
+  const withoutImages = (html: string) => html.replace(/<img\b[^>]*>/g, "");
+  it.each(HTML.map((h) => [h]))("sanitizeRichHtml matches the prototype (images: R7): %j", (html) => {
+    expect(rt.sanitizeRichHtml(html)).toBe(withoutImages(proto.sanitizeRichHtml(html)));
+  });
+
+  it("keeps our own images, with their alt and size", () => {
+    expect(rt.sanitizeRichHtml('<p>a<img src="/api/files/abcde12345" alt="shot" width="10" height="20000" onerror="x()"></p>')).toBe(
+      '<p>a<img src="/api/files/abcde12345" alt="shot" width="10" /></p>',
+    );
+    for (const src of ["/api/files/ABCDE12345", "/api/files/abc", "/api/files/abcde12345?x=1", "//evil.test/api/files/abcde12345", "https://evil.test/api/files/abcde12345", "/api/files/../x"]) {
+      expect(rt.sanitizeRichHtml(`<img src="${src}">`), src).toBe("");
+    }
+  });
+
+  it("no data: URL survives save (R7): comments, descriptions and notes are stored through this", () => {
+    const inputs = [
+      `<img src="${PNG}">`,
+      `<p><IMG SRC="${PNG.replace("data:", "DATA:")}"></p>`,
+      `<img src=" ${PNG}">`,
+      `<img src="data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=">`,
+      `<img srcset="${PNG} 1x" src="${PNG}">`,
+      `<a href="data:text/html,x">x</a>`,
+      `<p style="background:url(${PNG})">x</p>`,
+      `![pixel](${PNG})`,
+      `<img src="https://tracker.test/p.gif">`,
+    ];
+    for (const input of inputs) {
+      const saved = rt.sanitizeRichHtml(rt.toRichHtml(input));
+      expect(saved, input).not.toMatch(/data:/i);
+      expect(saved, input).not.toMatch(/tracker\.test/);
+    }
   });
 
   it.each(MARKDOWN.map((m) => [m]))("markdownToHtml matches the prototype: %j", (md) => {
@@ -65,17 +96,20 @@ describe("lib/richText", () => {
 
   it("richTextToPlain, toRichHtml and isRichTextEmpty match the prototype", () => {
     for (const input of [...HTML, ...MARKDOWN, null, undefined, 0, 42]) {
-      expect(rt.toRichHtml(input), String(input)).toBe(proto.toRichHtml(input));
-      expect(rt.richTextToPlain(input), String(input)).toBe(proto.richTextToPlain(input));
-      expect(rt.isRichTextEmpty(input), String(input)).toBe(proto.isRichTextEmpty(input));
+      // HTML goes through the sanitiser: the prototype's kept images are dropped (R7).
+      const p = typeof input === "string" && /<img\b/.test(input) ? withoutImages(input) : input;
+      expect(rt.toRichHtml(input), String(input)).toBe(proto.toRichHtml(p));
+      expect(rt.richTextToPlain(input), String(input)).toBe(proto.richTextToPlain(p));
+      expect(rt.isRichTextEmpty(input), String(input)).toBe(proto.isRichTextEmpty(p));
     }
   });
 
-  it("safeUrl, safeImageSrc and escapeHtml match the prototype", () => {
+  it("safeUrl and escapeHtml match the prototype; safeImageSrc keeps /api/files only (R7)", () => {
+    expect(rt.safeImageSrc(" /api/files/abcde12345 ")).toBe("/api/files/abcde12345");
     const urls = ["https://a.b", "http://a.b", "mailto:x@y.z", "ftp://a.b", "javascript:x", " https://a.b ", "https://a b", "", null, PNG, "data:image/jpeg;base64,AAAA", "data:image/png;base64,AA AA", "HTTPS://A.B"];
     for (const u of urls) {
       expect(rt.safeUrl(u)).toBe(proto.safeUrl(u));
-      expect(rt.safeImageSrc(u)).toBe(proto.safeImageSrc(u));
+      expect(rt.safeImageSrc(u)).toBe("");
       expect(rt.escapeHtml(u)).toBe(proto.escapeHtml(u));
     }
     expect(rt.escapeHtml(`<a href="x">'&'</a>`)).toBe(proto.escapeHtml(`<a href="x">'&'</a>`));
