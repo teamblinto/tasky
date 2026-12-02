@@ -295,12 +295,86 @@ const FILE_ACTIONS = {
   },
 } satisfies Record<string, (page: Page) => Promise<void>>;
 
+// ---- Phase 8: notes ------------------------------------------------------------
+const noteEditor = (page: Page) => page.locator('[role="dialog"][aria-label="Edit note"]');
+/** The new app's editor shows the stored text read-only until its document syncs; the prototype has no such state. */
+async function noteSynced(page: Page) {
+  const ed = page.locator('[data-rte="note-editor"]');
+  await ed.waitFor();
+  await page.waitForFunction(() => {
+    const el = document.querySelector('[data-rte="note-editor"]');
+    return !!el && (!el.hasAttribute("data-collab-state") || el.getAttribute("data-collab-state") === "synced");
+  });
+}
+async function openComposer(page: Page) {
+  await page.getByRole("button", { name: "Take a note…" }).click();
+  await page.locator('[data-rte="note-composer"]').waitFor();
+}
+/** The first note card's tools (they show on hover). */
+async function cardButton(page: Page, label: string) {
+  const card = page.locator(".zt-kcard").first();
+  await card.hover();
+  await card.getByRole("button", { name: label, exact: true }).click();
+}
+const NOTE_ACTIONS = {
+  "note-open": async (page: Page) => {
+    await page.locator(".zt-kcard").first().click();
+    await noteEditor(page).waitFor();
+    await noteSynced(page);
+    await settle(page);
+    await away(page);
+  },
+  "note-composer": async (page: Page) => {
+    await openComposer(page);
+    await page.keyboard.type("Draft note");
+    await away(page);
+  },
+  "note-format-toolbar": async (page: Page) => {
+    await NOTE_ACTIONS["note-open"](page);
+    await noteEditor(page).getByRole("button", { name: "Format note" }).click();
+    await page.locator(".zt-fbar").waitFor();
+    await away(page);
+  },
+  "note-slash-menu": async (page: Page) => {
+    await openComposer(page);
+    await page.keyboard.type("/");
+    await page.locator(".zt-slash").waitFor();
+  },
+  "note-link-card": async (page: Page) => {
+    await openComposer(page);
+    await page.locator('[data-rte="note-composer"]').evaluate((el) => {
+      const dt = new DataTransfer();
+      dt.setData("text/html", '<p>See <a href="https://example.com/brief">the brief</a></p>');
+      dt.setData("text/plain", "See the brief");
+      el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+    });
+    await page.locator('[data-rte="note-composer"] a').hover();
+    await page.locator(".zt-lcard.on").waitFor();
+  },
+  "note-menu": async (page: Page) => {
+    await cardButton(page, "Note options");
+    await page.getByRole("menu", { name: "Note options" }).waitFor();
+    await away(page);
+  },
+  "note-color": async (page: Page) => {
+    await cardButton(page, "Change note color");
+    await page.getByRole("dialog", { name: "Note color" }).waitFor();
+    await away(page);
+  },
+  "note-project-menu": async (page: Page) => {
+    await cardButton(page, "Project");
+    await page.getByRole("menu", { name: "Add to project" }).waitFor();
+    await away(page);
+  },
+} satisfies Record<string, (page: Page) => Promise<void>>;
+
 /** Interactions run identically in both apps before a capture. */
 export const ACTIONS: Record<NonNullable<Capture["action"]>, (page: Page) => Promise<void>> = {
   ...PLACE_ACTIONS,
   ...TASK_ACTIONS,
   ...DETAIL_ACTIONS,
   ...FILE_ACTIONS,
+  ...NOTE_ACTIONS,
   shortcuts: async (page) => {
     // The keyboard layer attaches in an effect after first paint.
     await page.waitForTimeout(500);
