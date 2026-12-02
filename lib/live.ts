@@ -1,13 +1,15 @@
 // Live updates on the client (architecture.md §3.4, §6): events from
 // /api/events are coalesced over 100 ms, our own tab's are skipped, and each
 // burst becomes as few refetches as it needs: the places part for hierarchy
-// events, the changed tasks by id for task events, and the full snapshot
+// events, the changed tasks by id for task events, the detail of tasks whose
+// comments or fields changed (comment events carry the task's id; the app
+// refetches only details it holds), and the full snapshot
 // for anything else (access, a reconnect), which then covers the rest.
 // While a drag or a focused field is active the refetch waits, then runs
 // when it ends. No DOM here: WorkspaceApp passes `busy` and `refetch`.
 
 export type LiveEvent = { type: string; id: string; op: string; tab: string | null };
-export type Refetch = "places" | "snapshot" | { tasks: string[] };
+export type Refetch = "places" | "snapshot" | { tasks: string[] } | { details: string[] };
 
 /** Event types whose data is in the places part of the snapshot. */
 const PLACE_TYPES = new Set(["space", "folder", "project", "favorite"]);
@@ -17,7 +19,8 @@ export function liveQueue(opts: { tab: string; busy: () => boolean; refetch: (wh
   let snapshot = false;
   let places = false;
   let tasks = new Set<string>();
-  const wanted = () => snapshot || places || tasks.size > 0;
+  let details = new Set<string>();
+  const wanted = () => snapshot || places || tasks.size > 0 || details.size > 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   // One refetch at a time, so an older answer never lands after a newer one.
   let running: Promise<void> = Promise.resolve();
@@ -29,23 +32,33 @@ export function liveQueue(opts: { tab: string; busy: () => boolean; refetch: (wh
       timer = setTimeout(flush, delay);
       return;
     }
-    const runs: Refetch[] = snapshot ? ["snapshot"] : [...(places ? ["places" as const] : []), ...(tasks.size ? [{ tasks: [...tasks] }] : [])];
+    const runs: Refetch[] = [
+      ...(snapshot ? ["snapshot" as const] : [...(places ? ["places" as const] : []), ...(tasks.size ? [{ tasks: [...tasks] }] : [])]),
+      // The snapshot carries no details: they are refetched either way.
+      ...(details.size ? [{ details: [...details] }] : []),
+    ];
     snapshot = false;
     places = false;
     tasks = new Set();
+    details = new Set();
     for (const what of runs) running = running.then(() => opts.refetch(what)).catch(() => undefined);
   };
-  const add = (what: "places" | "snapshot" | "task", id?: string) => {
+  const add = (what: "places" | "snapshot" | "task" | "detail", id?: string) => {
     if (what === "snapshot") snapshot = true;
     else if (what === "places") places = true;
-    else if (id) tasks.add(id);
+    else if (what === "detail") {
+      if (id) details.add(id);
+    } else if (id) {
+      tasks.add(id);
+      details.add(id);
+    }
     timer ??= setTimeout(flush, delay);
   };
 
   return {
     push(event: LiveEvent) {
       if (event.tab === opts.tab) return;
-      add(event.type === "task" ? "task" : PLACE_TYPES.has(event.type) ? "places" : "snapshot", event.id);
+      add(event.type === "task" ? "task" : event.type === "comment" ? "detail" : PLACE_TYPES.has(event.type) ? "places" : "snapshot", event.id);
     },
     /** (Re)connected: re-read everything; there is no replay log. */
     resync: () => add("snapshot"),
@@ -54,6 +67,7 @@ export function liveQueue(opts: { tab: string; busy: () => boolean; refetch: (wh
       timer = null;
       snapshot = places = false;
       tasks = new Set();
+      details = new Set();
     },
   };
 }

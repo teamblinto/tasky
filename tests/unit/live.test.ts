@@ -38,7 +38,7 @@ describe("liveQueue", () => {
     await vi.advanceTimersByTimeAsync(100);
     live.resync();
     await vi.advanceTimersByTimeAsync(100);
-    live.push(ev("comment"));
+    live.push(ev("sprint"));
     await vi.advanceTimersByTimeAsync(100);
     expect(calls).toEqual(["snapshot", "snapshot", "snapshot"]);
   });
@@ -50,14 +50,14 @@ describe("liveQueue", () => {
     live.push({ type: "task", id: "a", op: "upd", tab: "them" });
     live.push(ev("project"));
     await vi.advanceTimersByTimeAsync(100);
-    expect(calls).toEqual(["places", { tasks: ["a", "b"] }]);
+    expect(calls).toEqual(["places", { tasks: ["a", "b"] }, { details: ["a", "b"] }]);
     live.push({ type: "task", id: "c", op: "del", tab: "them" });
     live.push(ev("access"));
     await vi.advanceTimersByTimeAsync(100);
-    expect(calls.slice(2)).toEqual(["snapshot"]);
+    expect(calls.slice(3)).toEqual(["snapshot", { details: ["c"] }]);
     live.push({ type: "task", id: "d", op: "upd", tab: "mine" });
     await vi.advanceTimersByTimeAsync(500);
-    expect(calls).toHaveLength(3);
+    expect(calls).toHaveLength(5);
   });
 
   it("skips events our own tab caused", async () => {
@@ -114,5 +114,14 @@ describe("liveQueue", () => {
     live.stop();
     await vi.advanceTimersByTimeAsync(1000);
     expect(calls).toEqual([]);
+  });
+
+  it("comment events (carrying the task id) refetch only that task's detail", async () => {
+    const { calls, live } = setup();
+    live.push({ type: "comment", id: "a", op: "new", tab: "them" });
+    live.push({ type: "comment", id: "a", op: "upd", tab: "them" });
+    live.push({ type: "comment", id: "b", op: "del", tab: "mine" });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(calls).toEqual([{ details: ["a"] }]);
   });
 });

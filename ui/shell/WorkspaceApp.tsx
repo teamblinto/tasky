@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { pathFromRoute, routeFromPath, splitWorkspacePath, workspaceUrl, type Page, type ShellRoute } from "@/lib/routes";
 import { isTypingTarget, isWidgetTarget } from "@/lib/shortcuts";
 import { liveQueue } from "@/lib/live";
+import { mergeDetail, type TaskDetail } from "@/lib/taskDetail";
 import { taskUiFromPrefs } from "@/lib/selectors/tasks";
 import { httpTransport, Store } from "@/lib/store";
 import type { Snapshot } from "@/server/snapshot";
@@ -153,6 +154,18 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     if (placeGone) store.setUi({ ...fullRoute({ page: "dashboard" }), menu: null });
   }, [placeGone, store]);
 
+  /** Reads a task's detail (lib/taskDetail.ts) into the store; a task that can't be opened leaves it. */
+  const loadDetail = useCallback(
+    async (id: string) => {
+      const res = await fetch(`/api/w/${encodeURIComponent(slug)}/tasks/${encodeURIComponent(id)}`, { cache: "no-store" });
+      if (res.status === 404) return store.hydrate((s) => mergeDetail(s, { taskId: id, detail: null }));
+      if (!res.ok) return;
+      const { detail } = (await res.json()) as { detail: TaskDetail };
+      store.hydrate((s) => mergeDetail(s, { taskId: id, detail }));
+    },
+    [slug, store],
+  );
+
   // ---- Live updates (architecture.md §6) ------------------------------
   useEffect(() => {
     const base = `/api/w/${encodeURIComponent(slug)}/snapshot`;
@@ -160,6 +173,12 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       tab,
       busy: () => document.body.classList.contains("zt-sorting") || isTypingTarget(document.activeElement),
       refetch: async (what) => {
+        if (typeof what === "object" && "details" in what) {
+          // Only details this tab holds (an open task): the rest load when opened.
+          const held = what.details.filter((id) => store.getView().server.details?.[id]);
+          for (const id of held) await loadDetail(id);
+          return;
+        }
         const url =
           typeof what === "object"
             ? `/api/w/${encodeURIComponent(slug)}/tasks?ids=${what.tasks.slice(0, 500).map(encodeURIComponent).join(",")}`
@@ -201,7 +220,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       clearTimeout(retry);
       live.stop();
     };
-  }, [slug, store, tab]);
+  }, [slug, store, tab, loadDetail]);
 
   // Opening the workspace: "/" comes back to it next time (a POST, never a GET side effect).
   // Bookkeeping only: a failure here never shows the SyncNotice.

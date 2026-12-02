@@ -7,7 +7,7 @@
 // owner, manager, member, guest, a manager taken off a project, a removed
 // user. The DB-backed refusals are in tests/db/tasks.test.ts.
 import { describe, expect, it } from "vitest";
-import { canTask, isProjectMember, type Actor, type PlaceData, type Role, type TaskAction } from "@/server/policy";
+import { canComment, canTask, isProjectMember, notificationRecipient, type Actor, type CommentAction, type PlaceData, type Role, type TaskAction } from "@/server/policy";
 
 // s1: folder f1 (p1, p2) and p3. s2: p4. The guest has p1; "mgoff" lost p2.
 const data: PlaceData = {
@@ -88,5 +88,56 @@ describe("SEC-1: who can be a task's assignee or manager (TM:885-915)", () => {
     ["owner", "gone", false],
   ] as const)("%s on %s → %s", (who, project, expected) => {
     expect(isProjectMember(roles[who], who, project, data)).toBe(expected);
+  });
+});
+
+// Comment rows (security.md §5, F4): read, write, reply and like follow the
+// task's project; edit is the author's only; delete is the author's, or an
+// owner's or manager's who can open the project. `author` is the comment's
+// author_id ("" = the account is gone). DB side: tests/db/comments.test.ts.
+type CommentRow = [label: string, action: CommentAction, project: string, author: string, allowed: Persona[]];
+const COMMENT_ROWS: CommentRow[] = [
+  ["read comments in a shared project", "view", "p1", "owner", ALL],
+  ["read comments in a project mgoff was taken off", "view", "p2", "owner", ["owner", "manager", "member"]],
+  ["read comments in an unshared project", "view", "p3", "owner", STAFF_NOT_GUEST],
+  ["write or reply in a shared project", "create", "p1", "", ALL],
+  ["write in a project mgoff was taken off", "create", "p2", "", ["owner", "manager", "member"]],
+  ["write in an unshared project", "create", "p4", "", STAFF_NOT_GUEST],
+  ["like in a shared project", "like", "p1", "member", ALL],
+  ["like in an unshared project", "like", "p3", "member", STAFF_NOT_GUEST],
+  ["edit the guest's own comment", "edit", "p1", "guest", ["guest"]],
+  ["edit the member's comment", "edit", "p3", "member", ["member"]],
+  ["edit the owner's comment", "edit", "p1", "owner", ["owner"]],
+  ["edit a comment whose author is gone", "edit", "p1", "", []],
+  ["edit your own comment in a project you were taken off", "edit", "p2", "mgoff", []],
+  ["delete the guest's own comment", "delete", "p1", "guest", ["owner", "manager", "guest", "mgoff"]],
+  ["delete the member's comment", "delete", "p3", "member", ["owner", "manager", "member", "mgoff"]],
+  ["delete a comment whose author is gone", "delete", "p1", "", ["owner", "manager", "mgoff"]],
+  ["delete in a project mgoff was taken off", "delete", "p2", "member", ["owner", "manager", "member"]],
+  ["delete in a project that doesn't exist", "delete", "gone", "owner", []],
+];
+
+describe("SEC-1: comment actions × personas", () => {
+  for (const [label, action, project, author, allowed] of COMMENT_ROWS) {
+    it.each(PERSONAS.map((p) => [p, allowed.includes(p)] as const))(`${label}: %s → %s`, (persona, expected) => {
+      expect(canComment(actorOf(persona), action, project, data, author)).toBe(expected);
+    });
+  }
+  it("covers every action", () => {
+    const actions: CommentAction[] = ["view", "create", "edit", "delete", "like"];
+    expect(new Set(COMMENT_ROWS.map((r) => r[1]))).toEqual(new Set(actions));
+  });
+});
+
+describe("SEC-18: who may be notified about a task (F10, §6.7)", () => {
+  const roles: Record<string, Role> = { owner: "owner", manager: "manager", member: "member", guest: "guest", mgoff: "manager" };
+  it.each([
+    ["guest", "p1", true],
+    ["guest", "p3", false],
+    ["mgoff", "p2", false],
+    ["member", "p4", true],
+    ["removed", "p1", false],
+  ] as const)("%s about a task in %s → %s", (who, project, expected) => {
+    expect(notificationRecipient(roles[who], who, project, data)).toBe(expected);
   });
 });

@@ -32,6 +32,9 @@ import type { AppEvent, Route } from "./events.ts";
 import { defineMutation, type Tx } from "./mutation.ts";
 import { canPlace, canTask, HttpError, isProjectMember, loadAccessData, type MemberCtx, type PlaceData, type Role, type TaskAction } from "./policy.ts";
 import { loadTasks, TASK_COLUMNS } from "./snapshot.ts";
+import { notifier, type Notify } from "./notify.ts";
+import { loadTaskDetail } from "./taskDetail.ts";
+import { DETAIL_SCHEMAS, type DetailResult } from "../lib/taskDetail.ts";
 
 const forbidden = () => new HttpError(403, "forbidden");
 const notFound = () => new HttpError(404, "not_found");
@@ -50,7 +53,7 @@ export function todayIn(timeZone: string, now = new Date()): string {
 }
 
 /** What every task write reads: access data, roles, status lists, sprints, settings. */
-type World = {
+export type World = {
   data: PlaceData;
   roles: Map<string, Role>;
   places: StatusPlaces;
@@ -59,7 +62,7 @@ type World = {
   timezone: string;
 };
 
-async function loadWorld(tx: Tx, ctx: MemberCtx): Promise<World> {
+export async function loadWorld(tx: Tx, ctx: MemberCtx): Promise<World> {
   const data = await loadAccessData(ctx.workspaceId, tx);
   const [ws] = await tx
     .select({ settings: schema.workspaces.settings, statuses: schema.workspaces.statuses, timezone: schema.workspaces.timezone })
@@ -96,7 +99,7 @@ async function loadWorld(tx: Tx, ctx: MemberCtx): Promise<World> {
   };
 }
 
-const actorOf = (ctx: MemberCtx) => ({ role: ctx.role, userId: ctx.userId });
+export const actorOf = (ctx: MemberCtx) => ({ role: ctx.role, userId: ctx.userId });
 
 function allowTask(ctx: MemberCtx, w: World, action: TaskAction, projectId: string, to?: string) {
   if (!canTask(actorOf(ctx), action, projectId, w.data, to)) throw forbidden();
@@ -107,7 +110,7 @@ function allowTask(ctx: MemberCtx, w: World, action: TaskAction, projectId: stri
  * a task they can't read answers as if it didn't exist, so its id is never
  * confirmed (security.md §6.5).
  */
-async function loadTask(tx: Tx, ctx: MemberCtx, w: World, id: string): Promise<Task> {
+export async function loadTask(tx: Tx, ctx: MemberCtx, w: World, id: string): Promise<Task> {
   const [row] = await tx
     .select(TASK_COLUMNS)
     .from(schema.tasks)
@@ -200,6 +203,23 @@ const cleanLinks = (links: { url: string; title: string }[]) =>
     return url ? [{ url, title: l.title.trim() }] : [];
   });
 
+/**
+ * The Inbox rows a task change makes (TaskyModel.js:1349-1368): the new
+ * assignee; the assignee and the manager on a status change; the assignee
+ * on a due date change. notify() drops yourself, people who can't open the
+ * project and kinds turned off.
+ */
+async function notifyTaskChange(notify: Notify, w: World, before: Task | null, after: Task) {
+  const base = { taskId: after.id, projectId: after.projectId };
+  if (after.assignee && (!before || before.assignee !== after.assignee)) await notify({ ...base, to: after.assignee, kind: "assign", text: "assigned this task to you" });
+  if (!before) return;
+  if (before.status !== after.status) {
+    const name = projectStatuses(w.places, after.projectId).find((s) => s.id === after.status)?.name || after.status;
+    for (const to of new Set([after.assignee, after.pm])) await notify({ ...base, to, kind: "status", text: `changed status to ${name}` });
+  }
+  if (before.due !== after.due) await notify({ ...base, to: after.assignee, kind: "due", text: after.due ? `set the due date to ${after.due}` : "removed the due date" });
+}
+
 // ---------------------------------------------------------------------------
 
 /** Emits: task new (the task's project). */
@@ -255,6 +275,7 @@ const taskCreate = defineMutation({
     });
     // "added subtask “X”" on the parent; creation itself is shown from created_by/at (history.js:236-245).
     if (parent) await record(tx, [{ id: createId(), workspaceId: ctx.workspaceId, taskId: parent.id, actorId: ctx.userId, type: "subtask", to: t.name, subId: t.id, at: new Date() }]);
+    await notifyTaskChange(await notifier(tx, ctx, w.data, emit), w, null, t);
     emit(ev("task", t.id, "new"), atProjects(t.projectId));
     if (parent) emit(ev("task", parent.id, "upd"), atProjects(t.projectId));
     return { tasks: await rowsOf(tx, ctx, w, [t.id]), removed: [] };
@@ -279,6 +300,8 @@ const taskUpdate = defineMutation({
     // An unknown status is undone (TM:1335-1343).
     if (p.status !== undefined && !projectStatuses(w.places, before.projectId).some((s) => s.id === p.status)) after.status = before.status;
     after = withOutOfSprint(after, before, w.sprints);
+    // What was asked for, before a repeat moves the dates on: what notifications describe.
+    const requested = after;
     const now = new Date();
     let copy: Task | null = null;
     let lastDone: string | undefined;
@@ -311,6 +334,7 @@ const taskUpdate = defineMutation({
       emit(ev("task", copy.id, "new"), atProjects(copy.projectId));
     }
     await record(tx, lines);
+    await notifyTaskChange(await notifier(tx, ctx, w.data, emit), w, before, requested);
     emit(ev("task", before.id, "upd"), atProjects(before.projectId));
     if (lines.some((l) => l.type === "subdone")) emit(ev("task", after.parent, "upd"), atProjects(before.projectId));
     return { tasks: await rowsOf(tx, ctx, w, [before.id, ...(copy ? [copy.id] : [])]), removed: [] };
@@ -500,4 +524,68 @@ const statusesSet = defineMutation({
   },
 });
 
-export const TASK_MUTATIONS = [taskCreate, taskUpdate, taskMove, taskSetParent, taskDelete, prioritySet, statusesSet];
+/** The committed detail for a detail-only write's result. */
+async function detailResult(tx: Tx, ctx: MemberCtx, taskId: string): Promise<DetailResult> {
+  return { taskId, detail: await loadTaskDetail(tx, ctx, taskId) };
+}
+
+/**
+ * The description or the Blocked reason (TDV:909-951, committed from a
+ * draft on blur or after 30 s). Sanitised here (security.md §6.6); a reason
+ * is kept for a Blocked task only. No history line (history.js records
+ * neither). Emits: task upd.
+ */
+const taskSetText = defineMutation({
+  name: "task.setText",
+  scope: "workspace",
+  schema: DETAIL_SCHEMAS["task.setText"],
+  run: async ({ ctx, input, tx, emit }): Promise<DetailResult> => {
+    const w = await loadWorld(tx, ctx);
+    const t = await loadTask(tx, ctx, w, input.id);
+    allowTask(ctx, w, "edit", t.projectId);
+    const html = sanitizeRichHtml(input.html);
+    if (input.field === "desc") await tx.update(schema.tasks).set({ descHtml: html, descText: richTextToPlain(html) }).where(eq(schema.tasks.id, t.id));
+    else {
+      if (t.status !== "blocked") throw new HttpError(409, "not_blocked");
+      await tx.update(schema.tasks).set({ blockNoteHtml: html || null }).where(eq(schema.tasks.id, t.id));
+    }
+    emit(ev("task", t.id, "upd"), atProjects(t.projectId));
+    return detailResult(tx, ctx, t.id);
+  },
+});
+
+/** The links (add, edit, delete; TMB:2714-2986). Only http(s) and mailto are kept. No history line. Emits: task upd. */
+const taskSetLinks = defineMutation({
+  name: "task.setLinks",
+  scope: "workspace",
+  schema: DETAIL_SCHEMAS["task.setLinks"],
+  run: async ({ ctx, input, tx, emit }): Promise<DetailResult> => {
+    const w = await loadWorld(tx, ctx);
+    const t = await loadTask(tx, ctx, w, input.id);
+    allowTask(ctx, w, "edit", t.projectId);
+    await tx.update(schema.tasks).set({ links: cleanLinks(input.links) }).where(eq(schema.tasks.id, t.id));
+    emit(ev("task", t.id, "upd"), atProjects(t.projectId));
+    return detailResult(tx, ctx, t.id);
+  },
+});
+
+/**
+ * The manager's own estimate (model/managerTime.js): the task's manager, or
+ * an owner or manager role, on a task they can edit. Emits: task upd.
+ */
+const taskSetPmEstimate = defineMutation({
+  name: "task.setPmEstimate",
+  scope: "workspace",
+  schema: DETAIL_SCHEMAS["task.setPmEstimate"],
+  run: async ({ ctx, input, tx, emit }): Promise<DetailResult> => {
+    const w = await loadWorld(tx, ctx);
+    const t = await loadTask(tx, ctx, w, input.id);
+    allowTask(ctx, w, "edit", t.projectId);
+    if ((t.pm || ctx.userId) !== ctx.userId && ctx.role !== "owner" && ctx.role !== "manager") throw forbidden();
+    await tx.update(schema.tasks).set({ pmEstimate: input.pmEstimate.trim() || null }).where(eq(schema.tasks.id, t.id));
+    emit(ev("task", t.id, "upd"), atProjects(t.projectId));
+    return detailResult(tx, ctx, t.id);
+  },
+});
+
+export const TASK_MUTATIONS = [taskCreate, taskUpdate, taskMove, taskSetParent, taskDelete, prioritySet, statusesSet, taskSetText, taskSetLinks, taskSetPmEstimate];
