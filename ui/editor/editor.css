@@ -1,0 +1,15 @@
+/* The editor is ProseMirror (TipTap with injectCSS off): what ProseMirror
+   needs to work, and list items holding a <p> (architecture.md §7.1). Kept
+   out of app/globals.css, which is the prototype's file byte for byte. */
+.zt-rte.ProseMirror {
+  white-space: pre-wrap;
+  font-variant-ligatures: none;
+}
+.zt-rte img.ProseMirror-separator {
+  display: inline !important;
+  border: none !important;
+  margin: 0 !important;
+}
+.zt-rte li > p {
+  margin: 0;
+}

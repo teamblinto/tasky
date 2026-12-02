@@ -19,7 +19,7 @@ import {
   IconRepeat,
   IconUserCheck2,
 } from "@/ui/icons";
-import { RichTextEditor } from "@/ui/RichTextEditor";
+import { Editor } from "@/ui/editor/Editor";
 import { TaskAttachments } from "./TaskAttachments";
 import type { CtVals } from "./dialogValues";
 
@@ -99,7 +99,7 @@ export function CreateTaskDialog({ v: e }: { v: { ct: CtVals; stop: (event: Mous
                   </span>
                 </Fragment>
               )}
-              <RichTextEditor
+              <Editor
                 editorKey="create-task"
                 className="min-h-[120px] zt-valin w-full [min-height:120px]  box-border [border:1px_solid_#E5E7EB] [border-radius:10px] [padding:12px_14px] font-sans [font-size:14px] [line-height:21px] [color:#111827] outline-none [background:#FFFFFF]"
                 aria-label="Description"
@@ -242,7 +242,7 @@ export function CreateTaskDialog({ v: e }: { v: { ct: CtVals; stop: (event: Mous
                     <span className="[width:8px] [height:8px] [border-radius:50%] [background:#DC2626]" />
                     Blocked reason
                   </label>
-                  <RichTextEditor
+                  <Editor
                     editorKey="create-task-block"
                     className="zt-soft-focus min-h-[44px] box-border [border:1px_solid_#E5E7EB] [border-radius:8px] [padding:8px_12px] font-sans [font-size:14px] [line-height:20px] [color:#111827] [background:#FFFFFF]"
                     id="zt-ct-block"
