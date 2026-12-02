@@ -7,6 +7,9 @@ import type { Page, SettingsTab, ShellRole } from "@/lib/routes";
 import type { Snapshot } from "@/server/snapshot";
 import type { TaskUi } from "@/lib/selectors/tasks";
 import type { ProjectShare, SpMenu, SpRen, Spx } from "@/ui/places/placeValues";
+import type { RepeatDraft } from "@/lib/repeat";
+import type { Status, StatusGroup } from "@/lib/tasks";
+import type { StatusPlace } from "@/lib/statusEditor";
 
 /** The task screens' open menu (the prototype's `menu` types for them). */
 export type TaskMenu =
@@ -14,7 +17,56 @@ export type TaskMenu =
   | { type: "sub"; id: string; from: "mt" | "dt"; move: boolean; statusItem: boolean; copied?: boolean }
   | { type: "more"; id: string; sub: boolean; left: number; top: number }
   | { type: "filter"; only?: string; left: number; top: number; cal: boolean; calField?: "from" | "to" }
-  | { type: "mtopt"; field: "group"; left: number; top: number };
+  | { type: "mtopt"; field: "group"; left: number; top: number }
+  /** DatePickerPopover on a task's start or due date; `from`: the chip that opened it (TMB:807-850). */
+  | { type: "due"; id: string; field: "start" | "due"; from: "start" | "due" }
+  /** Create task → "Create in" project menu. */
+  | { type: "ctproj" }
+  /** A link card's ⋯ menu (LinkMenu, TMB:2958-3050). */
+  | { type: "lkm"; scope: string; idx: number; url: string; title: string; left: number; top: number; copied?: boolean };
+
+/**
+ * The Create task dialog's draft (the prototype's `tasks._ct`, TMB:6458).
+ * It stays in this browser until created (parity/differences.md #19).
+ */
+export type CtDraft = {
+  name: string;
+  descHtml: string;
+  projectId: string;
+  status: string;
+  priority: string;
+  assignee: string;
+  pm: string;
+  dept: string;
+  due: string;
+  start: string;
+  startTime: string;
+  time: string;
+  estimate: Record<string, unknown>;
+  repeat: Record<string, unknown> | null;
+  links: { url: string; title: string }[];
+  blockNote: string;
+};
+
+/** The date picker's own state: the month shown, the time list, the Repeat panel and its dropdowns. */
+export type DpState = { view: { y: number; m: number }; timeOpen: boolean; rpOpen: boolean; rpDraft: RepeatDraft | null; rpDD: "freq" | "when" | "end" | null };
+
+/** The status editor's working copy (`sed`, TMB:11299-11318, 11729-12175). */
+export type SedState = {
+  place: StatusPlace;
+  custom: boolean;
+  /** Back to the inherited list (Save then deletes the place's own). */
+  useSpace: boolean;
+  list: Status[];
+  /** The open "Add status" row's category, name and colour. */
+  addG: StatusGroup | null;
+  nn: string;
+  nc: string;
+  /** The colour popover: the row (index) or "new", and where it shows. */
+  cp: { ix: number | "new"; left: number; top: number } | null;
+  /** The list as it opened (JSON): the unsaved-changes check compares with it. */
+  base: string;
+};
 
 /** Dashboard drag state (Priority List and My Tasks card, TMB:891-1110). */
 export type DashDrag = { dragId: string | null; dragSrc: "prio" | "mine" | null; overId: string | null; overAfter: boolean; zoneOver: boolean };
@@ -56,6 +108,16 @@ export type UiState = Omit<TaskUi, "page" | "projectId" | "mtView"> & {
   searchOpen: boolean;
   searchQuery: string;
   shortcutsOpen: boolean;
+  /** Create task: the draft (null: closed), and whether Create was tried with errors. */
+  ct: CtDraft | null;
+  ctTried: boolean;
+  /** The draft as it opened (JSON): the unsaved-changes check compares with it. */
+  ctBase: string | null;
+  /** The open "Add link" form (`lkOpen` scope, e.g. "ct") and an inline link edit. */
+  lk: { scope: string; url: string; title: string } | null;
+  lkEdit: { scope: string; idx: number; url: string; title: string } | null;
+  dp: DpState;
+  sed: SedState | null;
 };
 
 export const NAV_PAGES = ["mytasks", "managing", "notes", "timesheet", "workload", "sprints", "team", "settings", "trash"] as const;

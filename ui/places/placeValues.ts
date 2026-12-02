@@ -11,6 +11,7 @@ import type { ShellRoute } from "@/lib/routes";
 import type { Mutation } from "@/lib/store";
 import type { Snapshot } from "@/server/snapshot";
 import type { UiState } from "@/ui/shell/viewModel";
+import { openStatusEditor, statusEditorValues } from "./statusEditorValues";
 
 export type SpKind = "sp" | "fd" | "pj";
 /** The open ⋯ / + menu (the prototype's `menu.type === "spmenu"`). `pn`: the folder's or project's id. */
@@ -394,8 +395,12 @@ export function placeValues(s: Snapshot, ui: UiState, act: PlaceActs) {
         act.setUi({ menu: null, favSecOpen: true });
         run(isFav ? "favorite.remove" : "favorite.add", { targetType: type, targetId: wt.pn! });
       },
-      // The status editor arrives with Phase 5 (parity/differences.md).
-      statuses: close,
+      // Its own list, else what it inherits: folder → space → workspace (TMB:11299-11318).
+      statuses: () => {
+        if (limited) return close();
+        const place = isSp ? { type: "space" as const, id: wt.sid } : isFd ? { type: "folder" as const, id: wt.pn! } : { type: "project" as const, id: wt.pn! };
+        act.setUi({ menu: null, sed: openStatusEditor(s, place) });
+      },
       askDel: () => act.setUi({ menu: { ...wt, confirm: true } }),
       cancel: close,
       del: () => {
@@ -676,6 +681,7 @@ export function placeValues(s: Snapshot, ui: UiState, act: PlaceActs) {
     stop: (e: MouseEvent) => e.stopPropagation(),
     spm,
     spx,
+    sed: statusEditorValues(s, ui, act),
     projectShare,
     space: spacePage,
     pjv,

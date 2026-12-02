@@ -249,6 +249,8 @@ const taskCreate = defineMutation({
       links: cleanLinks(input.links),
       descHtml,
       descText: richTextToPlain(descHtml),
+      // A reason is kept only for a Blocked task (shown and edited only then).
+      blockNoteHtml: t.status === "blocked" && input.blockNoteHtml ? sanitizeRichHtml(input.blockNoteHtml) || null : null,
       createdBy: ctx.userId,
     });
     // "added subtask “X”" on the parent; creation itself is shown from created_by/at (history.js:236-245).

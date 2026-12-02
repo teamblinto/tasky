@@ -36,7 +36,7 @@ export function skipWeekend(date: string, skip: unknown): string {
   return iso(n);
 }
 
-function repeatAnchor(due: string, rule: RepeatRule) {
+export function repeatAnchor(due: string, rule: RepeatRule) {
   const from = rule.at && skipWeekend(rule.at, rule.skipWk) === due ? rule.at : due;
   const day = from === rule.at && rule.day ? rule.day : Number(from.slice(8, 10));
   return { from, day };
@@ -102,4 +102,127 @@ export function nextOccurrence<T extends Repeatable>(task: T, today: string): { 
   };
   if (rule.mode === "reopen") return { task: { ...task, ...moved, lastDone: today }, copy: null };
   return { task: { ...task, repeat: null }, copy: { ...task, ...moved } };
+}
+
+// ---------------------------------------------------------------------------
+// The date picker's Repeat panel (TMB:1109-1188, 1394-1745)
+// ---------------------------------------------------------------------------
+
+/** A new rule's fields (`Rp`, TMB:1109). */
+export const REPEAT_DEFAULT = { every: 1, unit: "week", when: "done", mode: "copy", ends: "never", count: 4, done: 0, skipWk: false } as const;
+
+/** The Repeat panel's working copy (`rpDraft`). `lastEnds` remembers the end choice while "Repeat forever" is ticked. */
+export type RepeatDraft = {
+  every: number;
+  unit: "day" | "week" | "month" | "year";
+  when: "done" | "schedule";
+  mode: "copy" | "reopen";
+  ends: "never" | "count" | "date";
+  count: number;
+  done: number;
+  skipWk: boolean;
+  endDate?: string;
+  custom?: boolean;
+  lastEnds?: "count" | "date";
+  day?: number | null;
+  at?: string | null;
+};
+
+const LEGACY_DRAFT: Record<string, [RepeatDraft["unit"], boolean]> = {
+  daily: ["day", false],
+  weekdays: ["day", true],
+  weekly: ["week", false],
+  monthly: ["month", false],
+  yearly: ["year", false],
+};
+
+/** A stored repeat as the panel's draft, defaults filled in (`ds`, TMB:1119); null for none. */
+export function repeatDraft(value: unknown): RepeatDraft | null {
+  if (!value) return null;
+  if (typeof value === "string") {
+    const [unit, skipWk] = LEGACY_DRAFT[value] ?? ["week", false];
+    return { ...REPEAT_DEFAULT, unit, skipWk };
+  }
+  return { ...REPEAT_DEFAULT, ...(value as object) } as RepeatDraft;
+}
+
+/** The rule as saved: the draft's own bookkeeping (`lastEnds`) stays in the browser. */
+export function repeatToSave(draft: RepeatDraft, before: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...draft };
+  delete out.lastEnds;
+  out.done = repeatDraft(before)?.done || 0;
+  if (out.ends !== "date") delete out.endDate;
+  return out;
+}
+
+export type RepeatFreq = "daily" | "weekdays" | "weekly" | "monthly" | "yearly" | "custom";
+
+/** Which Frequency choice a draft is (`Zp`). */
+export function repeatFreq(d: Pick<RepeatDraft, "custom" | "every" | "unit" | "skipWk">): RepeatFreq {
+  if (d.custom || d.every !== 1) return "custom";
+  if (d.unit === "day") return d.skipWk ? "weekdays" : "daily";
+  return d.unit === "week" ? "weekly" : d.unit === "month" ? "monthly" : "yearly";
+}
+
+/** What picking a Frequency choice sets on the draft. */
+export const FREQ_PATCH: Record<RepeatFreq, Partial<RepeatDraft>> = {
+  daily: { every: 1, unit: "day", skipWk: false, custom: false },
+  weekdays: { every: 1, unit: "day", skipWk: true, custom: false },
+  weekly: { every: 1, unit: "week", skipWk: false, custom: false },
+  monthly: { every: 1, unit: "month", skipWk: false, custom: false },
+  yearly: { every: 1, unit: "year", skipWk: false, custom: false },
+  custom: { custom: true, skipWk: false },
+};
+
+const UNIT_WORDS: Record<string, [string, string, string]> = {
+  day: ["day", "days", "Daily"],
+  week: ["week", "weeks", "Weekly"],
+  month: ["month", "months", "Monthly"],
+  year: ["year", "years", "Yearly"],
+};
+const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MONTH_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** The short label: "Weekdays", "Daily", "Weekly", … or "Every 3 days" (`bb`, TMB:1154). */
+export function repeatShort(rule: Pick<RepeatDraft, "every" | "unit" | "skipWk"> | null): string {
+  if (!rule) return "";
+  const every = +rule.every || 1;
+  const words = UNIT_WORDS[rule.unit] ?? UNIT_WORDS.week;
+  if (every === 1 && rule.unit === "day" && rule.skipWk) return "Weekdays";
+  return every === 1 ? words[2] : `Every ${every} ${words[1]}`;
+}
+
+/**
+ * The long label, e.g. "every week on Monday, skipping weekends · 3 more
+ * times · until 12/31/2026" (`Nb`, TMB:1167). `due` (else `today`) is the
+ * date it runs from; `endLabel` formats the end date in the person's format.
+ */
+export function repeatLong(rule: RepeatDraft | null, due: string, today: string, opts: { dmy?: boolean; endLabel?: (iso: string) => string } = {}): string {
+  if (!rule) return "";
+  const every = +rule.every || 1;
+  const from = due || today;
+  const words = UNIT_WORDS[rule.unit] ?? UNIT_WORDS.week;
+  let text = every === 1 ? `every ${words[0]}` : `every ${every} ${words[1]}`;
+  if (rule.unit === "week") text += ` on ${WEEKDAY_NAMES[new Date(`${from}T00:00:00Z`).getUTCDay()]}`;
+  // Months and years keep the day they started on (see nextRepeat).
+  const anchor = repeatAnchor(from, rule as RepeatRule);
+  if (rule.unit === "month") text += ` on day ${anchor.day}`;
+  if (rule.unit === "year") {
+    const mon = MONTH_SHORT[+anchor.from.slice(5, 7) - 1];
+    text += ` on ${opts.dmy ? `${anchor.day} ${mon}` : `${mon} ${anchor.day}`}`;
+  }
+  const left = rule.ends === "count" ? Math.max(0, (+rule.count || 1) - (rule.done || 0)) : null;
+  const until = rule.ends === "date" && rule.endDate ? ` · until ${opts.endLabel ? opts.endLabel(rule.endDate) : rule.endDate}` : "";
+  return text + (rule.skipWk ? ", skipping weekends" : "") + (left === null ? "" : ` · ${left} more ${left === 1 ? "time" : "times"}`) + until;
+}
+
+/** `iso` plus `months` months, the day clamped to the month's last (`x0`, TMB:1137). */
+export function addMonthsIso(iso: string, months: number): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  let y = d.getUTCFullYear();
+  let m = d.getUTCMonth() + months;
+  y += Math.floor(m / 12);
+  m = ((m % 12) + 12) % 12;
+  const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  return new Date(Date.UTC(y, m, Math.min(d.getUTCDate(), last))).toISOString().slice(0, 10);
 }

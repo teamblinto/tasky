@@ -146,6 +146,23 @@ describe.skipIf(!hasDb)("Phase 5: task mutations", () => {
       expect((await call(OWNER, "task.create", newTask({ priority: "Huge" }))).status).toBe(400);
       expect((await call(OWNER, "task.update", { id: PLAN, patch: { due: "12/01/2026" } })).status).toBe(400);
     });
+    it("create keeps a sanitised description and links, and a Blocked reason only for a Blocked task", async () => {
+      expect((await call(OWNER, "task.create", newTask({ blockNoteHtml: 5 }))).status).toBe(400);
+      const blocked = newTask({
+        status: "blocked",
+        descHtml: '<p>Hi <a href="javascript:alert(1)">x</a></p>',
+        blockNoteHtml: '<p>Waiting <img src="x" onerror="alert(1)"></p>',
+        links: [{ url: "https://example.com", title: " Ex " }, { url: "javascript:alert(1)", title: "bad" }],
+      });
+      expect((await call(OWNER, "task.create", blocked)).status).toBe(200);
+      const r = await row(blocked.id as string);
+      expect(r.descHtml).toBe('<p>Hi <a target="_blank" rel="noopener noreferrer">x</a></p>');
+      expect(r.blockNoteHtml).toBe("<p>Waiting </p>");
+      expect(r.links).toEqual([{ url: "https://example.com", title: "Ex" }]);
+      const open = newTask({ blockNoteHtml: "<p>Not blocked</p>" });
+      expect((await call(OWNER, "task.create", open)).status).toBe(200);
+      expect((await row(open.id as string)).blockNoteHtml).toBeNull();
+    });
     it("reusing an id is a 409 id conflict (R3)", async () => {
       const body = newTask();
       expect((await call(OWNER, "task.create", body)).status).toBe(200);

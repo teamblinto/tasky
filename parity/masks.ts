@@ -43,6 +43,17 @@ export const MASKS: Mask[] = [
       note: "Seed avatars are demo SVGs in the prototype; the new app shows the Google photo URL (differences.md #3).",
     },
   ]),
+  // Phase 5 task screens: every avatar is a span whose inline background is
+  // the person's photo URL (the same in both apps; the new app doesn't serve
+  // the seed's demo SVGs).
+  ...["my-tasks", "managed", "project-tasks", "dashboard", "filter-panel", "grouping", "date-picker", "create-dialog", "status-editor"].map(
+    (capture): Mask => ({
+      capture,
+      selector: '[style*="/avatars/"]',
+      reason: "avatar-url",
+      note: "Assignee, manager and group avatars show the seed's demo SVGs in the prototype; the new app doesn't serve them (Google photos in production) (differences.md #3).",
+    }),
+  ),
   {
     capture: "share-dialog",
     // Each person's picture: the prototype's demo SVG <img>, the new app's initial (no Google photo in the seed).
