@@ -8,7 +8,7 @@
 // localStorage) are gone; the profile control replaces them (O16).
 import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
-import { pathFromRoute, routeFromPath, splitWorkspacePath, workspaceUrl, type Page, type ShellRoute } from "@/lib/routes";
+import { pathFromRoute, routeFromPath, sharedNoteFromUrl, splitWorkspacePath, workspaceUrl, type Page, type ShellRoute } from "@/lib/routes";
 import { isTypingTarget, isWidgetTarget } from "@/lib/shortcuts";
 import { liveQueue } from "@/lib/live";
 import { detailMutation, mergeDetail, type TaskDetail } from "@/lib/taskDetail";
@@ -35,6 +35,10 @@ import type { Shell } from "./types";
 import { UnsavedChangesDialog, type LeaveRequest } from "./UnsavedChangesDialog";
 import { uploadFile, type FileDeps } from "@/ui/files";
 import { PAGE_TITLES, shellValues, type UiState } from "./viewModel";
+import { noteValues, type NoteDeps } from "@/ui/notes/notesValues";
+import { htmlToDocUpdate } from "@/ui/editor/compose";
+import type { NoteView } from "@/lib/notes";
+import type { DateFormatPrefs } from "@/lib/dateFormat";
 
 const ROLE_LABELS = { owner: "Owner", manager: "Manager", member: "Member", guest: "Guest" } as const;
 
@@ -75,6 +79,7 @@ const routeOf = (ui: UiState, tasks: Snapshot["tasks"]): ShellRoute => ({
   spaceId: ui.spaceId,
   projectNotes: ui.projectNotes,
   detailId: ui.detailId && tasks[ui.detailId] ? ui.detailId : null,
+  noteId: ui.noteId,
 });
 /** What closing or switching the task clears (TMB:3981-4000; TM:2567-2575). */
 const TASK_RESET: Partial<UiState> = { menu: null, subAdding: false, subDraft: "", renameId: null, renameDraft: null, lk: null, lkEdit: null, cmEdit: null };
@@ -87,6 +92,9 @@ const fullRoute = (route: Partial<ShellRoute>): Partial<UiState> => ({
   spaceId: route.spaceId ?? null,
   projectNotes: !!route.projectNotes,
   detailId: route.detailId ?? null,
+  noteId: route.noteId ?? null,
+  // Another page closes someone else's shared note (TaskyModel.js:938-942).
+  sharedNote: null,
 });
 /** Refetched tasks in, gone ones out (GET /api/w/:ws/tasks). */
 const mergeTasks = (s: Snapshot, tasks: Snapshot["tasks"], missing: string[]): Snapshot => {
@@ -99,7 +107,21 @@ const dropHiddenTasks = (s: Snapshot): Snapshot => {
   const live = new Set(s.projects.map((p) => p.id));
   return Object.values(s.tasks).every((t) => live.has(t.projectId)) ? s : { ...s, tasks: Object.fromEntries(Object.entries(s.tasks).filter(([, t]) => live.has(t.projectId))) };
 };
-const placesOf = (s: Snapshot) => ({ projects: s.projects.map((p) => p.id), spaces: s.spaces.map((x) => x.id), tasks: s.tasks });
+const placesOf = (s: Snapshot) => ({ projects: s.projects.map((p) => p.id), spaces: s.spaces.map((x) => x.id), tasks: s.tasks, notes: s.notes });
+/** Refetched notes in (GET ?only=notes): all of this person's, so gone ones drop out. */
+const mergeNotes = (s: Snapshot, notes: Record<string, NoteView>): Snapshot => ({ ...s, notes });
+/** A shared note's read (GET /api/w/:ws/notes/:id?owner=): the dialog's state. */
+async function readShared(slug: string, id: string, owner: string): Promise<Pick<NonNullable<UiState["sharedNote"]>, "loading" | "error" | "note">> {
+  try {
+    const res = await fetch(`/api/w/${encodeURIComponent(slug)}/notes/${encodeURIComponent(id)}?owner=${encodeURIComponent(owner)}`, { cache: "no-store" });
+    const body = (await res.json().catch(() => ({}))) as { note?: { title: string; html: string }; error?: string };
+    if (body.note) return { loading: false, error: "", note: { title: body.note.title, body: body.note.html } };
+    // TaskyDemo.jsx:255-272's two messages.
+    return { loading: false, error: body.error === "unshared" ? "This note isn’t shared." : "This note doesn’t exist or was deleted.", note: null };
+  } catch {
+    return { loading: false, error: "This note doesn’t exist or was deleted.", note: null };
+  }
+}
 
 export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   const router = useRouter();
@@ -115,7 +137,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     const prefs = (snapshot.membership.prefs ?? {}) as Partial<Record<"collapsed" | "favSecOpen" | "wsSecOpen", unknown>>;
     const route = routeFromPath(splitWorkspacePath(pathname).segments, role, { workspacesTab, places: placesOf(snapshot) }) ?? { page: "dashboard" as Page, setTab: null, teamId: null };
     const ui: UiState = {
-      ...(fullRoute(route) as Pick<UiState, "page" | "setTab" | "teamId" | "projectId" | "spaceId" | "projectNotes" | "detailId">),
+      ...(fullRoute(route) as Pick<UiState, "page" | "setTab" | "teamId" | "projectId" | "spaceId" | "projectNotes" | "detailId" | "noteId" | "sharedNote">),
       projectTabs: route.projectId ? { [route.projectId]: route.projectNotes ? "notes" : "tasks" } : {},
       ...taskUiFromPrefs(snapshot.membership.prefs),
       mtDraft: "",
@@ -155,7 +177,17 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       cFiles: {},
       cNext: {},
       cmEdit: null,
+      kc: null,
+      pnc: null,
+      noteError: "",
+      noteDrafts: {},
+      noteDraftError: "",
+      noteSharing: false,
+      noteLinkError: null,
     };
+    // Someone else's shared note: over the Notes page (TaskyDemo.jsx openSharedNote).
+    const shared = sharedNoteFromUrl(splitWorkspacePath(pathname).segments, typeof window === "undefined" ? "" : window.location.search, snapshot.me.id);
+    if (shared) Object.assign(ui, fullRoute({ page: "notes" }), { sharedNote: { ...shared, loading: true, error: "", note: null } });
     return new Store<Snapshot, UiState>(snapshot, ui, httpTransport(slug, tab));
   });
   const view = useSyncExternalStore(store.subscribe, store.getView, store.getView);
@@ -204,6 +236,22 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
           // Only details this tab holds (an open task): the rest load when opened.
           const held = what.details.filter((id) => store.getView().server.details?.[id]);
           for (const id of held) await loadDetail(id);
+          return;
+        }
+        if (typeof what === "object" && "notes" in what) {
+          const res = await fetch(`${base}?only=notes`, { cache: "no-store" });
+          if (res.status === 401 || res.status === 403) return window.location.reload();
+          if (res.ok) {
+            const part = (await res.json()) as { notes: Snapshot["notes"] };
+            store.hydrate((s) => mergeNotes(s, part.notes));
+          }
+          // Someone else's shared note being read: read it again (it has no socket, §7.4).
+          const open = store.getView().ui.sharedNote;
+          if (open && what.notes.includes(open.id)) {
+            const next = await readShared(slug, open.id, open.owner);
+            const now = store.getView().ui.sharedNote;
+            if (now && now.id === open.id && now.owner === open.owner) store.setUi({ sharedNote: { ...now, ...next } });
+          }
           return;
         }
         const url =
@@ -270,6 +318,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     const editing = now.cmEdit && s.details?.[now.cmEdit.taskId]?.comments.find((c) => c.id === now.cmEdit!.cid);
     return (
       Object.keys(now.textDrafts).length > 0 ||
+      Object.keys(now.noteDrafts).length > 0 ||
       (now.subAdding && !!now.subDraft.trim()) ||
       (!!now.lk && now.lk.scope.startsWith("dt:") && !!now.lk.url.trim()) ||
       (!!now.lkEdit && now.lkEdit.scope.startsWith("dt:")) ||
@@ -305,7 +354,10 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   );
 
   // ---- URL <-> open page (TaskyDemo.jsx:199-252; S7) --------------------
-  const statePath = workspaceUrl(slug, pathFromRoute(routeOf(ui, view.server.tasks)));
+  // Someone else's shared note keeps its own link (with ?owner=) while open (TaskyDemo.jsx:185-196).
+  const statePath = ui.sharedNote
+    ? `${workspaceUrl(slug, `/notes/${encodeURIComponent(ui.sharedNote.id)}`)}?owner=${encodeURIComponent(ui.sharedNote.owner)}`
+    : workspaceUrl(slug, pathFromRoute(routeOf(ui, view.server.tasks)));
   const synced = useRef<string | null>(null);
   // App -> URL: a new page adds a history entry.
   useEffect(() => {
@@ -322,9 +374,15 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       firstRun.current = false;
       return;
     }
-    if (pathname === synced.current) return;
+    const here = pathname + window.location.search;
+    if (pathname === synced.current || here === synced.current) return;
     const { workspace, segments } = splitWorkspacePath(pathname);
     if (workspace !== slug) return; // leaving the workspace
+    const shared = sharedNoteFromUrl(segments, window.location.search, store.getView().server.me.id);
+    if (shared) {
+      confirmLeave(() => store.setUi({ ...openRoute({ page: "notes" }), menu: null, sharedNote: { ...shared, loading: true, error: "", note: null } }));
+      return;
+    }
     const route = routeFromPath(segments, role, { workspacesTab, places: placesOf(store.getView().server) });
     if (!route) {
       // A page that doesn't exist (any more): the dashboard in its place.
@@ -394,7 +452,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       // The dialogs' drafts go too (DraftManager.discard).
       latest.current.drafts.discardAll();
       for (const src of sources.values()) src.discard();
-      store.setUi({ ct: null, ctBase: null, ctTried: false, lk: null, lkEdit: null, sed: null, menu: null, subAdding: false, subDraft: "", cmEdit: null, renameId: null, renameDraft: null });
+      store.setUi({ ct: null, ctBase: null, ctTried: false, lk: null, lkEdit: null, sed: null, menu: null, subAdding: false, subDraft: "", cmEdit: null, renameId: null, renameDraft: null, noteDrafts: {}, noteDraftError: "" });
       setLeaveRequest(null);
       request.action();
       return;
@@ -421,7 +479,8 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     if (dt.open && after.cmEdit) dt.comments.find((c) => c.editing)?.saveEdit();
     if (dt.open && after.lk?.scope.startsWith("dt:") && after.lk.url.trim()) dt.lkAdd();
     for (const src of sources.values()) if (src.dirty()) src.save();
-    const textsSaved = latest.current.drafts.commitAll();
+    const notesSaved = Object.keys(store.getView().ui.noteDrafts).every((id) => latest.current.v.nb.commitTitle(id));
+    const textsSaved = latest.current.drafts.commitAll() && notesSaved;
     if (!textsSaved || detailDirty()) {
       setLeaveRequest({ ...request, busy: false, error: "Complete the required fields before saving, or stay here to finish editing." });
       return;
@@ -540,10 +599,49 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       }),
     [view.server, ui, acts, store, taskAnchor, drag, refs, slug, confirmLeave, openPage, unsavedApi, drafts, openTask, files],
   );
+  // ---- Notes (Phase 8) ---------------------------------------------------
+  const [noteAnchor, setNoteAnchor] = useState<HTMLElement | null>(null);
+  const { nb, pjn } = useMemo(() => {
+    const deps: NoteDeps = {
+      getUi: () => store.getView().ui,
+      setUi: (patch) => store.setUi(patch),
+      getServer: () => store.getView().server,
+      mutate: (m) => store.mutate(m),
+      confirmLeave,
+      open: (route) => openPage(route),
+      workspaceSlug: slug,
+      anchor: noteAnchor,
+      setAnchor: setNoteAnchor,
+      composeBody: htmlToDocUpdate,
+      upload: (noteId, body, name) => uploadFile(slug, tab, { ownerType: "note", ownerId: noteId, inline: true }, body, name),
+      prefs: view.server.membership.profile as DateFormatPrefs,
+    };
+    return {
+      // eslint-disable-next-line react-hooks/refs -- as placeValues: confirmLeave's leaveRef is read only from event handlers, never while rendering
+      nb: noteValues(view.server, ui, deps, "personal", null),
+      // eslint-disable-next-line react-hooks/refs -- as placeValues: confirmLeave's leaveRef is read only from event handlers, never while rendering
+      pjn: noteValues(view.server, ui, deps, "project", ui.page === "project" ? ui.projectId : null),
+    };
+  }, [view.server, ui, store, confirmLeave, openPage, slug, noteAnchor, tab]);
+  // Switching a project from Notes to its tasks saves the composer (projectNotes.js).
+  const pjv = useMemo(
+    () => ({
+      ...places.pjv,
+      pickView: (view: "list" | "board") => {
+        void pjn.saveComposer();
+        places.pjv.pickView(view);
+      },
+    }),
+    [places.pjv, pjn],
+  );
+
   const v: Omit<Shell, "mobileNav"> = {
     ...base,
     ...places,
     ...tasks,
+    pjv,
+    nb,
+    pjn,
     myEmail: view.server.me.email,
     roleLabel: ROLE_LABELS[role],
     unsaved: unsavedApi,
@@ -626,6 +724,16 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         else if (s.spx) store.setUi({ spx: null });
         else if (s.projectShare) store.setUi({ projectShare: null });
         else if (s.ct) store.setUi({ ct: null, ctBase: null, ctTried: false, lk: null, lkEdit: null });
+        else if (s.sharedNote && s.page === "notes") latest.current.v.nb.closeSharedNote();
+        else if (s.noteId && (latest.current.v.nb.editOpen || latest.current.v.pjn.editOpen)) {
+          // Like Close: the title saves on blur first (AppRoot.jsx:276-290).
+          const a = document.activeElement as HTMLElement | null;
+          if (a?.closest?.('[aria-label="Edit note"]')) a.blur();
+          (latest.current.v.nb.editOpen ? latest.current.v.nb : latest.current.v.pjn).closeEdit();
+        } else if (latest.current.v.nb.cOpen || latest.current.v.pjn.cOpen) {
+          // The composer closes and keeps its note (AppRoot.jsx:291-296).
+          void (latest.current.v.nb.cOpen ? latest.current.v.nb : latest.current.v.pjn).saveComposer();
+        }
         else if (s.detailId && latest.current.v.dt.open) {
           // Like the X button: the field being edited saves (on blur) first,
           // so closing doesn't ask about unsaved changes (AppRoot.jsx:264-276).
@@ -723,9 +831,21 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
           shell.openCreate();
         }
       } else if (k === "n") {
-        // New note (Phase 8 opens the composer): the Notes page.
+        // New note (AppRoot.jsx:365-396): on a project's Notes tab, its
+        // composer; anywhere else the Notes page's.
         event.preventDefault();
-        shell.go("notes");
+        if (shell.pjn.show) {
+          if (!shell.pjn.cOpen) shell.pjn.openComposer();
+          requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-rte="note-composer"][contenteditable="true"]')?.focus());
+          return;
+        }
+        const s = store.getView().ui;
+        if (s.page !== "notes" || s.sharedNote || s.noteId) shell.go("notes");
+        requestAnimationFrame(() => {
+          if (store.getView().ui.page !== "notes") return; // kept by the unsaved prompt
+          if (!latest.current.v.nb.cOpen) latest.current.v.nb.openComposer();
+          requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-rte="note-composer"][contenteditable="true"]')?.focus());
+        });
       } else if (k === "j" || k === "k") {
         if (moveTask(k === "j" ? 1 : -1)) event.preventDefault();
       } else if (k === "ArrowDown" || k === "ArrowUp") {
@@ -784,6 +904,25 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       observer.disconnect();
     };
   }, []);
+
+  // ---- Notes: read a shared note; close an editor whose note is gone ----
+  const shared = ui.sharedNote;
+  useEffect(() => {
+    if (!shared?.loading) return;
+    let live = true;
+    void readShared(slug, shared.id, shared.owner).then((next) => {
+      const now = store.getView().ui.sharedNote;
+      if (live && now && now.id === shared.id && now.owner === shared.owner) store.setUi({ sharedNote: { ...now, ...next } });
+    });
+    return () => {
+      live = false;
+    };
+  }, [shared?.loading, shared?.id, shared?.owner, slug, store]);
+  const noteGone = !!ui.noteId && !view.server.notes?.[ui.noteId];
+  useEffect(() => {
+    // Deleted, moved out of reach, or its project unshared: the editor closes (its socket was closed, §7.4).
+    if (noteGone) store.setUi({ noteId: null, menu: null, noteDraftError: "" });
+  }, [noteGone, store]);
 
   useModalFocus();
 

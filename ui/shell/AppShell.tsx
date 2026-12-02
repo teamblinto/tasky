@@ -3,9 +3,13 @@
 // Prototype components/AppShell.jsx: the frame (sidebar, header, content)
 // and the phone drawer, markup verbatim. Pages are stubs in Phase 2; each
 // later phase replaces its stub with the real view.
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { useIsMobile } from "@/ui/hooks/useIsMobile";
 import { ProjectPage } from "@/ui/places/ProjectPage";
+import { NotesView } from "@/ui/notes/NotesView";
+import { NoteEditorDialog } from "@/ui/notes/NoteEditorDialog";
+import { SharedNoteDialog } from "@/ui/notes/SharedNoteDialog";
+import { NoteColorPopover, NoteMoreMenu, NoteProjectMenu } from "@/ui/notes/NoteMenus";
 import { ProjectShareDialog } from "@/ui/places/ProjectShareDialog";
 import { SpaceDialog } from "@/ui/places/SpaceDialog";
 import { SpaceMenu } from "@/ui/places/SpaceMenu";
@@ -85,12 +89,24 @@ export function AppShell({ v: base, page }: { v: Omit<Shell, "mobileNav">; page:
                 <MyTasksView v={v} />
               ) : v.dt.open && !v.dt.modal ? null : v.pjv.show ? (
                 <ProjectPage v={v} />
+              ) : v.nb.show ? (
+                <NotesView v={v} nb={v.nb} />
               ) : (
                 !v.pgDash && <StubPage page={page} />
               )}
             </div>
           </div>
         </div>
+        {/* The Notes page's and a project Notes tab's dialogs and menus (only one shows at a time). */}
+        {[v.nb, v.pjn].map((nb, i) => (
+          <Fragment key={i}>
+            <NoteEditorDialog nb={nb} />
+            <NoteMoreMenu v={v} nb={nb} />
+            <NoteColorPopover v={v} nb={nb} />
+            <NoteProjectMenu v={v} nb={nb} />
+          </Fragment>
+        ))}
+        <SharedNoteDialog v={v} nb={v.nb} />
         {v.mm.open && <TaskMenu v={v} />}
         {v.dt.open && <TaskDetailView v={{ ...v, dt: v.dt }} />}
         {v.sm.open && <SubtaskMenu v={v} />}

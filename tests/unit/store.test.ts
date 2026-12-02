@@ -130,4 +130,16 @@ describe("Store", () => {
     await done;
     expect(store.getView().server.names.a).toBe("Typed (server)");
   });
+
+  it("dropOnFail: a refusal rolls back and is not kept for Retry (the caller shows its own error)", async () => {
+    const t = manualTransport();
+    const store = new Store<S, object>({ names: { a: "old" } }, {}, t.send);
+    const done = store.mutate({ ...rename("a", "new"), dropOnFail: true });
+    expect(store.getView().server.names.a).toBe("new");
+    t.calls[0].resolve({ ok: false, status: 500, error: "server_error" });
+    expect(await done).toBe(false);
+    expect(store.getView().server.names.a).toBe("old");
+    expect(store.getView().sync).toMatchObject({ error: null, pending: 0 });
+    expect(store.hasFailed()).toBe(false);
+  });
 });

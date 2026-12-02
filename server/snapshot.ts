@@ -3,12 +3,13 @@
 // slices; each later phase adds its own. Personal fields (prefs, profile,
 // timer, email) are the caller's own; guests get no one's email
 // (security.md F2, SEC-2).
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { asStatusList, taskFromRow, type SprintLite, type Status, type Task } from "../lib/tasks.ts";
 import type { TaskDetail } from "../lib/taskDetail.ts";
 import type { WorkSchedule } from "../lib/estimates.ts";
+import type { NoteView } from "../lib/notes.ts";
 import { canAccessProject, canSeePlace, loadAccessData, type AccessRow, type MemberCtx, type Role } from "./policy.ts";
 
 export type PersonView = { id: string; name: string; image: string | null; role: Role; email?: string; title?: string; dept?: string };
@@ -39,6 +40,13 @@ export type Snapshot = {
   projectMembers: Record<string, string[]>;
   /** Every live task in a visible project (architecture §14 item 9; spike S8), without descriptions. */
   tasks: Record<string, Task>;
+  /**
+   * Notes the caller can open (Phase 8): their own personal notes (a
+   * project tag only when they can open that project) and the notes of
+   * every project they can open. Never anyone else's personal note: a
+   * shared one is read by link (GET /api/w/:ws/notes/:id).
+   */
+  notes: Record<string, NoteView>;
   /** The workspace's sprints (read by everyone; no done stats, security.md F21). */
   sprints: (SprintLite & { name: string })[];
   /**
@@ -80,6 +88,58 @@ export async function loadTasks(db: Pick<ReturnType<typeof getDb>, "select"> = g
   return Object.fromEntries(rows.map((r) => [r.id, taskFromRow(r)]));
 }
 
+/** The notes `ctx` can open (Snapshot.notes), by id. `visible`: the projects they can open. */
+export async function loadNotes(db: Pick<ReturnType<typeof getDb>, "select">, ctx: Pick<MemberCtx, "workspaceId" | "userId">, visible: ReadonlySet<string>): Promise<Record<string, NoteView>> {
+  const rows = await db
+    .select({
+      id: schema.notes.id,
+      kind: schema.notes.kind,
+      ownerId: schema.notes.ownerId,
+      projectId: schema.notes.projectId,
+      title: schema.notes.title,
+      color: schema.notes.color,
+      pinned: schema.notes.pinned,
+      position: schema.notes.position,
+      shared: schema.notes.sharedWithWorkspace,
+      html: schema.notes.bodyHtml,
+      updatedAt: schema.notes.updatedAt,
+      updatedBy: schema.notes.updatedBy,
+      createdAt: schema.notes.createdAt,
+    })
+    .from(schema.notes)
+    .where(
+      and(
+        eq(schema.notes.workspaceId, ctx.workspaceId),
+        isNull(schema.notes.deletedAt),
+        or(
+          and(eq(schema.notes.kind, "personal"), eq(schema.notes.ownerId, ctx.userId)),
+          visible.size ? and(eq(schema.notes.kind, "project"), inArray(schema.notes.projectId, [...visible])) : sql`false`,
+        ),
+      ),
+    );
+  return Object.fromEntries(
+    rows.map((r) => [
+      r.id,
+      {
+        id: r.id,
+        kind: r.kind,
+        // A personal note's tag shows only when its owner can still open the project (permissions.js:227-234).
+        projectId: r.projectId && visible.has(r.projectId) ? r.projectId : null,
+        title: r.title,
+        color: r.color,
+        pinned: r.pinned,
+        position: r.position,
+        shared: r.kind === "personal" && r.shared,
+        html: r.html,
+        by: r.ownerId,
+        updatedAt: r.updatedAt ? r.updatedAt.getTime() : null,
+        updatedBy: r.updatedBy,
+        createdAt: r.createdAt.getTime(),
+      } satisfies NoteView,
+    ]),
+  );
+}
+
 /** Workspace settings the task screens read. */
 export function taskSettings(settings: unknown): Snapshot["settings"] {
   const s = (settings ?? {}) as { defPrio?: unknown; depts?: unknown; subtaskLevels?: unknown };
@@ -101,8 +161,8 @@ export function taskSettings(settings: unknown): Snapshot["settings"] {
   return { defPrio: typeof s.defPrio === "string" ? s.defPrio : "Normal", depts, subtaskLevels: typeof s.subtaskLevels === "number" ? s.subtaskLevels : null, work };
 }
 
-/** `tasks: false` leaves the task slice empty (the places refetch, which never needs it). */
-export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?: boolean } = {}): Promise<Snapshot> {
+/** `tasks: false` leaves the task slice empty (the places refetch, which never needs it); `notes: false` the notes. */
+export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?: boolean; notes?: boolean } = {}): Promise<Snapshot> {
   const [ws] = await db.select().from(schema.workspaces).where(eq(schema.workspaces.id, ctx.workspaceId)).limit(1);
   const members = await db
     .select({ m: schema.memberships, u: schema.user })
@@ -215,6 +275,7 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?
     .limit(1);
   const settings = (ws.settings ?? {}) as { company?: unknown };
   const tasks = opts.tasks === false ? {} : await loadTasks(db, ctx.workspaceId, projects.map((p) => p.id));
+  const notes = opts.notes === false ? {} : await loadNotes(db, ctx, visible);
   const sprints = (
     await db
       .select({ id: schema.sprints.id, name: schema.sprints.name, status: schema.sprints.status, start: schema.sprints.start, end: schema.sprints.end })
@@ -246,6 +307,7 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?
     projectStats,
     projectMembers,
     tasks,
+    notes,
     sprints,
   };
 }

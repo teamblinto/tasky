@@ -222,9 +222,17 @@ export type ShellRoute = {
   projectNotes?: boolean;
   /** The task open over the page (/tasks/{id}, routes.js:225-227). */
   detailId?: string | null;
+  /** The note open in the editor: /notes/{id} or /projects/{p}/notes/{id}. */
+  noteId?: string | null;
 };
 /** The places this person can open, for item links (the snapshot's ids). */
-export type RoutePlaces = { projects: readonly string[]; spaces: readonly string[]; tasks?: Readonly<Record<string, unknown>> };
+export type RoutePlaces = {
+  projects: readonly string[];
+  spaces: readonly string[];
+  tasks?: Readonly<Record<string, unknown>>;
+  /** The notes this person can edit (the snapshot's), with their project ("" for personal). */
+  notes?: Readonly<Record<string, { kind: "personal" | "project"; projectId: string | null }>>;
+};
 
 /** Members and guests can't open manager-only pages (permissions.js isLimitedRole). */
 const isLimited = (role: ShellRole) => role === "member" || role === "guest";
@@ -232,14 +240,17 @@ const isLimited = (role: ShellRole) => role === "member" || role === "guest";
 /** Path inside the workspace for an open page, e.g. "/settings/general". */
 export function pathFromRoute(route: ShellRoute): string {
   if (route.detailId) return `/tasks/${encodeURIComponent(route.detailId)}`;
+  const note = route.noteId ? `/notes/${encodeURIComponent(route.noteId)}` : "";
   switch (route.page) {
+    case "notes":
+      return note || "/notes";
     case "team":
       return route.teamId ? `/team/${encodeURIComponent(route.teamId)}` : "/team";
     case "settings":
       return `/settings/${SETTINGS_TAB_PATHS[route.setTab ?? "profile"] ?? "profile"}`;
     case "project":
       if (!route.projectId) return "/dashboard";
-      return `/projects/${encodeURIComponent(route.projectId)}${route.projectNotes ? "/notes" : ""}`;
+      return `/projects/${encodeURIComponent(route.projectId)}${route.projectNotes ? note || "/notes" : ""}`;
     case "space":
       return route.spaceId ? `/spaces/${encodeURIComponent(route.spaceId)}` : "/dashboard";
     default:
@@ -275,9 +286,12 @@ export function routeFromPath(
     case "project": {
       const [tab, noteId, ...more] = rest;
       if (!second || !places.projects.includes(second) || more.length || (tab && tab !== "notes")) return null;
-      // A note link (/notes/{noteId}) opens the Notes tab; the note itself comes with Phase 8.
-      void noteId;
-      return route({ projectId: second, projectNotes: !!tab });
+      // A note link opens the note over the Notes tab, if it is this project's (routes.js:319-321).
+      if (noteId) {
+        const n = places.notes?.[noteId];
+        if (!n || n.kind !== "project" || n.projectId !== second) return null;
+      }
+      return route({ projectId: second, projectNotes: !!tab, noteId: noteId || null });
     }
     case "space":
       return second && places.spaces.includes(second) ? route({ spaceId: second }) : null;
@@ -294,8 +308,31 @@ export function routeFromPath(
       if (tab === "workspaces" && !workspacesTab) return null;
       return route({ setTab: tab });
     }
+    case "notes": {
+      // One of this person's notes (routes.js:295-299). Someone else's shared
+      // note (?owner=) is sharedNoteFromUrl's.
+      if (!second) return route({});
+      const n = places.notes?.[second];
+      return n && n.kind === "personal" ? route({ noteId: second }) : null;
+    }
     default:
-      // Inbox items and notes (/inbox/{id}, /notes/{id}) come with Phases 8 and 10.
+      // Inbox items (/inbox/{id}) come with Phase 10.
       return second ? null : route({});
   }
+}
+
+/**
+ * Someone else's shared note: /{workspace}/notes/{id}?owner={uid}
+ * (TaskyDemo.jsx openSharedNote). Null for any other URL, and for one's own.
+ */
+export function sharedNoteFromUrl(segments: string[], search: string, me: string): { id: string; owner: string } | null {
+  const owner = new URLSearchParams(search).get("owner");
+  if (segments[0] !== "notes" || !segments[1] || segments.length > 2 || !owner || owner === me) return null;
+  let id = segments[1];
+  try {
+    id = decodeURIComponent(id);
+  } catch {
+    // a stray "%"
+  }
+  return { id, owner };
 }
