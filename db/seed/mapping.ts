@@ -9,6 +9,8 @@
 // is either stored or listed in TRANSFORMS (db/seed/transforms.ts), and
 // the round-trip test (tests/db/seed-roundtrip.test.ts) proves it.
 // See db/seed/MAPPING.md for the table of where each field goes.
+import { blockedName, cleanFileName, fileUrl, sniff, SNIFF_BYTES, uploadRule, type OwnerType } from "../../lib/files.ts";
+import { ID_PATTERN } from "../../lib/ids.ts";
 import { richTextToPlain } from "../../lib/richText.ts";
 
 type Obj = Record<string, any>;
@@ -49,7 +51,7 @@ export const ENTITY_KEYS = [
 
 /** Base task fields from the task factory (mockData.js:403-421): always present. */
 const TASK_BASE = ["name", "project", "projectId", "status", "priority", "assignee", "pm", "due", "start", "time", "startTime", "dept", "estimate", "desc", "logs", "links"];
-const TASK_OPTIONAL = ["parent", "sprintId", "outcome", "pmEstimate", "completedAt", "lastDone", "estimateDays", "estimateWork", "estimateWorkDays", "blockNote", "repeat", "outOfSprint"];
+const TASK_OPTIONAL = ["parent", "sprintId", "outcome", "pmEstimate", "completedAt", "lastDone", "estimateDays", "estimateWork", "estimateWorkDays", "blockNote", "repeat", "outOfSprint", "attachments"];
 const ESTIMATE_KEYS = ["estimate", "estimateDays", "estimateWork", "estimateWorkDays"];
 
 export type Rows = {
@@ -84,8 +86,22 @@ export type SeedFile = {
   data: { version: number; state: Obj };
 };
 
-/** Data-URL images found in the seed, which aren't imported (R7). */
+/** Data URLs (images in text, attachments) not imported: without a bucket, or not allowed (R7, security.md §8.7). */
 export type SkippedImage = { where: string; bytes: number };
+
+/** A seed file for the bucket (base64 bytes), put there by db/seed/db.ts uploadSeedFiles. */
+export type SeedUpload = { key: string; mime: string; data: string };
+
+/** A stable 10-character id for an image inside text, which the prototype gave none (FNV-1a and MurmurHash mixing). */
+export function derivedFileId(seed: string): string {
+  let a = 0x811c9dc5;
+  let b = 0x5bd1e995;
+  for (let i = 0; i < seed.length; i++) {
+    a = Math.imul(a ^ seed.charCodeAt(i), 0x01000193);
+    b = Math.imul(b ^ seed.charCodeAt(i), 0x5bd1e995);
+  }
+  return `${(a >>> 0).toString(36)}${(b >>> 0).toString(36)}`.padEnd(10, "0").slice(0, 10);
+}
 
 const emptyToNull = (v: unknown) => (v === "" || v === undefined ? null : v);
 const ms = (v: unknown) => (typeof v === "number" ? new Date(v) : null);
@@ -101,7 +117,7 @@ function allProjects(state: Obj): Obj[] {
   return (state.spaces || []).flatMap((s: Obj) => s.projects || []);
 }
 
-/** Finds data: image URLs in HTML strings; they're reported, not imported (R7). */
+/** Finds data: image URLs in HTML strings; without a bucket they're reported, not imported (R7). */
 function scanDataImages(where: string, html: unknown, skipped: SkippedImage[]): string {
   const text = typeof html === "string" ? html : "";
   for (const m of text.matchAll(/src="(data:[^"]*)"/g)) skipped.push({ where, bytes: m[1].length });
@@ -112,15 +128,64 @@ function scanDataImages(where: string, html: unknown, skipped: SkippedImage[]): 
 // seed → rows
 // ---------------------------------------------------------------------------
 
-export function seedToRows(seed: SeedFile): { rows: Rows; skippedImages: SkippedImage[] } {
+/**
+ * `files`: a bucket is there (S3_*). Then every data URL (an image in text,
+ * an attachment) becomes a files row and an upload, and the text's `src`
+ * becomes /api/files/<id> (R7). Without one, Phase 1's behaviour: text keeps
+ * its data URLs and they, and the attachments, are only reported.
+ */
+export function seedToRows(seed: SeedFile, opts: { files?: boolean } = {}): { rows: Rows; skippedImages: SkippedImage[]; uploads: SeedUpload[] } {
   const state = seed.data.state;
   const wsId = SEED_WORKSPACE_ID;
   const frozenNow = new Date(seed.frozenNow);
   const skipped: SkippedImage[] = [];
+  const uploads: SeedUpload[] = [];
   const rows: Rows = {
     user: [], workspaces: [], creatorAllowlist: [], memberships: [], spaces: [], folders: [], projects: [],
     placeAccess: [], sprints: [], trash: [], tasks: [], taskFollowers: [], favorites: [], comments: [],
     commentLikes: [], timeEntries: [], activity: [], notes: [], notifications: [], imports: [], files: [],
+  };
+  const userOrNull = (uid: unknown) => (typeof uid === "string" && rows.user.some((u) => u.id === uid) ? uid : null);
+
+  type SeedFileIn = { id: string; name: string; ownerType: OwnerType; ownerId: string; inline: boolean; uploadedBy: string | null; createdAt: Date | null; url: unknown };
+  /** One data URL as a files row and an upload, checked like an upload (allowlist, limits); its id, or null when skipped. */
+  const addFile = (where: string, f: SeedFileIn): string | null => {
+    const url = typeof f.url === "string" ? f.url : "";
+    const m = /^data:[^,;]*;base64,([A-Za-z0-9+/=]+)$/.exec(url);
+    const bytes = m ? Buffer.from(m[1], "base64") : null;
+    const name = cleanFileName(f.name);
+    const rule = uploadRule(f.ownerType, f.inline);
+    const mime = bytes && !blockedName(name) && bytes.length <= rule.limit ? sniff(bytes.subarray(0, SNIFF_BYTES), bytes.length <= SNIFF_BYTES, rule.imagesOnly) : null;
+    if (!m || !mime) {
+      skipped.push({ where, bytes: url.length });
+      return null;
+    }
+    const key = `ws/${wsId}/${f.id}`;
+    rows.files.push({ id: f.id, workspaceId: wsId, key, name, size: bytes!.length, mime, uploadedBy: f.uploadedBy, ownerType: f.ownerType, ownerId: f.ownerId, inline: f.inline, createdAt: f.createdAt });
+    uploads.push({ key, mime, data: m[1] });
+    return f.id;
+  };
+  /** A text's data-URL images: uploaded and pointed at /api/files/<id>, or (no bucket) reported and kept. */
+  const textImages = (where: string, html: unknown, ownerType: OwnerType, ownerId: string, by: unknown): string => {
+    if (!opts.files) return scanDataImages(where, html, skipped);
+    let i = 0;
+    return (typeof html === "string" ? html : "").replace(/(<img\b[^>]*?\bsrc=")(data:[^"]*)"/g, (all, pre: string, url: string) => {
+      const at = `${where}#${i++}`;
+      const id = addFile(at, { id: derivedFileId(at), name: "image", ownerType, ownerId, inline: true, uploadedBy: userOrNull(by), createdAt: null, url });
+      return id ? `${pre}${fileUrl(id)}"` : all;
+    });
+  };
+  /** A task's or comment's attachments (attachments.js records); reported only, without a bucket. */
+  const attachments = (where: string, list: unknown, ownerType: "task" | "comment", ownerId: string, by: unknown) => {
+    for (const a of (Array.isArray(list) ? list : []) as Obj[]) {
+      assertKnownKeys(`${where}[${a.id}]`, a, ["id", "name", "size", "type", "url", "addedBy", "addedOn"]);
+      if (!opts.files) {
+        skipped.push({ where: `${where}.${a.id}`, bytes: String(a.url || "").length });
+        continue;
+      }
+      const id = ID_PATTERN.test(a.id) ? a.id : derivedFileId(`${where}.${a.id}`);
+      addFile(`${where}.${a.id}`, { id, name: a.name, ownerType, ownerId, inline: false, uploadedBy: userOrNull(a.addedBy ?? by), createdAt: ms(a.addedOn), url: a.url });
+    }
   };
 
   const projectByName = new Map<string, Obj>(allProjects(state).map((p: Obj) => [p.name, p]));
@@ -249,12 +314,13 @@ export function seedToRows(seed: SeedFile): { rows: Rows; skippedImages: Skipped
       dept: t.dept, due: emptyToNull(t.due), start: emptyToNull(t.start), startTime: t.startTime, time: t.time,
       estimate: pick(t, ESTIMATE_KEYS), pmEstimate: t.pmEstimate ?? null, repeat: t.repeat ?? null,
       sprintId: t.sprintId ?? null, outOfSprint: t.outOfSprint ?? null, outcome: t.outcome ?? null,
-      blockNoteHtml: "blockNote" in t ? scanDataImages(`tasks.${id}.blockNote`, t.blockNote, skipped) : null,
+      blockNoteHtml: "blockNote" in t ? textImages(`tasks.${id}.blockNote`, t.blockNote, "taskdesc", id, meta?.createdBy) : null,
       links: t.links, completedAt: t.completedAt ?? null, lastDone: t.lastDone ?? null,
       createdBy: meta?.createdBy ?? null, createdAt: ms(meta?.createdAt),
-      descHtml: scanDataImages(`tasks.${id}.desc`, t.desc, skipped), descText: richTextToPlain(t.desc),
+      descHtml: textImages(`tasks.${id}.desc`, t.desc, "taskdesc", id, meta?.createdBy), descText: richTextToPlain(t.desc),
       ...extra,
     });
+    attachments(`tasks.${id}.attachments`, t.attachments, "task", id, meta?.createdBy);
     // `sprintId` may be present but empty; keep the distinction.
     if ("sprintId" in t && t.sprintId === "") throw new Error(`seed: task ${id} has an empty sprintId`);
     t.logs.forEach((log: Obj) => {
@@ -292,12 +358,13 @@ export function seedToRows(seed: SeedFile): { rows: Rows; skippedImages: Skipped
 
   // Comments, likes, activity.
   function pushComment(taskId: string, c: Obj, deleted: Obj = {}) {
-    assertKnownKeys(`taskComments.${taskId}[${c.id}]`, c, ["id", "who", "time", "createdAt", "text", "replyTo", "editedAt"]);
+    assertKnownKeys(`taskComments.${taskId}[${c.id}]`, c, ["id", "who", "time", "createdAt", "text", "replyTo", "editedAt", "attachments"]);
     rows.comments.push({
       id: c.id, workspaceId: wsId, taskId, authorId: emptyToNull(c.who), replyTo: c.replyTo ?? null,
-      html: scanDataImages(`taskComments.${taskId}.${c.id}`, c.text, skipped), text: richTextToPlain(c.text),
+      html: textImages(`taskComments.${taskId}.${c.id}`, c.text, "comment", c.id, c.who), text: richTextToPlain(c.text),
       editedAt: ms(c.editedAt), createdAt: ms(c.createdAt), deletedAt: deleted.deletedAt ?? null, deletedBatch: deleted.deletedBatch ?? null,
     });
+    attachments(`taskComments.${taskId}.${c.id}.attachments`, c.attachments, "comment", c.id, c.who);
   }
   for (const [taskId, list] of Object.entries<Obj[]>(state.taskComments || {})) for (const c of list) pushComment(taskId, c);
 
@@ -338,7 +405,7 @@ export function seedToRows(seed: SeedFile): { rows: Rows; skippedImages: Skipped
       rows.notes.push({
         id: n.id, workspaceId: wsId, ownerId: p.uid, projectId: projectIdByName(n.project, `pnote ${n.id}`), kind: "personal",
         title: n.title, color: n.color, pinned: !!n.pinned, position: n.ord, sharedWithWorkspace: !!n.shared,
-        bodyHtml: scanDataImages(`pnotes.${n.id}`, n.body, skipped), bodyText: richTextToPlain(n.body),
+        bodyHtml: textImages(`pnotes.${n.id}`, n.body, "note", n.id, p.uid), bodyText: richTextToPlain(n.body),
         updatedBy: p.uid, updatedAt: ms(n.updatedAt),
       });
     }
@@ -363,7 +430,7 @@ export function seedToRows(seed: SeedFile): { rows: Rows; skippedImages: Skipped
       rows.notes.push({
         id: n.id, workspaceId: wsId, ownerId: emptyToNull(n.by), projectId, kind: "project", title: n.title, color: n.color,
         pinned: !!n.pinned, position, sharedWithWorkspace: false,
-        bodyHtml: scanDataImages(`projNotes.${n.id}`, n.body, skipped), bodyText: richTextToPlain(n.body),
+        bodyHtml: textImages(`projNotes.${n.id}`, n.body, "note", n.id, n.by), bodyText: richTextToPlain(n.body),
         updatedBy: emptyToNull(n.editedBy), updatedAt: ms(n.updatedAt), createdAt: ms(n.createdAt),
       });
     });
@@ -384,7 +451,7 @@ export function seedToRows(seed: SeedFile): { rows: Rows; skippedImages: Skipped
 
   // Rows without a timestamp in the seed get the frozen time, never the wall clock.
   for (const table of Object.values(rows)) for (const row of table) if (row.createdAt === null || row.createdAt === undefined) row.createdAt = frozenNow;
-  return { rows, skippedImages: skipped };
+  return { rows, skippedImages: skipped, uploads };
 }
 
 // ---------------------------------------------------------------------------
@@ -439,6 +506,13 @@ export function rowsToState(rows: Rows, currentUid: string): Obj {
     return withList(space, "shareRemovedIds", accessList("space", s.id, "revoke"));
   });
 
+  /** A task's or comment's attachments (attachments.js records; comments have no addedBy), by when they were added. */
+  const attachmentsOf = (ownerType: string, ownerId: string, withBy: boolean) =>
+    rows.files
+      .filter((f) => f.ownerType === ownerType && f.ownerId === ownerId && !f.inline && !f.deletedAt)
+      .sort((a, b) => Number(t(a.createdAt)) - Number(t(b.createdAt)) || String(a.id).localeCompare(String(b.id)))
+      .map((f) => ({ id: f.id, name: f.name, size: Number(f.size), type: f.mime, url: fileUrl(f.id), ...(withBy ? { addedBy: f.uploadedBy ?? "" } : {}), addedOn: t(f.createdAt) }));
+
   const timeEntriesOf = (taskId: string) =>
     rows.timeEntries.filter((e) => e.taskId === taskId).sort(bySeq).map((e) => ({
       id: e.id, who: e.userId ?? "", date: e.date, time: e.time, mins: e.mins, workMins: e.workMins, note: e.note, billable: e.billable,
@@ -456,6 +530,8 @@ export function rowsToState(rows: Rows, currentUid: string): Obj {
       ["outOfSprint", r.outOfSprint],
     ];
     for (const [k, v] of optional) if (v !== null && v !== undefined) task[k] = v;
+    const files = attachmentsOf("task", r.id, true);
+    if (files.length) task.attachments = files;
     return task;
   };
 
@@ -464,6 +540,8 @@ export function rowsToState(rows: Rows, currentUid: string): Obj {
     const out: Obj = { id: c.id, who: c.authorId ?? "", createdAt: t(c.createdAt), text: c.html };
     if (c.replyTo) out.replyTo = c.replyTo;
     if (c.editedAt) out.editedAt = t(c.editedAt);
+    const files = attachmentsOf("comment", c.id, false);
+    if (files.length) out.attachments = files;
     return out;
   };
   const groupByTask = (list: Obj[], fn: (r: Obj) => Obj) => {

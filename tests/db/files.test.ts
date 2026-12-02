@@ -30,7 +30,7 @@ Object.assign(process.env, {
 
 const { getAuth } = await import("@/server/auth");
 const { setPublisher } = await import("@/server/events");
-const { fileKey, getObject, putObject } = await import("@/server/files");
+const { fileKey, getObject, putObject } = await import("@/server/bucket");
 const uploadRoute = await import("@/app/api/w/[ws]/files/route");
 const downloadRoute = await import("@/app/api/files/[id]/route");
 const mutationRoute = await import("@/app/api/w/[ws]/m/[name]/route");

@@ -11,7 +11,7 @@
 export type Transform = {
   /** Dot path in the state; `*` matches one segment. */
   path: string;
-  kind: "dropped";
+  kind: "dropped" | "rewritten";
   why: string;
   /** Proves the claim for this value (seed side, exported side). */
   verify?: (seedValue: any, exported: any, ctx: TransformContext) => boolean;
@@ -23,6 +23,24 @@ export type TransformContext = {
   /** The exported state (whole). */
   exportedState: Record<string, any>;
 };
+
+const FILE_SRC = /^\/api\/files\/[a-z0-9]{10}$/;
+const SNIFFED_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf", "application/zip", "text/plain"];
+
+/** `exported` is `seed` with each data-URL image source replaced, in order, by an /api/files/<id> (R7). */
+function onlyImageSourcesChanged(seed: unknown, exported: unknown): boolean {
+  if (typeof seed !== "string" || typeof exported !== "string") return false;
+  const srcs = [...exported.matchAll(/src="(\/api\/files\/[a-z0-9]{10})"/g)].map((m) => m[1]);
+  let i = 0;
+  const rebuilt = seed.replace(/(<img\b[^>]*?\bsrc=")data:[^"]*"/g, (_all, pre: string) => `${pre}${srcs[i++] ?? "?"}"`);
+  return i > 0 && i === srcs.length && rebuilt === exported;
+}
+
+const ATTACHMENT_BASES = ["tasks.*.attachments.*", "taskComments.*.*.attachments.*", "trash.*.items.*.attachments.*", "trash.*.comments.*.*.attachments.*"];
+const TEXT_PATHS = [
+  "tasks.*.desc", "tasks.*.blockNote", "taskComments.*.*.text", "trash.*.items.*.desc", "trash.*.items.*.blockNote", "trash.*.comments.*.*.text",
+  "pnotes.*.body", "accountStates.*.pnotes.*.body", "projNotes.*.*.body",
+];
 
 const SHARED_UI_KEYS = ["collapsed", "wsSecOpen", "detailFull", "tab", "view", "timeOpen", "nextId", "priorityReferenceV2", "referenceV2"];
 
@@ -115,6 +133,34 @@ export const TRANSFORMS: Transform[] = [
     },
   ]),
 ];
+
+// Files (Phase 7, R7): with a bucket, db:seed uploads every data URL and
+// the state then points at the file instead. Without one, nothing changes
+// (the data URLs stay in the text and attachments aren't imported).
+TRANSFORMS.push(
+  ...ATTACHMENT_BASES.flatMap((base): Transform[] => [
+    {
+      path: `${base}.url`,
+      kind: "rewritten",
+      why: "The attachment's bytes are in the private bucket; its URL is the file route (architecture.md §9), never a data URL.",
+      verify: (seed, exported) => typeof seed === "string" && seed.startsWith("data:") && FILE_SRC.test(String(exported)),
+    },
+    {
+      path: `${base}.type`,
+      kind: "rewritten",
+      why: "The type is the one the server read from the file's first bytes (security.md §8.7), not the browser's guess from the name.",
+      verify: (_seed, exported) => SNIFFED_TYPES.includes(String(exported)),
+    },
+  ]),
+  ...TEXT_PATHS.map(
+    (path): Transform => ({
+      path,
+      kind: "rewritten",
+      why: "Images inside text are uploaded to the bucket; only their src changes, to /api/files/<id> (R7, security.md F19).",
+      verify: onlyImageSourcesChanged,
+    }),
+  ),
+);
 
 export type Difference = { path: string; seed: unknown; exported: unknown };
 

@@ -104,9 +104,27 @@ Not compared, because the seed doesn't contain them: `user.email_verified`,
 text the prototype shows. Phases 6, 8 and 10 must render the same text from
 the timestamps, and their parity captures check it.
 
-## Data-URL images (R7)
+## Files: data-URL images and attachments (R7, Phase 7)
 
-The importer scans every HTML field (descriptions, block notes, comments,
-notes) for `src="data:…"`. None go into a column. With no bucket wired
-(Phase 7 builds files), any found are skipped and reported by `db:seed`. The
-current seed has none.
+With a bucket (`S3_*` set), `db:seed` uploads every data URL in the seed and
+stores a `files` row for it, checked like an upload (the type allowlist on
+the bytes, the size limits; security.md §8.7). The key is
+`ws/<workspaceId>/<fileId>`.
+
+| Seed | Rows | Back in the state |
+|---|---|---|
+| `tasks[id].attachments[]` `{id, name, size, type, url, addedBy, addedOn}` | `files` (owner `task`, same `id`, `uploaded_by` = addedBy, `created_at` = addedOn, `mime` read from the bytes) | the same record; `url` is `/api/files/<id>`, `type` the sniffed type |
+| `taskComments[task][].attachments[]` `{id, name, size, type, url, addedOn}` | `files` (owner `comment`, `uploaded_by` = the comment's author) | the same, without `addedBy` |
+| `src="data:…"` in descriptions, block notes, comments, notes | `files` (owner `taskdesc`, `comment` or `note`, `inline`, a stable id from where it is) | the text, with each such `src` now `/api/files/<id>` |
+
+`size` is the byte count. Attachments come back ordered by `addedOn`, then
+id. These are the `rewritten` rules in `db/seed/transforms.ts`, and the
+round-trip test checks them on the `files` parity fixture
+(`fixtures/files.ts`). A data URL that isn't allowed (an SVG, a file over its
+limit) or an attachment the prototype kept without bytes is skipped and
+reported.
+
+Without a bucket, the importer does what Phase 1 did: text keeps its data
+URLs (the sanitiser no longer shows them) and attachments aren't imported;
+all of them are reported by `db:seed`. The current `fixtures/seed.json` has
+none.
