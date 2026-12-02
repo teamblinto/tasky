@@ -1,0 +1,1 @@
+ALTER TABLE "files" ADD COLUMN "inline" boolean DEFAULT false NOT NULL;

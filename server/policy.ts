@@ -354,6 +354,49 @@ export function canComment(actor: Actor, action: CommentAction, projectId: strin
   return true;
 }
 
+// ---------------------------------------------------------------------------
+// Files (security.md §8.7, architecture.md §9): a file follows its owner's
+// rule. Reading needs read access to the owner, uploading and removing
+// need edit access. An owner row that doesn't exist yet (a comment being
+// written, a task being created, R3 client ids) is "pending": only the
+// person who uploaded may read the file until the owner is created.
+// ---------------------------------------------------------------------------
+
+export type FileOwner =
+  | { type: "task" | "taskdesc"; projectId: string }
+  | { type: "comment"; projectId: string; authorId: string | null }
+  | { type: "note"; projectId: string | null; ownerId: string | null; shared: boolean }
+  | { type: "logo" }
+  | { type: "avatar"; userId: string }
+  | { type: "pending" };
+
+/**
+ * Whether `actor` may read or write (upload, remove) a file of `owner`
+ * (null: the owner is gone). `uploadedBy` is the file's uploader, for a
+ * pending owner. Attachments: anyone who can edit the task removes them
+ * (security.md §5 "decide": the prototype's behaviour).
+ */
+export function canFile(actor: Actor, action: "read" | "write", owner: FileOwner | null, data: PlaceData, uploadedBy?: string | null): boolean {
+  if (!actor || !owner) return false;
+  switch (owner.type) {
+    case "pending":
+      return action === "write" || (!!uploadedBy && uploadedBy === actor.userId);
+    case "task":
+    case "taskdesc":
+      return canTask(actor, action === "read" ? "view" : "edit", owner.projectId, data);
+    case "comment":
+      return canComment(actor, action === "read" ? "view" : "edit", owner.projectId, data, owner.authorId);
+    case "note":
+      if (owner.projectId) return canTask(actor, action === "read" ? "view" : "edit", owner.projectId, data);
+      return owner.ownerId === actor.userId || (action === "read" && owner.shared);
+    case "logo":
+      // Settings → company is the owner's (security.md §5).
+      return action === "read" || actor.role === "owner";
+    case "avatar":
+      return action === "read" || owner.userId === actor.userId;
+  }
+}
+
 /**
  * Who may be notified about a task (security.md F10, §6.7): an active member
  * of the workspace (`role` known) who can open its project. Checked when a

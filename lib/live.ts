@@ -2,7 +2,7 @@
 // /api/events are coalesced over 100 ms, our own tab's are skipped, and each
 // burst becomes as few refetches as it needs: the places part for hierarchy
 // events, the changed tasks by id for task events, the detail of tasks whose
-// comments or fields changed (comment events carry the task's id; the app
+// comments or fields changed (comment and file events carry the task's id; the app
 // refetches only details it holds), and the full snapshot
 // for anything else (access, a reconnect), which then covers the rest.
 // While a drag or a focused field is active the refetch waits, then runs
@@ -58,7 +58,7 @@ export function liveQueue(opts: { tab: string; busy: () => boolean; refetch: (wh
   return {
     push(event: LiveEvent) {
       if (event.tab === opts.tab) return;
-      add(event.type === "task" ? "task" : event.type === "comment" ? "detail" : PLACE_TYPES.has(event.type) ? "places" : "snapshot", event.id);
+      add(event.type === "task" ? "task" : event.type === "comment" || event.type === "file" ? "detail" : PLACE_TYPES.has(event.type) ? "places" : "snapshot", event.id);
     },
     /** (Re)connected: re-read everything; there is no replay log. */
     resync: () => add("snapshot"),
