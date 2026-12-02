@@ -149,9 +149,64 @@ const PLACE_ACTIONS = {
   },
 } satisfies Record<string, (page: Page) => Promise<void>>;
 
+// ---- Phase 5: the task screens ----------------------------------------------
+
+/** The keyboard layer and the views' handlers attach in effects after first paint. */
+const settle = (page: Page) => page.waitForTimeout(500);
+async function groupBy(page: Page, label: string) {
+  await page.locator("button[data-zt-group-btn]").click();
+  await page.getByRole("menu", { name: "Group tasks" }).getByRole("menuitemradio", { name: label }).click();
+  await page.getByRole("menu", { name: "Group tasks" }).waitFor({ state: "detached" });
+  await expectGrouped(page, label);
+  await away(page);
+}
+/** The pointer leaves the button it clicked, so no hover tooltip shows (it would after 350 ms). */
+const away = (page: Page) => page.mouse.move(1, 1);
+const expectGrouped = (page: Page, label: string) => page.locator(`button[data-zt-group-btn][aria-label="Group and sort: ${label}"]`).waitFor();
+const TASK_ACTIONS = {
+  "board-view": async (page: Page) => {
+    await page.getByRole("button", { name: "Board view" }).click();
+    await page.locator('button[aria-label="Board view"][aria-pressed="true"]').waitFor();
+    await away(page);
+  },
+  "filter-panel": async (page: Page) => {
+    await page.getByRole("button", { name: "Filter tasks" }).click();
+    await page.getByRole("dialog", { name: "Filter tasks" }).waitFor();
+    await away(page);
+  },
+  "group-due": (page: Page) => groupBy(page, "Due date"),
+  "group-priority": (page: Page) => groupBy(page, "Priority"),
+  "group-assignee": (page: Page) => groupBy(page, "Assignee"),
+  "group-manager": (page: Page) => groupBy(page, "Manager"),
+  "group-dept": (page: Page) => groupBy(page, "Department"),
+  "group-project": (page: Page) => groupBy(page, "Project"),
+  "date-picker": async (page: Page) => {
+    // The first list row's due-date cell.
+    await page.locator('main [data-task-id] button[aria-label="Due date"]').first().click();
+    await page.getByRole("dialog", { name: "Task dates" }).waitFor();
+    await away(page);
+  },
+  "create-dialog": async (page: Page) => {
+    await settle(page);
+    await page.locator("body").press("c");
+    await page.getByRole("dialog", { name: "Create task" }).waitFor();
+  },
+  "status-editor-space": async (page: Page) => {
+    await rowButton(page, "Space options", "Noor Studio");
+    await menuItem(page, "Edit task statuses");
+    await page.getByRole("dialog", { name: "Edit task statuses" }).waitFor();
+  },
+  "status-editor-project": async (page: Page) => {
+    await rowButton(page, "Project options", "Website");
+    await menuItem(page, "Edit task statuses");
+    await page.getByRole("dialog", { name: "Edit task statuses" }).waitFor();
+  },
+} satisfies Record<string, (page: Page) => Promise<void>>;
+
 /** Interactions run identically in both apps before a capture. */
 export const ACTIONS: Record<NonNullable<Capture["action"]>, (page: Page) => Promise<void>> = {
   ...PLACE_ACTIONS,
+  ...TASK_ACTIONS,
   shortcuts: async (page) => {
     // The keyboard layer attaches in an effect after first paint.
     await page.waitForTimeout(500);
@@ -194,7 +249,16 @@ export async function openCapture(page: Page, url: string, capture: Capture, ext
     style.textContent = css;
     document.head.append(style);
   }, KILL_SWITCH_CSS + extraCss);
-  if (capture.waitForText) await page.getByText(capture.waitForText).first().waitFor();
+  // "Your workspace" also matches LoadingScreen's "Loading your workspace…":
+  // wait for that to go too (except when it is what's captured). The text is
+  // then only required in the page: on phones the sidebar's copy sits in the
+  // closed drawer.
+  if (capture.serverHtmlOnly) {
+    if (capture.waitForText) await page.getByText(capture.waitForText).first().waitFor();
+  } else {
+    await page.getByText("Loading your workspace…").waitFor({ state: "hidden" });
+    if (capture.waitForText) await page.getByText(capture.waitForText).first().waitFor({ state: "attached" });
+  }
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await page.getByText("Loading page…").waitFor({ state: "detached" }).catch(() => undefined);
   if (capture.action) await ACTIONS[capture.action](page);

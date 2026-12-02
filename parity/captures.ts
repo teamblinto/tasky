@@ -63,7 +63,20 @@ export type CaptureAction =
   // ProjectShareDialog for each kind of place.
   | "share-project"
   | "share-folder"
-  | "share-space";
+  | "share-space"
+  // Phase 5: the task screens' views, panels and dialogs.
+  | "board-view"
+  | "filter-panel"
+  | "group-due"
+  | "group-priority"
+  | "group-assignee"
+  | "group-manager"
+  | "group-dept"
+  | "group-project"
+  | "date-picker"
+  | "create-dialog"
+  | "status-editor-space"
+  | "status-editor-project";
 
 const ALL_ROLES: Persona[] = ["owner", "manager", "member", "guest"];
 const ALL_VIEWPORTS: ViewportName[] = ["desktop", "laptop", "phone"];
@@ -113,6 +126,47 @@ function placeStates(): Capture[] {
       dialog("space-dialog", s, MANAGERS, '[role="dialog"][aria-modal="true"]'),
     ),
     ...(["share-project", "share-folder", "share-space"] as const).map((s) => dialog("share-dialog", s, MANAGERS, '[aria-labelledby="project-share-title"]')),
+  ];
+}
+
+/**
+ * Phase 5: the task screens on the seed. They compare the content area (and
+ * the panel or dialog when one is open): the sidebar and header are Phase
+ * 2-3 rows, and the sidebar's Inbox badge is Phase 10's (differences.md #4).
+ */
+const CONTENT = ".zt-app-content";
+function taskStates(): Capture[] {
+  const row = (id: string, path: string, state: string, extra: Partial<Capture> = {}): Capture => ({
+    id,
+    phase: 5,
+    route: { prototype: `/noor-studio${path}`, app: `/noor-studio${path}` },
+    roles: ALL_ROLES,
+    viewports: ALL_VIEWPORTS,
+    state,
+    fixture: "seed",
+    waitForText: "Your workspace",
+    regions: [CONTENT],
+    ...extra,
+  });
+  const project = `/projects/${WEBSITE}`;
+  return [
+    row("my-tasks", "/my-tasks", "default"),
+    row("managed", "/managed", "default"),
+    row("project-tasks", project, "list"),
+    row("project-tasks", project, "board", { action: "board-view" }),
+    row("dashboard", "/dashboard", "default"),
+    row("dashboard", "/dashboard", "empty", { fixture: "empty" }),
+    row("filter-panel", "/my-tasks", "open", { action: "filter-panel", regions: [CONTENT, '[role="dialog"][aria-label="Filter tasks"]'] }),
+    // Every grouping besides Status (the default rows above): My Tasks has all
+    // but Assignee, which Managed by Me has.
+    ...(["due", "priority", "manager", "dept", "project"] as const).map((g) => row("grouping", "/my-tasks", `group-${g}`, { action: `group-${g}` })),
+    row("grouping", "/managed", "group-assignee", { action: "group-assignee" }),
+    row("date-picker", project, "open", { action: "date-picker", regions: [CONTENT, '[role="dialog"][aria-label="Task dates"]'] }),
+    row("create-dialog", "/my-tasks", "open", { action: "create-dialog", regions: [CONTENT, '[role="dialog"][aria-label="Create task"]'] }),
+    // Members and guests have no "Edit task statuses" (TMB:~11300).
+    ...(["status-editor-space", "status-editor-project"] as const).map((a) =>
+      row("status-editor", "/dashboard", a.slice("status-editor-".length), { roles: MANAGERS, action: a, regions: ['[role="dialog"][aria-label="Edit task statuses"]'] }),
+    ),
   ];
 }
 
@@ -230,7 +284,8 @@ export const CAPTURES: Capture[] = [
     waitForText: "Your workspace",
   },
   {
-    // The task list and notes are Phases 5 and 8: the shell only (differences.md #10).
+    // The shell around the project page; its task list is the Phase 5
+    // `project-tasks` rows, its Notes tab Phase 8 (differences.md #10).
     id: "project-page",
     phase: 3,
     route: { prototype: `/noor-studio/projects/${WEBSITE}`, app: `/noor-studio/projects/${WEBSITE}` },
@@ -242,4 +297,5 @@ export const CAPTURES: Capture[] = [
     regions: SHELL_REGIONS,
   },
   ...placeStates(),
+  ...taskStates(),
 ];

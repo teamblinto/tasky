@@ -2,7 +2,10 @@
 // seed role without a page error, and its first rows come from the seed.
 // Pixel and markup parity for these screens are the Phase 5 rows in
 // parity/captures.ts (package F); this only guards against a broken render.
-import { expect, test } from "@playwright/test";
+// Then the two-browser check (implementation-plan §5.5, new app only): a
+// task created with the Create task dialog, then completed, shows in another
+// browser in under a second. The task is deleted again at the end.
+import { expect, test, type Browser } from "@playwright/test";
 
 const SLUG = "noor-studio";
 const ROLES = ["demo-omar", "demo-amina", "demo-yusuf", "demo-ibrahim"] as const;
@@ -35,3 +38,51 @@ for (const as of ROLES) {
     await context.close();
   });
 }
+
+async function signedIn(browser: Browser, base: string, as: string, path: string) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  expect((await context.request.post(`${base}/api/test-auth/sign-in`, { data: { as } })).ok(), `sign in as ${as}`).toBe(true);
+  const page = await context.newPage();
+  await page.goto(`${base}/${SLUG}${path}`);
+  await expect(page.getByPlaceholder("Search tasks", { exact: true })).toBeVisible();
+  return { context, page };
+}
+
+test("a task created with the dialog, then completed, shows in the other browser in under a second", async ({ browser }, testInfo) => {
+  const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+  const path = "/projects/r4x8b3nf6a";
+  const owner = await signedIn(browser, APP_URL, "demo-omar", path);
+  const member = await signedIn(browser, APP_URL, "demo-yusuf", path);
+  const name = `Live task ${Date.now().toString(36)}`;
+  let id: string | null = null;
+  try {
+    // The keyboard layer attaches after first paint.
+    await owner.page.waitForTimeout(500);
+    await owner.page.locator("body").press("c");
+    const dialog = owner.page.getByRole("dialog", { name: "Create task" });
+    await dialog.getByRole("textbox", { name: "Task name" }).fill(name);
+    await dialog.getByRole("button", { name: "Create task" }).click();
+    const there = member.page.locator("main [data-task-id]", { hasText: name });
+    await expect(there).toBeVisible({ timeout: 1000 });
+    id = await there.getAttribute("data-task-id");
+    await expect(there.getByRole("button", { name: "Status: To Do" })).toBeVisible();
+
+    // Completed in the owner's browser: the member's row shows it as Complete.
+    const here = owner.page.locator(`main [data-task-id="${id}"]`);
+    await here.getByRole("button", { name: "Status: To Do" }).click();
+    await owner.page.getByRole("listbox", { name: "Status" }).getByRole("option", { name: "Complete", exact: true }).click();
+    // A completed task leaves the member's list (Show completed is off there).
+    await expect(member.page.locator(`main [data-task-id="${id}"]`)).toHaveCount(0, { timeout: 1000 });
+    await member.page.getByRole("button", { name: "Show completed tasks" }).click();
+    await expect(member.page.locator(`main [data-task-id="${id}"]`).getByRole("button", { name: "Status: Complete" })).toBeVisible();
+  } finally {
+    if (id) {
+      const status = await owner.page.evaluate(
+        async ([slug, id]) => (await fetch(`/api/w/${slug}/m/task.delete`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id }) })).status,
+        [SLUG, id] as const,
+      );
+      expect(status).toBe(200);
+    }
+    await Promise.all([owner.context.close(), member.context.close()]);
+  }
+});

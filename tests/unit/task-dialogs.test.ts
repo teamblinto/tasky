@@ -142,7 +142,7 @@ describe("status editor (lib/statusEditor.ts)", () => {
   });
   it("new colours take turns; Save trims names, or inherits again", () => {
     expect(newStatusColor(DEFAULT_STATUSES)).toBe("#0091FF"); // (5 + 4) % 8
-    expect(newStatusColor(DEFAULT_STATUSES, "#123456")).toBe("#123456");
+    expect(newStatusColor(DEFAULT_STATUSES, "#6366F1")).toBe("#6366F1");
     expect(statusListBlank([{ ...DEFAULT_STATUSES[0], name: " " }])).toBe(true);
     const saved = statusesToSave([{ id: "x", name: " X ", color: "#0091FF" }, ...DEFAULT_STATUSES], false)!;
     expect(saved.map((s) => s.id)).toEqual(["todo", "x", "progress", "review", "blocked", "done"]);
