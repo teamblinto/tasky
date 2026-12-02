@@ -9,7 +9,8 @@
 // statuses; set a due date through the picker; edit a status list. Phase 6:
 // task detail (open from a row, edit each field, subtasks), comments
 // (write, reply, like, edit, delete), the #comment- link, the unsaved
-// prompt for a dirty task name, and the rich-text editor's rules.
+// prompt for a dirty task name, and the rich-text editor's rules. Phase 7:
+// attach, open and remove a task's file; a comment's image and the viewer.
 import { expect, test, type BrowserContext, type Page, type TestInfo } from "@playwright/test";
 import { loadAppFixture, prototypeStorage, type Fixture } from "./fixtures";
 import { freezeClock, PROTOTYPE_ONLY_CSS, seed, seedPrototype, signInApp } from "./harness";
@@ -53,6 +54,8 @@ const path = (page: Page) => new URL(page.url()).pathname;
 const activeLabel = (page: Page) => page.evaluate(() => (document.activeElement?.getAttribute("aria-label") || document.activeElement?.textContent || "").trim());
 
 const WEBSITE = "r4x8b3nf6a";
+/** A 1×1 PNG. */
+const PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 /** Website Development: a description, three subtasks, two comments (the second a reply). */
 const DEV = "p8w4n1zr6t";
 const detailPanel = (page: Page) => page.locator(".zt-task-detail");
@@ -604,6 +607,60 @@ for (const app of APPS) {
       await page.getByRole("menuitem", { name: "Delete comment" }).click();
       await expect(comments).toHaveCount(3);
       await expect(panel.getByText("Looks ready to ship today")).toHaveCount(0);
+      await context.close();
+    });
+
+    // Phase 7: files. The prototype keeps them as data URLs in the browser;
+    // the new app uploads them to the bucket. Undo of a remove is Phase 13.
+    test("attach a file to a task, open it, remove it", async ({ browser }, testInfo) => {
+      const { page, context } = await open(app, browser, testInfo, `/noor-studio/tasks/${DEV}`, "seed", { fresh: true });
+      await shell(page);
+      const panel = detailPanel(page);
+      const heading = panel.getByText(/^Attachments/);
+      await expect(heading).toHaveText("Attachments");
+      const chooser = page.waitForEvent("filechooser");
+      await panel.locator("button.zt-val", { hasText: "Attach file" }).click();
+      await (await chooser).setFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("Release notes\n") });
+      const card = panel.getByRole("link", { name: /notes\.txt/ });
+      await expect(card).toBeVisible();
+      await expect(card).toContainText("14 B");
+      await expect(heading).toHaveText("Attachments 1");
+      // Open: it downloads under its name.
+      const download = page.waitForEvent("download");
+      await card.click();
+      expect((await download).suggestedFilename()).toBe("notes.txt");
+      // Remove: gone at once (the Undo toast is Phase 13).
+      await panel.getByRole("button", { name: "Remove notes.txt" }).click();
+      await expect(card).toHaveCount(0);
+      await expect(heading).toHaveText("Attachments");
+      await context.close();
+    });
+
+    test("attach an image to a comment, send it, open it in the viewer", async ({ browser }, testInfo) => {
+      const { page, context } = await open(app, browser, testInfo, `/noor-studio/tasks/${DEV}`, "seed", { fresh: true });
+      await shell(page);
+      const panel = detailPanel(page);
+      const comments = panel.locator(".zt-comment");
+      await expect(comments).toHaveCount(2);
+      const chooser = page.waitForEvent("filechooser");
+      await panel.locator('button[aria-label="Attach file"]').click();
+      await (await chooser).setFiles({ name: "pixel.png", mimeType: "image/png", buffer: PIXEL });
+      const pending = panel.getByRole("list", { name: "Attached files" });
+      await expect(pending.getByRole("listitem")).toHaveCount(1);
+      await expect(pending).toContainText("pixel.png");
+      // A comment may be files only.
+      await panel.getByRole("button", { name: "Comment", exact: true }).click();
+      await expect(comments).toHaveCount(3);
+      await expect(pending).toHaveCount(0);
+      const thumb = comments.nth(2).getByRole("button", { name: "View pixel.png" });
+      await expect(thumb).toBeVisible();
+      // Open: the image viewer, closed with Escape.
+      await thumb.click();
+      const viewer = page.getByRole("dialog", { name: "pixel.png" });
+      await expect(viewer).toBeVisible();
+      await expect(viewer.getByRole("link", { name: "Download" })).toHaveAttribute("download", "pixel.png");
+      await page.keyboard.press("Escape");
+      await expect(viewer).toBeHidden();
       await context.close();
     });
 

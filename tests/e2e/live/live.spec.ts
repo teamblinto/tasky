@@ -5,6 +5,7 @@
 //
 // - A project rename and a share land in the other browser in < 1 s.
 // - The guest, once shared, sees the project appear.
+// - An attachment added (and removed) shows in another browser in < 1 s.
 // - A killed and restarted server: the client reconnects and re-snapshots
 //   (a change made while it was down shows up without a reload).
 import { spawn, type ChildProcess } from "node:child_process";
@@ -12,6 +13,8 @@ import { expect, test, type Browser, type BrowserContext, type Page } from "@pla
 
 const SLUG = "noor-studio";
 const CAMPAIGN = "g7t2k9cm5w";
+/** Website Development (Website is shared with the guest). */
+const DEV = "p8w4n1zr6t";
 
 type Access = { placeType: string; placeId: string; userId: string; kind: "grant" | "revoke" };
 
@@ -68,6 +71,33 @@ test.describe("live updates (new app only)", () => {
       await mutate(owner.page, "project.rename", { id: CAMPAIGN, name: "Campaign" });
       await expect(sidebarProject(guest.page, "Campaign live")).toHaveCount(0);
       await Promise.all([owner.context.close(), member.context.close(), guest.context.close()]);
+    }
+  });
+
+  test("an attachment added in one browser shows in the other in under a second (Phase 7)", async ({ browser }, testInfo) => {
+    const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+    const owner = await signedIn(browser, APP_URL, "owner");
+    const guest = await signedIn(browser, APP_URL, "guest");
+    let id = "";
+    try {
+      await guest.page.goto(`${APP_URL}/${SLUG}/tasks/${DEV}`);
+      const panel = guest.page.locator(".zt-task-detail");
+      await expect(panel.getByText(/^Attachments/)).toHaveText("Attachments");
+      // The upload route, from the owner's page: the raw bytes and its tab id.
+      id = await owner.page.evaluate(async ([slug, task]) => {
+        const id = Math.random().toString(36).slice(2, 12).padEnd(10, "0");
+        const q = new URLSearchParams({ ownerType: "task", ownerId: task, id, name: "live.txt" });
+        const res = await fetch(`/api/w/${slug}/files?${q}`, { method: "POST", headers: { "x-tab-id": "e2e" }, body: new Blob(["live\n"]) });
+        return res.ok ? id : "";
+      }, [SLUG, DEV] as const);
+      expect(id).not.toBe("");
+      await expect(panel.getByRole("link", { name: /live\.txt/ })).toBeVisible({ timeout: 1000 });
+      await mutate(owner.page, "file.remove", { id });
+      id = "";
+      await expect(panel.getByRole("link", { name: /live\.txt/ })).toHaveCount(0, { timeout: 1000 });
+    } finally {
+      if (id) await mutate(owner.page, "file.remove", { id });
+      await Promise.all([owner.context.close(), guest.context.close()]);
     }
   });
 

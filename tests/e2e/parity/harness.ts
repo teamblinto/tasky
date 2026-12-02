@@ -267,11 +267,40 @@ const DETAIL_ACTIONS = {
   },
 } satisfies Record<string, (page: Page) => Promise<void>>;
 
+// ---- Phase 7: files ------------------------------------------------------------
+
+/** Every image in the panel and the viewer has loaded (from data URLs in the prototype, /api/files here). */
+const imagesLoaded = (page: Page) =>
+  page.waitForFunction(() => [...document.querySelectorAll<HTMLImageElement>(".zt-task-detail img, [data-zt-lightbox] img")].every((i) => i.complete && i.naturalWidth > 0));
+const FILE_ACTIONS = {
+  "files-details": async (page: Page) => {
+    const card = detail(page).getByText("Homepage mockup.png");
+    await card.waitFor();
+    await card.scrollIntoViewIfNeeded();
+    await away(page);
+  },
+  "files-activity": async (page: Page) => {
+    await settle(page);
+    await activityTab(page);
+    await detail(page).locator("[data-lightbox]").first().waitFor();
+    await imagesLoaded(page);
+    await away(page);
+  },
+  "files-lightbox": async (page: Page) => {
+    await FILE_ACTIONS["files-activity"](page);
+    await detail(page).locator("[data-lightbox]").first().click();
+    await page.locator("[data-zt-lightbox] img").waitFor();
+    await imagesLoaded(page);
+    await away(page);
+  },
+} satisfies Record<string, (page: Page) => Promise<void>>;
+
 /** Interactions run identically in both apps before a capture. */
 export const ACTIONS: Record<NonNullable<Capture["action"]>, (page: Page) => Promise<void>> = {
   ...PLACE_ACTIONS,
   ...TASK_ACTIONS,
   ...DETAIL_ACTIONS,
+  ...FILE_ACTIONS,
   shortcuts: async (page) => {
     // The keyboard layer attaches in an effect after first paint.
     await page.waitForTimeout(500);

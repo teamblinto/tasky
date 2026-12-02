@@ -5,16 +5,21 @@
 //                  empty-workspace shell (Phase 2 captures).
 //   "empty-2ws"    "empty", plus a second workspace owned by the owner
 //                  persona, so the workspace switcher is a dropdown.
+//   "files"        "seed" plus attachments on a task and a comment, and an
+//                  image inside that comment (fixtures/files.ts). The new
+//                  app's copy goes through db/seed with a bucket (S3_*).
 // The prototype gets the state through localStorage; the new app through
 // the DB, mapped by db/seed (the same code as `pnpm db:seed`).
 import { eq } from "drizzle-orm";
 import { getDb } from "../../../db/client";
 import * as schema from "../../../db/schema";
-import { deleteWorkspace, insertRows } from "../../../db/seed/db";
+import { deleteWorkspace, insertRows, uploadSeedFiles } from "../../../db/seed/db";
 import { SEED_WORKSPACE_ID, seedToRows, type SeedFile } from "../../../db/seed/mapping";
+import { withFiles } from "../../../fixtures/files";
+import { storage } from "../../../server/bucket";
 import { seed } from "./harness";
 
-export type Fixture = "seed" | "empty" | "empty-2ws";
+export type Fixture = "seed" | "empty" | "empty-2ws" | "files";
 
 export const SECOND_WORKSPACE = { id: "secondws01", slug: "second-studio", name: "Second Studio" };
 
@@ -30,6 +35,7 @@ const EMPTY_ACCOUNT_KEYS = ["order", "favs", "favPlaces", "pnotes", "notes", "nS
 export function stateFor(fixture: Fixture): State {
   const state = structuredClone((seed.data as { state: State }).state);
   if (fixture === "seed") return state;
+  if (fixture === "files") return withFiles(state, seed.frozenNow);
   Object.assign(state, structuredClone(EMPTY));
   for (const account of Object.values(state.accountStates ?? {})) {
     for (const key of EMPTY_ACCOUNT_KEYS) if (key in account) account[key] = structuredClone(EMPTY[key] ?? null);
@@ -58,7 +64,12 @@ export async function loadAppFixture(fixture: Fixture, { force = false } = {}): 
   await db.delete(schema.workspaces).where(eq(schema.workspaces.id, SECOND_WORKSPACE.id));
   await deleteWorkspace(db, SEED_WORKSPACE_ID);
   const file = { ...(seed as unknown as SeedFile), data: { ...(seed.data as object), state: stateFor(fixture) } } as SeedFile;
-  await insertRows(db, seedToRows(file).rows);
+  const { rows, uploads } = seedToRows(file, { files: fixture === "files" });
+  if (uploads.length) {
+    if (!storage()) throw new Error('the "files" fixture needs a bucket: set S3_* (docker compose up -d minio)');
+    await uploadSeedFiles(uploads);
+  }
+  await insertRows(db, rows);
   if (fixture === "empty-2ws") {
     await db.insert(schema.workspaces).values({ ...SECOND_WORKSPACE, ownerId: seed.personas.owner, settings: { company: SECOND_WORKSPACE.name } });
     await db.insert(schema.memberships).values({ workspaceId: SECOND_WORKSPACE.id, email: "omar@example.com", userId: seed.personas.owner, role: "owner", status: "active" });
