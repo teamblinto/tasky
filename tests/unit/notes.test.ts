@@ -1,7 +1,8 @@
 // lib/notes.ts: the prototype's note ordering and display rules, the
 // optimistic applies (R1) and the close-empty decision (architecture.md §7.2).
 import { describe, expect, it } from "vitest";
-import { canDeleteNote, copyTitle, newPosition, noteBackground, noteMutation, personalNotes, projectNotes, sortNotes, type NoteView } from "@/lib/notes";
+import { canDeleteNote, closeEmptyDecision, copyTitle, newPosition, noteBackground, noteMutation, personalNotes, projectNotes, sortNotes, type NoteView } from "@/lib/notes";
+import { isRichTextEmpty } from "@/lib/richText";
 import type { Snapshot } from "@/server/snapshot";
 
 const note = (p: Partial<NoteView> & { id: string }): NoteView => ({
@@ -66,6 +67,18 @@ describe("display rules", () => {
   });
 });
 
+describe("close-empty (§7.2)", () => {
+  const base = { title: "", html: "<p></p>", otherConnections: 0, mayDelete: true, isEmpty: isRichTextEmpty };
+  it("deletes only an empty title and text, nobody else connected, and the caller may delete it", () => {
+    expect(closeEmptyDecision(base)).toBe(true);
+    expect(closeEmptyDecision({ ...base, title: "x" })).toBe(false);
+    expect(closeEmptyDecision({ ...base, title: "   " })).toBe(true);
+    expect(closeEmptyDecision({ ...base, html: "<p>x</p>" })).toBe(false);
+    expect(closeEmptyDecision({ ...base, otherConnections: 1 })).toBe(false);
+    expect(closeEmptyDecision({ ...base, mayDelete: false })).toBe(false);
+  });
+});
+
 describe("optimistic applies", () => {
   it("create, update, share and delete change only what they name", () => {
     const s = snap([note({ id: "a", position: 101 })]);
@@ -75,6 +88,15 @@ describe("optimistic applies", () => {
     expect(updated.notes.a).toMatchObject({ color: "#FAAFA8", projectId: "p", title: "" });
     expect(noteMutation("u1", "note.share", { id: "a", shared: true }).apply(s).notes.a.shared).toBe(true);
     expect(noteMutation("u1", "note.delete", { id: "a" }).apply(s).notes.a).toBeUndefined();
+  });
+
+  it("close-empty hides only an untitled note at once; the server's answer decides the rest", () => {
+    const s = snap([note({ id: "a" }), note({ id: "t", title: "Still titled here" })]);
+    expect(noteMutation("u1", "note.closeEmpty", { id: "a" }).apply(s).notes.a).toBeUndefined();
+    // Its title may have been emptied in another tab and not reached this one yet.
+    const m = noteMutation("u1", "note.closeEmpty", { id: "t" });
+    expect(m.apply(s).notes.t).toBeDefined();
+    expect(m.commit!(m.apply(s), { notes: [], removed: ["t"] }).notes.t).toBeUndefined();
   });
 
   it("commit replaces the optimistic rows with the server's", () => {

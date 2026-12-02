@@ -428,6 +428,35 @@ describe.skipIf(!hasDb)("Phase 8: the collaboration server (S3, SEC-10…15)", (
     expect((await noteRow(PROJ_NOTE)).deletedAt).not.toBeNull();
   });
 
+  it("close-empty (§7.2): deleted only when title and text are empty and nobody else has it open", async () => {
+    expect((await call(OWNER, "note.create", { ...noteBase, id: "zzemptynot", kind: "personal", projectId: "", body: bodyOf("Gone soon") })).status).toBe(200);
+    const mine = connect(inst, OWNER, docName(WS, "note", "zzemptynot"));
+    const other = connect(inst, OWNER, docName(WS, "note", "zzemptynot")); // another tab
+    await Promise.all([mine.synced, other.synced]);
+    // Empty it.
+    const frag = mine.doc.getXmlFragment(DOC_FIELD);
+    mine.doc.transact(() => frag.delete(0, frag.length));
+    await until(() => bodyText(other.doc) === "");
+    // This tab closes; the other tab still has it open: it stays.
+    mine.provider.destroy();
+    const kept = await call(OWNER, "note.closeEmpty", { id: "zzemptynot" });
+    expect(kept.status).toBe(200);
+    expect(kept.body.result?.deleted).toBe(false);
+    expect(await noteRow("zzemptynot")).toBeDefined();
+    // With a title it never goes, even alone.
+    expect((await call(OWNER, "note.update", { id: "zzemptynot", patch: { title: "Keep" } })).status).toBe(200);
+    other.provider.destroy();
+    const titled = await call(OWNER, "note.closeEmpty", { id: "zzemptynot" });
+    expect(titled.body.result?.deleted).toBe(false);
+    // Empty title, nobody connected (the last socket's close is waited for): deleted outright.
+    expect((await call(OWNER, "note.update", { id: "zzemptynot", patch: { title: "" } })).status).toBe(200);
+    const gone = await call(OWNER, "note.closeEmpty", { id: "zzemptynot" });
+    expect(gone.body.result?.deleted).toBe(true);
+    expect(await noteRow("zzemptynot")).toBeUndefined();
+    // Someone else's note: refused as missing (its id isn't confirmed).
+    expect((await call(MEMBER, "note.closeEmpty", { id: OWN_NOTE })).status).toBe(404);
+  });
+
   it("S3: shutdown (SIGTERM) stores every loaded document before closing, so nothing is lost", async () => {
     const slow = await start({ debounce: 30_000, maxDebounce: 60_000 });
     try {

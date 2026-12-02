@@ -52,6 +52,10 @@ export type NoteDeps = {
   setAnchor: (el: HTMLElement | null) => void;
   /** The composer's HTML as a base64 Y update (ui/editor/compose.ts). */
   composeBody: (html: string) => string;
+  /** Before deleting an emptied note: releases this tab's socket on it and waits until it is closed. */
+  closeDoc: (name: string) => Promise<void>;
+  /** Whether this tab's copy of the document holds nothing (null when it isn't open). */
+  docEmpty: (name: string) => boolean | null;
   /** An image pasted or dropped into a note, uploaded under the note's id (pending before it exists, R3). */
   upload: (noteId: string, body: Blob, name: string) => Promise<string | null>;
   prefs: DateFormatPrefs;
@@ -194,7 +198,9 @@ export function noteValues(s: Snapshot, ui: UiState, d: NoteDeps, kind: "persona
     delete rest[id];
     d.setUi({ noteDrafts: rest, noteDraftError: "" });
     if (note.title !== draft.value) {
-      void run("note.update", { id, patch: { title: draft.value } });
+      const saving = run("note.update", { id, patch: { title: draft.value } });
+      titleSaves.set(id, saving);
+      void saving.finally(() => titleSaves.get(id) === saving && titleSaves.delete(id));
     }
     return true;
   };
@@ -379,8 +385,25 @@ export function noteValues(s: Snapshot, ui: UiState, d: NoteDeps, kind: "persona
   const closeEditor = (event?: Ev) => {
     event?.stopPropagation?.();
     const id = d.getUi().noteId;
+    const note = id ? d.getServer().notes?.[id] : null;
     if (id) commitTitle(id);
-    const close = () => d.setUi({ noteId: null, menu: null, noteDraftError: "" });
+    const close = () => {
+      // Read before the editor unmounts: this tab's copy of the text.
+      const name = note ? docName(s.workspace.id, "note", note.id) : "";
+      const empty = note ? d.docEmpty(name) : null;
+      d.setUi({ noteId: null, menu: null, noteDraftError: "" });
+      if (!note) return;
+      // Closing an emptied note deletes it (architecture.md §7.2): if this
+      // tab's copy of the text is empty, ask the server, which decides with
+      // the stored title and every connection in view, once this tab's
+      // socket is closed and its title has reached it. (Not this tab's copy
+      // of the title: live refetches wait while the editor has focus, so a
+      // title emptied in another tab may not be here yet.)
+      const saved = d.getServer().notes?.[note.id];
+      if (!saved || !canDeleteNote(saved, me, role)) return;
+      if (empty === false || (empty === null && !isRichTextEmpty(saved.html))) return;
+      void Promise.all([d.closeDoc(name), titleSaves.get(note.id)]).then(() => run("note.closeEmpty", { id: note.id }, undefined, { dropOnFail: true }));
+    };
     if (id && d.getUi().noteDrafts[id]) d.confirmLeave(close, 1);
     else close();
   };
@@ -536,5 +559,7 @@ export function noteValues(s: Snapshot, ui: UiState, d: NoteDeps, kind: "persona
 
 /** Each title draft's 30 s timer, by note id (one tab, one set). */
 const noteDraftTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/** Title saves in flight, by note id (close-empty waits for its own). */
+const titleSaves = new Map<string, Promise<boolean>>();
 
 export type NoteVals = ReturnType<typeof noteValues>;

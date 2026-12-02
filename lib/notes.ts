@@ -111,6 +111,7 @@ export const NOTE_SCHEMAS = {
   /** Delete note: to Trash when it has anything in it (Model:1428-1456). */
   "note.delete": z.object({ id: ref }).strict(),
   /** Closing an emptied note (architecture.md §7.2): deleted only if nothing is in it and nobody else has it open. */
+  "note.closeEmpty": z.object({ id: ref }).strict(),
 } as const;
 
 export type NoteMutationName = keyof typeof NOTE_SCHEMAS;
@@ -191,9 +192,24 @@ export function noteMutation<N extends NoteMutationName>(me: string, name: N, ar
       }
       case "note.delete":
         return withNotes(s, [], [(args as NoteArgs<"note.delete">).id]);
+      case "note.closeEmpty": {
+        // Gone at once only if this copy is untitled too; otherwise (a title
+        // emptied in another tab may not have reached this one yet) the
+        // server's answer decides.
+        const id = (args as NoteArgs<"note.closeEmpty">).id;
+        return s.notes?.[id]?.title.trim() ? s : withNotes(s, [], [id]);
+      }
     }
     return s;
   };
   return { name, args: args as Record<string, unknown>, apply, commit: (s, result) => commitNotes(s, result) };
 }
 
+/**
+ * Whether closing a note deletes it (architecture.md §7.2; TMB:6172-6185;
+ * projectNotes.js:407-417): its title and text are empty, nobody else has
+ * it open, and (project notes) the caller may delete it.
+ */
+export function closeEmptyDecision(input: { title: string; html: string; otherConnections: number; mayDelete: boolean; isEmpty: (html: string) => boolean }): boolean {
+  return input.mayDelete && !input.title.trim() && input.isEmpty(input.html) && input.otherConnections === 0;
+}

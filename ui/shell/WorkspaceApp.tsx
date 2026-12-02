@@ -37,6 +37,7 @@ import { uploadFile, type FileDeps } from "@/ui/files";
 import { PAGE_TITLES, shellValues, type UiState } from "./viewModel";
 import { noteValues, type NoteDeps } from "@/ui/notes/notesValues";
 import { htmlToDocUpdate } from "@/ui/editor/compose";
+import { collabAtRisk, collabClosed, collabDocEmpty, collabUnsynced, waitCollabSynced } from "@/ui/editor/collab";
 import type { NoteView } from "@/lib/notes";
 import type { DateFormatPrefs } from "@/lib/dateFormat";
 
@@ -336,7 +337,8 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
    */
   const unsaved = useCallback(() => {
     const now = store.getView().ui;
-    return store.hasFailed() || ctDirty(now) || sedDirty(now.sed) || detailDirty();
+    // Shared documents only while their changes haven't reached the server (§7.7b, O7).
+    return store.hasFailed() || ctDirty(now) || sedDirty(now.sed) || detailDirty() || collabAtRisk();
   }, [store, detailDirty]);
   /** Runs `action` now, or asks first when changes aren't saved yet. Priority 2: leaving the page. */
   const confirmLeave = useCallback(
@@ -486,7 +488,9 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       return;
     }
     setLeaveRequest({ ...request, busy: true, error: "" });
-    if (await store.retry()) {
+    // Shared documents: wait for the server to acknowledge them, up to 10 s (§7.7).
+    const [saved, synced] = await Promise.all([store.retry(), collabUnsynced() ? waitCollabSynced(10_000) : Promise.resolve(true)]);
+    if (saved && synced) {
       setLeaveRequest(null);
       request.action();
     } else {
@@ -613,6 +617,8 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       anchor: noteAnchor,
       setAnchor: setNoteAnchor,
       composeBody: htmlToDocUpdate,
+      closeDoc: (name) => collabClosed(name),
+      docEmpty: collabDocEmpty,
       upload: (noteId, body, name) => uploadFile(slug, tab, { ownerType: "note", ownerId: noteId, inline: true }, body, name),
       prefs: view.server.membership.profile as DateFormatPrefs,
     };

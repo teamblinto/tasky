@@ -12,15 +12,17 @@ import * as Y from "yjs";
 import * as schema from "../db/schema.ts";
 import { createId } from "../lib/ids.ts";
 import { docName } from "../lib/docNames.ts";
-import { NOTE_SCHEMAS, type NoteArgs, type NoteResult, type NoteView } from "../lib/notes.ts";
+import { closeEmptyDecision, NOTE_SCHEMAS, type NoteArgs, type NoteResult, type NoteView } from "../lib/notes.ts";
 import { isRichTextEmpty } from "../lib/richText.ts";
 import { LIMITS } from "./collab/limits.ts";
-import { flushDoc } from "./collab/docs.ts";
+import { flushDoc, liveDoc } from "./collab/docs.ts";
 import { deriveFromYDoc, dropUnsafeImages } from "./collab/richdoc.ts";
 import type { AppEvent, Route } from "./events.ts";
 import { defineMutation, type Tx } from "./mutation.ts";
 import { canTask, HttpError, loadAccessData, type MemberCtx, type PlaceData } from "./policy.ts";
 
+/** How long close-empty waits for the closing tab's socket to drop (architecture.md §7.2). */
+const CLOSE_GRACE_MS = 1_000;
 const forbidden = () => new HttpError(403, "forbidden");
 const notFound = () => new HttpError(404, "not_found");
 const ev = (id: string, op: AppEvent["op"]): AppEvent => ({ type: "note", id, op });
@@ -312,7 +314,38 @@ const noteDelete = defineMutation({
   },
 });
 
-export const NOTE_MUTATIONS = [noteCreate, noteUpdate, noteShare, noteDuplicate, noteDelete];
+const noteCloseEmpty = defineMutation({
+  name: "note.closeEmpty",
+  scope: "workspace",
+  schema: NOTE_SCHEMAS["note.closeEmpty"],
+  /**
+   * Closing an emptied note deletes it outright (TMB:6172-6185;
+   * projectNotes.js:407-417), only when its title and text are empty, the
+   * caller may delete it, and no other connection has it open
+   * (architecture.md §7.2). The caller closes its own socket first. Otherwise
+   * the note stays. Emits: note del when it goes.
+   */
+  run: async ({ ctx, input, tx, emit }): Promise<NoteResult & { deleted: boolean }> => {
+    const data = await loadAccessData(ctx.workspaceId, tx);
+    const n = await loadNote(tx, ctx, data, input.id, "edit");
+    const name = docName(ctx.workspaceId, "note", n.id);
+    // The caller's own socket closes just before this request: give the
+    // server a moment to see it go before counting the others.
+    let live = liveDoc(name);
+    for (let waited = 0; live && live.connections > 0 && waited < CLOSE_GRACE_MS; waited += 50) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      live = liveDoc(name);
+    }
+    const mayDelete = n.kind === "personal" || n.ownerId === ctx.userId || isManager(ctx);
+    const deleted = closeEmptyDecision({ title: n.title, html: live ? live.html : n.bodyHtml, otherConnections: live?.connections ?? 0, mayDelete, isEmpty: isRichTextEmpty });
+    if (!deleted) return { notes: [view(n, data, ctx)], removed: [], deleted };
+    await tx.delete(schema.notes).where(eq(schema.notes.id, n.id));
+    emitNote(emit, n, "del");
+    return { notes: [], removed: [n.id], deleted };
+  },
+});
+
+export const NOTE_MUTATIONS = [noteCreate, noteUpdate, noteShare, noteDuplicate, noteDelete, noteCloseEmpty];
 
 /**
  * A shared personal note read by link (`/notes/{id}?owner={uid}`,
