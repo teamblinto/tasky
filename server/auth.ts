@@ -158,3 +158,10 @@ export async function getSessionUser(headers: Headers): Promise<{ id: string; em
   const { id, email, name, image } = result.user;
   return { id, email, name, image: image ?? null };
 }
+
+/** The session behind these headers (id and user), or null: the WebSocket upgrade keeps the id for revocation. */
+export async function getSessionInfo(headers: Headers): Promise<{ sessionId: string; user: { id: string; email: string; name: string } } | null> {
+  const result = await getAuth().api.getSession({ headers });
+  if (!result) return null;
+  return { sessionId: result.session.id, user: { id: result.user.id, email: result.user.email, name: result.user.name } };
+}

@@ -403,3 +403,26 @@ export function canFile(actor: Actor, action: "read" | "write", owner: FileOwner
  * notification is made, and again when the Inbox reads it (Phase 10).
  */
 export const notificationRecipient = (role: Role | undefined, userId: string, projectId: string, data: PlaceData): boolean => isProjectMember(role, userId, projectId, data);
+
+// ---------------------------------------------------------------------------
+// Collaborative documents (architecture.md §7.4, security.md §6.1): notes
+// and task descriptions. Trashed or deleted rows never reach here (none).
+// ---------------------------------------------------------------------------
+
+export type DocTarget =
+  | { type: "note"; kind: "personal" | "project"; ownerId: string | null; projectId: string | null; shared: boolean }
+  | { type: "task"; projectId: string };
+export type DocAccess = "write" | "read" | "none";
+
+/**
+ * A personal note: its owner writes; anyone in the workspace reads it once
+ * it is shared (O9 default: guests too). A project note or a description:
+ * whoever may edit tasks in the project writes; nobody else gets anything.
+ */
+export function docAccess(actor: Actor, doc: DocTarget | null, data: PlaceData): DocAccess {
+  if (!actor || !doc) return "none";
+  if (doc.type === "task") return canTask(actor, "edit", doc.projectId, data) ? "write" : "none";
+  if (doc.kind === "project") return doc.projectId && canTask(actor, "edit", doc.projectId, data) ? "write" : "none";
+  if (doc.ownerId === actor.userId) return "write";
+  return doc.shared ? "read" : "none";
+}

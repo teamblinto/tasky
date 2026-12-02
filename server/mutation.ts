@@ -5,6 +5,7 @@ import type { z } from "zod";
 import { getDb } from "../db/client.ts";
 import { getSessionUser } from "./auth.ts";
 import { publish, type AppEvent, type Route, type Routed } from "./events.ts";
+import { revoke } from "./collab/revoke.ts";
 import { logLine } from "./log.ts";
 import { HttpError, membershipFor, type MemberCtx } from "./policy.ts";
 
@@ -30,6 +31,9 @@ export function defineMutation<S extends z.ZodObject>(def: MutationDef<S>): Muta
 }
 
 const MAX_BODY = 256 * 1024;
+
+/** Event types after which access to a document may be gone. */
+const REVOKING = new Set<AppEvent["type"]>(["access", "member", "project", "folder", "space"]);
 
 /** The app's own origin: the only Origin a state-changing request may carry. */
 export function appOrigin(): string {
@@ -86,6 +90,11 @@ export async function runMutation(def: MutationDef, request: Request, slug?: str
     }
     // After commit only (security.md §8.4).
     if (member && events.length) publish(member.workspaceId, events, request.headers.get("x-tab-id"));
+    // Anything that can take access away (shares, moves, removals, deletes)
+    // re-checks the workspace's open document sockets now (security.md §6.1).
+    if (member && events.some((e) => REVOKING.has(e.event.type) || e.event.op === "del")) {
+      await revoke({ workspaceId: member.workspaceId }).catch((error: unknown) => logLine({ level: "error", msg: "revoke failed", name: (error as Error)?.name ?? "Error" }));
+    }
     status = 200;
     return Response.json({ ok: true, result: result ?? null });
   } catch (error) {

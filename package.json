@@ -25,12 +25,17 @@
   },
   "dependencies": {
     "@better-auth/drizzle-adapter": "1.7.29",
+    "@hocuspocus/provider": "4.8.0",
+    "@hocuspocus/server": "4.8.0",
+    "@tiptap/extension-collaboration": "3.34.0",
+    "@tiptap/extension-collaboration-caret": "3.34.0",
     "@tiptap/extension-image": "3.34.0",
     "@tiptap/extension-mention": "3.34.0",
     "@tiptap/pm": "3.34.0",
     "@tiptap/react": "3.34.0",
     "@tiptap/starter-kit": "3.34.0",
     "@tiptap/suggestion": "3.34.0",
+    "@tiptap/y-tiptap": "3.3.0",
     "aws4fetch": "1.0.20",
     "better-auth": "1.7.29",
     "drizzle-orm": "0.45.4",
@@ -39,6 +44,8 @@
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "sanitize-html": "2.18.1",
+    "y-protocols": "1.0.7",
+    "yjs": "13.6.33",
     "zod": "4.6.7"
   },
   "devDependencies": {
