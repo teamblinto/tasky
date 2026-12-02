@@ -3,8 +3,8 @@
 // revoke() on globalThis (architecture.md §2.1 "module singletons"); until
 // it does (tests, a build without the custom server) this is a no-op.
 
-/** Which sockets to re-check: a whole workspace, one person in it, or one document. */
-export type RevokeSpec = { workspaceId: string; userId?: string; documentName?: string; sessionId?: string };
+/** Which sockets to re-check: a whole workspace, one person in it, one document, or (sign-out) one session in any workspace. */
+export type RevokeSpec = { workspaceId: string; userId?: string; documentName?: string; sessionId?: string } | { sessionId: string };
 
 type Holder = { __taskyCollabRevoke?: (spec: RevokeSpec) => Promise<number> };
 const holder = globalThis as typeof globalThis & Holder;

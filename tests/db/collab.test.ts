@@ -298,6 +298,18 @@ describe.skipIf(!hasDb)("Phase 8: the collaboration server (S3, SEC-10…15)", (
     await until(() => c.closes.includes(CLOSE.forbidden));
   });
 
+  it("SEC-13: signing out closes that session's sockets at once, and only those", async () => {
+    const c = connect(inst, MEMBER, docName(WS, "task", WEB_TASK));
+    const o = connect(inst, OWNER, docName(WS, "task", WEB_TASK));
+    await Promise.all([c.synced, o.synced]);
+    const started = Date.now();
+    const res = await getAuth().handler(new Request(`${ORIGIN}/api/auth/sign-out`, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, cookie: cookies[MEMBER] }, body: "{}" }));
+    expect(res.status).toBe(200);
+    await until(() => c.closes.includes(CLOSE.forbidden), 1_000);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(o.closes).toEqual([]);
+  });
+
   it("SEC-14: a 5 MB frame and a message flood are refused; the server stays responsive", async () => {
     // A raw frame over maxPayload (1 MiB): ws closes it with 1009.
     const Raw = socketClass({ origin: ORIGIN, cookie: cookies[OWNER] });

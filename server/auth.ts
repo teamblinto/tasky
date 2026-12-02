@@ -14,6 +14,7 @@
 // Server code imported by both the Next bundle and server.ts: relative
 // imports with .ts extensions only (tsconfig.server.json is NodeNext).
 import { betterAuth } from "better-auth";
+import { revoke } from "./collab/revoke.ts";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
@@ -121,6 +122,13 @@ export function createAuth(env: NodeJS.ProcessEnv = process.env) {
           after: async (session) => {
             const [u] = await getDb().select().from(schema.user).where(eq(schema.user.id, session.userId)).limit(1);
             if (u) await linkInvites(u.id, u.email);
+          },
+        },
+        // Sign-out (or any session deletion): that session's collaboration
+        // sockets close now with 4403, not at the next re-check (SEC-13).
+        delete: {
+          after: async (session) => {
+            await revoke({ sessionId: session.id }).catch(() => undefined);
           },
         },
       },

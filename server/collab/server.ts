@@ -487,10 +487,12 @@ export async function createCollab(options: CollabOptions = {}): Promise<Collab>
     recheck(
       [...entries.values()].filter(
         (e) =>
-          e.workspaceId === spec.workspaceId &&
-          (!spec.userId || e.ctx.userId === spec.userId) &&
-          (!spec.documentName || e.documentName === spec.documentName) &&
-          (!spec.sessionId || e.ctx.sessionId === spec.sessionId),
+          "workspaceId" in spec
+            ? e.workspaceId === spec.workspaceId &&
+              (!spec.userId || e.ctx.userId === spec.userId) &&
+              (!spec.documentName || e.documentName === spec.documentName) &&
+              (!spec.sessionId || e.ctx.sessionId === spec.sessionId)
+            : e.ctx.sessionId === spec.sessionId,
       ),
     );
   setRevoker(revokeFn);
