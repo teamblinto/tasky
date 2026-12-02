@@ -1,6 +1,7 @@
 // Text drafts for task fields that aren't collaborative (prototype
 // model/drafts.js editText / commitText; feature-inventory §2.11): the task
-// name, and until Phase 8 the description and the Blocked reason. A draft is
+// name and the Blocked reason (the description is collaborative since
+// Phase 8, architecture.md §7). A draft is
 // kept in the UI state, committed on blur or 30 s after the last keystroke,
 // and kept (with an error under the name) when it can't be saved: the task
 // is gone, the name is blank, or someone else changed the field since the
@@ -23,7 +24,7 @@ export const DRAFT_ERRORS = {
 export function savedText(s: Snapshot, id: string, field: TextField): string | undefined {
   if (field === "name") return s.tasks[id]?.name;
   const d = s.details?.[id];
-  return d ? (field === "desc" ? d.desc : d.blockNote) : undefined;
+  return d ? d.blockNote : undefined;
 }
 
 export type CommitResult = { ok: true; write?: { id: string; field: TextField; value: string } } | { ok: false; error: string };

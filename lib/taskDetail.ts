@@ -77,7 +77,8 @@ export const DETAIL_SCHEMAS = {
   /** Like or unlike, for the caller only. */
   "comment.like": z.object({ id: ref, liked: z.boolean() }).strict(),
   /** The description or the Blocked reason (local-mode editors; collaborative from Phase 8). */
-  "task.setText": z.object({ id: ref, field: z.enum(["desc", "blockNote"]), html }).strict(),
+  // The description is a collaborative document (Phase 8): written only through /api/collab.
+  "task.setText": z.object({ id: ref, field: z.enum(["blockNote"]), html }).strict(),
   /** The task's links, in order (add, edit, delete from the link menu). */
   "task.setLinks": z.object({ id: ref, links: z.array(link).max(50) }).strict(),
   /** The manager's own estimate ("2h", "" to clear): the manager, or an owner or manager role. */

@@ -1,16 +1,15 @@
 import { createServer } from "node:http";
 import nextModule from "next";
 import { closePool, getPool } from "./db/client.ts";
+import { createCollab } from "./server/collab/server.ts";
 import { setPublisher } from "./server/events.ts";
 import { handleHealth, waitForDatabase } from "./server/health.ts";
 import { logLine, logRequests, pathOnly } from "./server/log.ts";
 import { endAllStreams, handleEvents, publishToBus } from "./server/sse.ts";
 
 // The one entry point (architecture.md §2.1): Next, the health checks,
-// /api/events (SSE) and, later, the collaboration WebSocket, all on one port.
-//
-// Spike S1 has no recorded result (architecture.md §16), so this is the
-// fallback from the Phase 1 brief: Next only, plus /healthz and /readyz.
+// /api/events (SSE) and the collaboration WebSocket (/api/collab), all on
+// one port. Spike S1 (architecture.md §16) proved the upgrade routing below.
 
 const dev = process.env.NODE_ENV !== "production";
 const port = Number.parseInt(process.env.PORT || "3000", 10);
@@ -46,10 +45,21 @@ server.on("request", (req, res) => {
     });
 });
 
-// TODO(Phase 8): wrap server.emit so `upgrade` events for /api/collab reach
-// only our handler (Origin + session check → Hocuspocus via crossws), and
-// Next's own upgrade listener (dev HMR at /_next/hmr) gets everything else.
-// See architecture.md §2.2 and spike S1.
+// Next attaches its own `upgrade` listener on the first request, and it
+// socket.end()s any path its routes match, which the [workspace] catch-all
+// does for /api/collab (architecture.md §2.2). So `upgrade` events for
+// /api/collab go only to ours (Origin + session → Hocuspocus over crossws);
+// everything else, dev HMR at /_next/hmr included, reaches Next as before.
+const collab = await createCollab();
+const emit = server.emit.bind(server) as (event: string, ...args: unknown[]) => boolean;
+server.emit = ((event: string, ...args: unknown[]) => {
+  if (event === "upgrade" && pathOnly((args[0] as { url?: string }).url) === "/api/collab") {
+    if (shuttingDown) (args[1] as { destroy: () => void }).destroy();
+    else collab.handleUpgrade(args[0] as never, args[1] as never, args[2] as never);
+    return true;
+  }
+  return emit(event, ...args);
+}) as typeof server.emit;
 
 let shuttingDown = false;
 async function shutdown(signal: string): Promise<void> {
@@ -64,8 +74,10 @@ async function shutdown(signal: string): Promise<void> {
   force.unref();
   // Stop accepting connections; idle keep-alive sockets close now, busy ones
   // after their response. SSE streams end now; clients reconnect and
-  // re-snapshot. TODO(Phase 8): flush Hocuspocus.
+  // re-snapshot. Every loaded document is stored, then its sockets close
+  // with 1012 and clients resync with the next instance (architecture.md §7.9).
   endAllStreams();
+  await collab.shutdown().catch((error: unknown) => logLine({ level: "error", msg: "collab shutdown failed", name: (error as Error)?.name ?? "Error" }));
   await new Promise<void>((resolve) => {
     server.close(() => resolve());
     server.closeIdleConnections();

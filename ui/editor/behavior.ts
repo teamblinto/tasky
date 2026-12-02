@@ -8,6 +8,8 @@
 import { getMarkRange, type Editor } from "@tiptap/react";
 import { Fragment, type Node as PMNode } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
+import { absolutePositionToRelativePosition, relativePositionToAbsolutePosition, ySyncPluginKey } from "@tiptap/y-tiptap";
+import type * as Y from "yjs";
 import { fileUrl, INLINE_TYPES } from "@/lib/files";
 import { escapeHtml, safeUrl } from "@/lib/richText";
 import { BLOCK_MARKERS, linkFromInput, shortcutLabel, slashFilter, SLASH_ITEMS } from "@/lib/richTextEditing";
@@ -273,11 +275,7 @@ function insertImages(ed: Editor, files: ArrayLike<File> | null | undefined, at?
   if (!images.length) return false;
   const upload = uploads.get(ed)?.();
   if (!upload) return true;
-  let pos = at;
-  const track = ({ transaction }: { transaction: { mapping: { map: (p: number) => number } } }) => {
-    if (pos !== undefined) pos = transaction.mapping.map(pos);
-  };
-  ed.on("transaction", track);
+  const place = trackPosition(ed, at);
   void (async () => {
     for (const file of images) {
       const blob = await readInlineImage(file);
@@ -285,14 +283,47 @@ function insertImages(ed: Editor, files: ArrayLike<File> | null | undefined, at?
       if (!id || ed.isDestroyed) continue;
       const alt = /^image\.\w+$/i.test(file.name || "") ? "" : String(file.name || "").replace(/\.\w+$/, "").slice(0, 200);
       const content = { type: "image", attrs: { src: fileUrl(id), alt } };
+      const pos = place.get();
       if (pos !== undefined) {
         const at2 = Math.min(pos, ed.state.doc.content.size);
         ed.chain().focus().insertContentAt(at2, content).run();
-        pos = Math.min(at2 + 1, ed.state.doc.content.size);
+        place.set(Math.min(at2 + 1, ed.state.doc.content.size));
       } else ed.chain().focus().insertContent(content).run();
     }
-  })().finally(() => ed.off("transaction", track));
+  })().finally(() => place.release());
   return true;
+}
+
+/**
+ * A document position kept valid while an upload runs. Local mode maps it
+ * through each transaction. Collab mode keeps a Y relative position instead:
+ * a remote change replaces the ProseMirror document, which a mapping can't
+ * follow, while the relative position stays attached to the same character.
+ */
+function trackPosition(ed: Editor, at: number | undefined): { get: () => number | undefined; set: (p: number) => void; release: () => void } {
+  const ys = () => ySyncPluginKey.getState(ed.state) as { doc: Y.Doc; type: Y.XmlFragment; binding?: { mapping: Map<unknown, unknown> } } | undefined;
+  const sync = ys();
+  if (sync?.binding) {
+    let rel = at === undefined ? null : absolutePositionToRelativePosition(at, sync.type, sync.binding.mapping as never);
+    return {
+      get: () => {
+        const s = ys();
+        if (!rel || !s?.binding) return undefined;
+        return relativePositionToAbsolutePosition(s.doc, s.type, rel, s.binding.mapping as never) ?? undefined;
+      },
+      set: (p) => {
+        const s = ys();
+        rel = s?.binding ? absolutePositionToRelativePosition(p, s.type, s.binding.mapping as never) : null;
+      },
+      release: () => undefined,
+    };
+  }
+  let pos = at;
+  const track = ({ transaction }: { transaction: { mapping: { map: (p: number) => number } } }) => {
+    if (pos !== undefined) pos = transaction.mapping.map(pos);
+  };
+  ed.on("transaction", track);
+  return { get: () => pos, set: (p) => void (pos = p), release: () => void ed.off("transaction", track) };
 }
 
 function pickImages(ed: Editor) {

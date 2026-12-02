@@ -7,6 +7,8 @@
 // verbatim (inline SVGs as in the prototype). Values: ui/tasks/detailValues.ts.
 import { Fragment, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { Editor } from "@/ui/editor/Editor";
+import { CollabEditor } from "@/ui/editor/CollabEditor";
+import { useCollabNotice } from "@/ui/editor/collab";
 import { RichText } from "@/ui/RichText";
 import { useCompactDates } from "@/ui/hooks/useCompactDates";
 import { CommentFiles, ComposerAttachButton, ComposerFiles } from "./CommentAttachments";
@@ -120,6 +122,8 @@ function ActivityLine({ ev }: { ev: DtFeedEvent }) {
 }
 
 export function TaskDetailView({ v: e }: { v: DetailViewVals }) {
+  // The description's connection notice ("Reconnecting…", too large) goes in the textError slot (architecture.md §7.9).
+  const descNotice = useCollabNotice(e.dt.descDoc);
   // The open estimate editor's anchor; it closes when another task opens.
   const [est, setEst] = useState<{ key: string; el: HTMLElement } | null>(null);
   const t = est && est.key === e.dt.editorKey ? est.el : null;
@@ -352,9 +356,9 @@ export function TaskDetailView({ v: e }: { v: DetailViewVals }) {
                   onChange={e.dt.setName}
                   onBlur={e.dt.saveName}
                 />
-                {e.dt.textError && (
+                {(e.dt.textError || descNotice) && (
                   <p role="alert" className="m-0 text-sm text-[#B91C1C]">
-                    {e.dt.textError}
+                    {e.dt.textError || descNotice}
                   </p>
                 )}
                 {e.dt.readOnly && (
@@ -950,15 +954,15 @@ Blocked reason
                   >
                     Description
                   </label>
-                  <Editor
-                    editorKey={e.dt.editorKey}
+                  <CollabEditor
+                    key={e.dt.descDoc}
+                    name={e.dt.descDoc}
+                    kind="description"
+                    html={e.dt.desc}
                     className="zt-soft-focus min-h-[160px] [min-height:160px] box-border [border:1px_solid_#E5E7EB] [border-radius:8px] [padding:12px_14px] font-sans [font-size:14px] [line-height:21px] [color:#111827]"
                     id="zt-desc"
                     aria-label="Description"
-                    value={e.dt.desc}
-                    onChange={e.dt.setDesc}
                     uploadImage={e.dt.uploadDescImage}
-                    onBlur={e.dt.saveDesc}
                     readOnly={e.dt.readOnly}
                     placeholder="Add details, links or notes…"
                   />

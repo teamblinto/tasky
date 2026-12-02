@@ -147,15 +147,15 @@ describe("text drafts (drafts.js commitText)", () => {
   const draft = (value: string, base: string) => ({ value, base, editedAt: 0 });
   it("writes a changed field and nothing for an unchanged one", () => {
     expect(checkCommit(snap(), "t1:name", draft("  New name ", "Saved name"))).toEqual({ ok: true, write: { id: "t1", field: "name", value: "New name" } });
-    expect(checkCommit(snap(), "t1:desc", draft("<p>Saved</p>", "<p>Saved</p>"))).toEqual({ ok: true });
+    expect(checkCommit(snap(), "t2:blockNote", draft("<p>why</p>", "<p>why</p>"))).toEqual({ ok: true });
     expect(checkCommit(snap(), "t1:name", undefined)).toEqual({ ok: true });
   });
   it("keeps the draft with an error: the task is gone, the name is blank, someone else changed it", () => {
     expect(checkCommit(snap(), "zz:name", draft("x", "y"))).toEqual({ ok: false, error: DRAFT_ERRORS.gone });
     expect(checkCommit(snap(), "t1:name", draft("   ", "Saved name"))).toEqual({ ok: false, error: DRAFT_ERRORS.blank });
-    expect(checkCommit(snap(), "t1:desc", draft("<p>Mine</p>", "<p>Older</p>"))).toEqual({ ok: false, error: DRAFT_ERRORS.conflict });
+    expect(checkCommit(snap(), "t2:blockNote", draft("<p>Mine</p>", "<p>Older</p>"))).toEqual({ ok: false, error: DRAFT_ERRORS.conflict });
     // The same change made elsewhere is no conflict.
-    expect(checkCommit(snap(), "t1:desc", draft("<p>Saved</p>", "<p>Older</p>"))).toEqual({ ok: true });
+    expect(checkCommit(snap(), "t2:blockNote", draft("<p>why</p>", "<p>Older</p>"))).toEqual({ ok: true });
   });
   it("a Blocked reason is written only while the task is Blocked", () => {
     expect(checkCommit(snap(), "t1:blockNote", draft("<p>x</p>", ""))).toEqual({ ok: true });

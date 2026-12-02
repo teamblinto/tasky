@@ -88,7 +88,7 @@ const VALID: Record<string, () => Record<string, unknown>> = {
   "comment.edit": () => ({ id: "comment-omar-1", html: "<p>Edited</p>" }),
   "comment.delete": () => ({ id: "comment-omar-1" }),
   "comment.like": () => ({ id: "comment-amina-1", liked: true }),
-  "task.setText": () => ({ id: DEV, field: "desc", html: "<p>Desc</p>" }),
+  "task.setText": () => ({ id: DEV, field: "blockNote", html: "<p>Desc</p>" }),
   "task.setLinks": () => ({ id: DEV, links: [] }),
   "task.setPmEstimate": () => ({ id: DEV, pmEstimate: "2h" }),
 };
@@ -205,9 +205,9 @@ describe.skipIf(!hasDb)("Phase 6: comments, notify, task detail", () => {
       expect((await call(MEMBER, "comment.edit", { id, html: hostile + "<p>again</p>" })).status).toBe(200);
       inert((await comment(id)).html);
     });
-    it("the description, the Blocked reason and links are sanitised too", async () => {
-      expect((await call(OWNER, "task.setText", { id: DEV, field: "desc", html: hostile })).status).toBe(200);
-      inert((await detail(OWNER, DEV)).body.detail!.desc);
+    it("the Blocked reason and links are sanitised too; the description is no longer written here", async () => {
+      // Phase 8: the description is written only through /api/collab (SEC-17 covers its derivation).
+      expect(await call(OWNER, "task.setText", { id: DEV, field: "desc", html: hostile })).toMatchObject({ status: 400 });
       expect((await call(OWNER, "task.setLinks", { id: DEV, links: [{ url: "javascript:alert(1)", title: "x" }, { url: "https://ok.test/a", title: "ok" }] })).status).toBe(200);
       expect((await detail(OWNER, DEV)).body.detail!.links).toEqual([{ url: "https://ok.test/a", title: "ok" }]);
       // A reason is kept for a Blocked task only.
@@ -286,7 +286,7 @@ describe.skipIf(!hasDb)("Phase 6: comments, notify, task detail", () => {
         ["comment.edit", { id: "comment-templates-1", html: "<p>x</p>" }],
         ["comment.delete", { id: "comment-templates-1" }],
         ["comment.like", { id: "comment-templates-1", liked: true }],
-        ["task.setText", { id: TEMPLATES, field: "desc", html: "<p>x</p>" }],
+        ["task.setText", { id: TEMPLATES, field: "blockNote", html: "<p>x</p>" }],
         ["task.setLinks", { id: TEMPLATES, links: [] }],
       ] as const) {
         expect(await call(GUEST, name, body)).toMatchObject({ status: 404, body: { error: "not_found" } });
@@ -337,8 +337,9 @@ describe.skipIf(!hasDb)("Phase 6: comments, notify, task detail", () => {
       ["comment.delete", () => ({ id: "comment-omar-1" })],
       ["comment.like", () => ({ id: "comment-amina-1", liked: true })],
       ["task.setLinks", () => ({ id: DEV, links: [{ url: "https://a.test/x", title: "" }] })],
-      ["task.setText", () => ({ id: DEV, field: "desc", html: "<p>New</p>" })],
+      ["task.setText", () => ({ id: DEV, field: "blockNote", html: "<p>New</p>" })],
     ] as const)("%s", async (name, args) => {
+      if (name === "task.setText") await call(OWNER, "task.update", { id: DEV, patch: { status: "blocked" } });
       const s = await base(OWNER, DEV);
       const applied = (detailApply(OWNER) as Record<string, (s: Snapshot, a: unknown) => Snapshot>)[name](s, args());
       const res = await call(OWNER, name, args());

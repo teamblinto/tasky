@@ -14,6 +14,7 @@
 // Server code imported by both the Next bundle and server.ts: relative
 // imports with .ts extensions only (tsconfig.server.json is NodeNext).
 import { betterAuth } from "better-auth";
+import { revoke } from "./collab/revoke.ts";
 import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
@@ -123,6 +124,13 @@ export function createAuth(env: NodeJS.ProcessEnv = process.env) {
             if (u) await linkInvites(u.id, u.email);
           },
         },
+        // Sign-out (or any session deletion): that session's collaboration
+        // sockets close now with 4403, not at the next re-check (SEC-13).
+        delete: {
+          after: async (session) => {
+            await revoke({ sessionId: session.id }).catch(() => undefined);
+          },
+        },
       },
     },
     // Where the OAuth callback sends a rejected or failed sign-in.
@@ -157,4 +165,11 @@ export async function getSessionUser(headers: Headers): Promise<{ id: string; em
   if (!result) return null;
   const { id, email, name, image } = result.user;
   return { id, email, name, image: image ?? null };
+}
+
+/** The session behind these headers (id and user), or null: the WebSocket upgrade keeps the id for revocation. */
+export async function getSessionInfo(headers: Headers): Promise<{ sessionId: string; user: { id: string; email: string; name: string } } | null> {
+  const result = await getAuth().api.getSession({ headers });
+  if (!result) return null;
+  return { sessionId: result.session.id, user: { id: result.user.id, email: result.user.email, name: result.user.name } };
 }

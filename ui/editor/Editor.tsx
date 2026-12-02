@@ -5,9 +5,16 @@
 // HTML through `value` / `onChange`, with the toolbar, slash menu, link card
 // and keys of ui/editor/behavior.ts and, in comment editors (`mentions`), the
 // @mention list. The root is the ProseMirror element itself, with the
-// prototype's class, role, ARIA, data-rte and placeholder. Phase 8 adds the
-// collaborative mode for descriptions and notes.
-import { Editor as TEditor } from "@tiptap/react";
+// prototype's class, role, ARIA, data-rte and placeholder.
+//
+// Collab mode (`collab`, §7): the content is the binding's Y.Doc
+// (Collaboration, field "body") instead of `value`; other people's carets
+// show (CollaborationCaret, O8); undo is the Y.UndoManager (your own changes
+// only); images are uploaded, then inserted at a Y relative position. Used
+// for task descriptions and notes; everything else stays local.
+import { Editor as TEditor, type Extensions } from "@tiptap/react";
+import Collaboration from "@tiptap/extension-collaboration";
+import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type HTMLAttributes, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import { createPortal } from "react-dom";
@@ -28,6 +35,7 @@ import {
   slashUpdate,
   type ImageUpload,
 } from "./behavior";
+import { COLLAB_FIELD, type CollabBinding } from "./collab";
 import { popoverPosition } from "./position";
 import { editorExtensions } from "./schema";
 import "./editor.css";
@@ -60,6 +68,8 @@ type Props = Omit<HTMLAttributes<HTMLDivElement>, "onChange" | "onKeyDown" | "on
   /** Where pasted, dropped and picked images are uploaded (R7); without it the editor takes none. */
   uploadImage?: ImageUpload;
   "data-rte"?: string;
+  /** Collab mode: the shared document (ui/editor/collab.ts). `value`, `onChange` and `editorKey` are then unused. */
+  collab?: CollabBinding;
 };
 
 /** Nothing visible: no text, image, divider or mention (isRichTextEmpty on the document). */
@@ -75,8 +85,40 @@ function docEmpty(doc: PMNode): boolean {
 
 type MentionMenu = { people: MentionPerson[]; left: number; top: number; from: number; to: number };
 
-export function Editor({ value = "", onChange, onKeyDown, onBlur, placeholder, autoFocus, editorKey, id, className = "", mentions, uploadImage, readOnly = false, ...rest }: Props) {
+/** A remote person's caret: a 2 px line and an 11 px label in their avatar colour (§7.5, O8). */
+function caretElement(user: Record<string, unknown>): HTMLElement {
+  const color = typeof user.color === "string" && /^#[0-9a-f]{6}$/i.test(user.color) ? user.color : "#6B7280";
+  const caret = document.createElement("span");
+  caret.className = "collaboration-carets__caret";
+  caret.style.borderColor = color;
+  const label = document.createElement("span");
+  label.className = "collaboration-carets__label";
+  label.style.backgroundColor = color;
+  label.textContent = typeof user.name === "string" ? user.name.slice(0, 40) : "";
+  caret.append(label);
+  return caret;
+}
+
+function collabExtensions(binding: CollabBinding): Extensions {
+  return [
+    Collaboration.configure({ document: binding.doc, field: COLLAB_FIELD }),
+    CollaborationCaret.configure({
+      provider: binding.provider,
+      // The server overwrites this with {userId, name, color} from the session (security.md §6.4).
+      user: {},
+      render: caretElement,
+      selectionRender: (user: Record<string, unknown>) => {
+        const color = typeof user.color === "string" && /^#[0-9a-f]{6}$/i.test(user.color) ? user.color : "#6B7280";
+        return { nodeName: "span", class: "collaboration-carets__selection", style: `background-color: ${color}33`, "data-user": "" };
+      },
+    }),
+  ];
+}
+
+export function Editor({ value = "", onChange, onKeyDown, onBlur, placeholder, autoFocus, editorKey, id, className = "", mentions, uploadImage, readOnly = false, collab, ...rest }: Props) {
   const host = useRef<HTMLDivElement>(null);
+  // Fixed for the editor's life (a new document is a new <Editor>).
+  const sharedRef = useRef(collab);
   const editor = useRef<TEditor | null>(null);
   const last = useRef(value);
   const [menu, setMenu] = useState<MentionMenu | null>(null);
@@ -141,8 +183,8 @@ export function Editor({ value = "", onChange, onKeyDown, onBlur, placeholder, a
     let slashAt: number | null = null;
     const ed = new TEditor({
       element: { mount: host.current! },
-      extensions: editorExtensions(),
-      content: toRichHtml(last.current),
+      extensions: sharedRef.current ? [...editorExtensions({ collab: true }), ...collabExtensions(sharedRef.current)] : editorExtensions(),
+      ...(sharedRef.current ? {} : { content: toRichHtml(last.current) }),
       editable: !props.current.readOnly,
       enableInputRules: false,
       enablePasteRules: false,
@@ -204,18 +246,20 @@ export function Editor({ value = "", onChange, onKeyDown, onBlur, placeholder, a
         editorBlurred(ed);
         props.current.onBlur?.(event);
       },
-      onSelectionUpdate: () => {
+      // These two take the editor from their argument: in collab mode the
+      // first sync runs inside the constructor, before `ed` is assigned.
+      onSelectionUpdate: ({ editor: ed }) => {
         onSelection();
         if (ui.current.menu) checkMention(ed);
         slashUpdate(ed);
       },
-      onUpdate: () => {
+      onUpdate: ({ editor: ed }) => {
         if (slashAt !== null) {
           const at = slashAt;
           slashAt = null;
           slashTyped(ed, at);
         } else slashUpdate(ed);
-        if (props.current.readOnly) return;
+        if (props.current.readOnly || sharedRef.current) return;
         const html = docEmpty(ed.state.doc) ? "" : ed.getHTML();
         last.current = html;
         props.current.onChange?.(html);
@@ -249,7 +293,7 @@ export function Editor({ value = "", onChange, onKeyDown, onBlur, placeholder, a
   useLayoutEffect(() => {
     const ed = editor.current;
     if (!ed) return;
-    if (!firstKey.current) load(ed, value);
+    if (!firstKey.current && !sharedRef.current) load(ed, value);
     firstKey.current = false;
     last.current = value;
     setMenu(null);
@@ -260,7 +304,7 @@ export function Editor({ value = "", onChange, onKeyDown, onBlur, placeholder, a
   // A value from outside isn't applied while the editor has focus, unless it is empty (RichTextEditor.jsx:59-68).
   useLayoutEffect(() => {
     const ed = editor.current;
-    if (!ed || value === last.current) return;
+    if (!ed || sharedRef.current || value === last.current) return;
     if (!ed.isFocused || isRichTextEmpty(value)) load(ed, value);
     last.current = value;
   }, [value]);
