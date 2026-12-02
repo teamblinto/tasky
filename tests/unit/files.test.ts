@@ -86,7 +86,7 @@ describe("canFile: a file follows its owner (SEC-1 file rows)", () => {
   const owner = who("owner");
   const member = who("member");
   const guest = who("guest");
-  const can = (a: Actor, act: "read" | "write", o: FileOwner | null, by?: string) => canFile(a, act, o, data, by);
+  const can = (a: Actor, act: "read" | "write", o: FileOwner | null, by?: string | null) => canFile(a, act, o, data, by);
 
   it("task files: read and write with the task (the guest only where shared)", () => {
     for (const type of ["task", "taskdesc"] as const) {

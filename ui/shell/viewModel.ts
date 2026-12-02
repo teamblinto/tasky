@@ -3,6 +3,7 @@
 // 12660-12945, TaskyModel.js:2782-2785), with the same names and literal
 // values, computed from the snapshot and the UI state. Later phases add
 // their own selectors next to this one.
+import type { PendingFile } from "@/ui/files";
 import type { Page, SettingsTab, ShellRole } from "@/lib/routes";
 import type { Snapshot } from "@/server/snapshot";
 import type { TaskUi } from "@/lib/selectors/tasks";
@@ -61,6 +62,10 @@ export type CtDraft = {
   repeat: Record<string, unknown> | null;
   links: { url: string; title: string }[];
   blockNote: string;
+  /** The task's id once created (R3): its description's images upload under it before then. */
+  id: string;
+  /** Files to attach once the task is created (differences.md #19). */
+  files: PendingFile[];
 };
 
 /** The date picker's own state: the month shown, the time list, the Repeat panel and its dropdowns. */
@@ -150,6 +155,10 @@ export type UiState = Omit<TaskUi, "page" | "projectId" | "mtView"> & {
   cDrafts: Record<string, string>;
   /** The comment being replied to, in that task's composer. */
   cReply: { taskId: string; id: string } | null;
+  /** Files waiting in a task's composer until the comment is sent (TM:2465-2510). */
+  cFiles: Record<string, PendingFile[]>;
+  /** The id the next comment in a task's composer will have (R3): its images upload under it first. */
+  cNext: Record<string, string>;
   /** A comment being edited inline. */
   cmEdit: { taskId: string; cid: string; text: string } | null;
 };

@@ -13,6 +13,7 @@ import * as schema from "@/db/schema";
 import { deleteWorkspace, insertRows } from "@/db/seed/db";
 import { SEED_WORKSPACE_ID, seedToRows, type SeedFile } from "@/db/seed/mapping";
 import { ATTACHMENT_LIMIT, INLINE_IMAGE_LIMIT } from "@/lib/files";
+import type { DetailResult, TaskDetail } from "@/lib/taskDetail";
 import type { Routed } from "@/server/events";
 
 const hasDb = !!process.env.DATABASE_URL;
@@ -32,6 +33,8 @@ const { setPublisher } = await import("@/server/events");
 const { fileKey, getObject, putObject } = await import("@/server/files");
 const uploadRoute = await import("@/app/api/w/[ws]/files/route");
 const downloadRoute = await import("@/app/api/files/[id]/route");
+const mutationRoute = await import("@/app/api/w/[ws]/m/[name]/route");
+const detailRoute = await import("@/app/api/w/[ws]/tasks/[id]/route");
 
 const SLUG = "noor-studio";
 const db = () => getDb();
@@ -55,8 +58,10 @@ async function cookieFor(userId: string): Promise<string> {
 const params = <T>(p: T) => ({ params: Promise.resolve(p) });
 const cookies: Record<string, string> = {};
 
+// Unique per run: the bucket outlives the database rows between runs.
+const RUN = Math.random().toString(36).slice(2, 6).padEnd(4, "0");
 let n = 0;
-const fid = () => `zf${(n++).toString(36).padStart(8, "0")}`;
+const fid = () => `${RUN}${(n++).toString(36).padStart(6, "0")}`;
 
 type Up = { ownerType?: string; ownerId?: string; id?: string; name?: string; inline?: boolean; origin?: string; length?: number };
 /** An upload; `body` may be a stream (then `length` is the declared Content-Length). */
@@ -70,6 +75,17 @@ async function upload(who: string | null, body: Uint8Array | ReadableStream<Uint
 }
 async function download(who: string | null, id: string, headers: Record<string, string> = {}) {
   return downloadRoute.GET(new Request(`${ORIGIN}/api/files/${id}`, { headers: { ...headers, ...(who ? { cookie: cookies[who] } : {}) } }), params({ id }));
+}
+async function call(who: string, name: string, body: unknown) {
+  const res = await mutationRoute.POST(
+    new Request(`${ORIGIN}/api/w/${SLUG}/m/${name}`, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, cookie: cookies[who] }, body: JSON.stringify(body) }),
+    params({ ws: SLUG, name }),
+  );
+  return { status: res.status, body: (await res.json()) as { result?: DetailResult; error?: string } };
+}
+async function detail(who: string, id: string): Promise<TaskDetail | undefined> {
+  const res = await detailRoute.GET(new Request(`${ORIGIN}/api/w/${SLUG}/tasks/${id}`, { headers: { cookie: cookies[who] } }), params({ ws: SLUG, id }));
+  return ((await res.json()) as { detail?: TaskDetail }).detail;
 }
 const row = async (id: string) => (await db().select().from(schema.files).where(eq(schema.files.id, id)))[0];
 /** Nothing stored: no row and no object. */
@@ -282,6 +298,74 @@ describe.skipIf(!hasDb || !hasS3)("Phase 7: files (SEC-19)", () => {
         await download(OWNER, up.id, { "if-none-match": (await download(OWNER, up.id)).headers.get("etag")! }),
       ];
       for (const res of responses) expect(res.headers.get("x-content-type-options"), String(res.status)).toBe("nosniff");
+    });
+  });
+
+  describe("attachments (Phase 7 B)", () => {
+    it("the task's attachments are in its detail, metadata only, oldest first", async () => {
+      const a = await upload(MEMBER, PNG, { name: "one.png" });
+      const b = await upload(OWNER, text("%PDF-1.4\n"), { name: "two.pdf" });
+      // An image inside the description isn't an attachment.
+      await upload(OWNER, PNG, { ownerType: "taskdesc", name: "inline.png" });
+      const d = await detail(GUEST, DEV);
+      expect(d?.attachments).toEqual([
+        { id: a.id, name: "one.png", size: PNG.length, type: "image/png", addedBy: MEMBER, addedOn: expect.any(Number) },
+        { id: b.id, name: "two.pdf", size: 9, type: "application/pdf", addedBy: OWNER, addedOn: expect.any(Number) },
+      ]);
+      expect(Object.keys(d!.attachments[0]).sort()).toEqual(["addedBy", "addedOn", "id", "name", "size", "type"]);
+      expect(d?.activity.filter((x) => x.type === "attach").map((x) => x.to)).toEqual(["one.png", "two.pdf"]);
+    });
+
+    it("remove is soft, in a batch, by anyone who can edit the task; restore brings it back (Undo is Phase 13)", async () => {
+      const a = await upload(OWNER, PNG, { ownerId: TEMPLATES });
+      // The guest can't open Campaign: as if it didn't exist.
+      expect([403, 404]).toContain((await call(GUEST, "file.remove", { id: a.id })).status);
+      events.length = 0;
+      const removed = await call(MEMBER, "file.remove", { id: a.id });
+      expect(removed.status).toBe(200);
+      const batch = removed.body.result!.batch!;
+      expect(removed.body.result?.detail?.attachments).toEqual([]);
+      expect(await row(a.id)).toMatchObject({ deletedBatch: batch, deletedAt: expect.any(Date) });
+      expect(events.map((e) => e.event)).toEqual([{ type: "file", id: TEMPLATES, op: "del" }]);
+      expect((await download(OWNER, a.id)).status).toBe(404);
+      // The object stays until the owner is purged.
+      expect(await getObject(fileKey(SEED_WORKSPACE_ID, a.id))).not.toBeNull();
+      expect((await call(MEMBER, "file.remove", { id: a.id })).status).toBe(404);
+
+      const back = await call(OWNER, "file.restore", { batch });
+      expect(back.status).toBe(200);
+      expect(back.body.result?.detail?.attachments.map((f) => f.id)).toEqual([a.id]);
+      expect((await download(OWNER, a.id)).status).toBe(200);
+      expect((await call(OWNER, "file.restore", { batch })).status).toBe(404);
+    });
+
+    it("a comment's files: uploaded under its id first, then sent with it (files only is allowed)", async () => {
+      const cid = "zcfiles001";
+      expect((await call(MEMBER, "comment.create", { id: cid, taskId: DEV, html: "" })).status).toBe(400);
+      const f = await upload(MEMBER, text("%PDF-1.4\n"), { ownerType: "comment", ownerId: cid, name: "brief.pdf" });
+      const img = await upload(MEMBER, PNG, { ownerType: "comment", ownerId: cid, name: "shot.png" });
+      const notes = await db().select().from(schema.notifications).where(eq(schema.notifications.workspaceId, SEED_WORKSPACE_ID));
+      const res = await call(MEMBER, "comment.create", { id: cid, taskId: DEV, html: "" });
+      expect(res.status).toBe(200);
+      const c = res.body.result?.detail?.comments.find((x) => x.id === cid);
+      expect(c?.html).toBe("");
+      expect(c?.files.map((x) => [x.id, x.name, x.type])).toEqual([
+        [f.id, "brief.pdf", "application/pdf"],
+        [img.id, "shot.png", "image/png"],
+      ]);
+      // Now anyone who can open the task reads them.
+      expect((await download(GUEST, img.id)).status).toBe(200);
+      // The task's people hear "Attached 2 files" (TM:1398-1405).
+      const after = await db().select().from(schema.notifications).where(eq(schema.notifications.workspaceId, SEED_WORKSPACE_ID));
+      const fresh = after.filter((x) => !notes.some((y) => y.id === x.id));
+      expect(fresh.length).toBeGreaterThan(0);
+      expect(JSON.stringify(fresh.map((x) => x.parts))).toContain("Attached 2 files");
+    });
+
+    it("someone else's files under a comment id don't make an empty comment sendable", async () => {
+      const cid = "zcfiles002";
+      expect((await upload(OWNER, PNG, { ownerType: "comment", ownerId: cid })).res.status).toBe(200);
+      expect((await call(MEMBER, "comment.create", { id: cid, taskId: DEV, html: "" })).status).toBe(400);
     });
   });
 });

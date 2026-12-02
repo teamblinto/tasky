@@ -14,7 +14,8 @@ import type { Snapshot } from "@/server/snapshot";
 
 export type TaskActs = ReturnType<typeof taskActs>;
 
-export function taskActs(getServer: () => Snapshot, mutate: (m: Mutation<Snapshot>) => void) {
+/** `mutate` resolves to whether the write committed, where the caller tracks it. */
+export function taskActs(getServer: () => Snapshot, mutate: (m: Mutation<Snapshot>) => void | Promise<boolean>) {
   /** A field edit; completing a repeating copy-mode task brings a client id for its next copy (R3). */
   const update = (id: string, patch: TaskPatch) => {
     const t = getServer().tasks[id];

@@ -4,7 +4,7 @@
 // server; the bucket is never public and the client never supplies a URL.
 // Keys are `ws/<workspaceId>/<fileId>`. Logs carry the file id and size only.
 import { AwsClient } from "aws4fetch";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { createId, ID_PATTERN } from "../lib/ids.ts";
@@ -19,11 +19,13 @@ import {
   uploadRule,
   type OwnerType,
 } from "../lib/files.ts";
+import { DETAIL_SCHEMAS, type DetailResult } from "../lib/taskDetail.ts";
 import { getSessionUser } from "./auth.ts";
-import { publish, type Routed } from "./events.ts";
+import { publish, type AppEvent, type Route, type Routed } from "./events.ts";
 import { logLine } from "./log.ts";
-import { appOrigin } from "./mutation.ts";
+import { appOrigin, defineMutation, type Tx } from "./mutation.ts";
 import { canFile, HttpError, loadAccessData, membershipFor, type FileOwner, type MemberCtx } from "./policy.ts";
+import { loadTaskDetail } from "./taskDetail.ts";
 
 type Db = Pick<ReturnType<typeof getDb>, "select">;
 
@@ -357,18 +359,63 @@ export async function handleDownload(request: Request, id: string): Promise<Resp
 }
 
 // ---------------------------------------------------------------------------
-// Reads for the task detail
+// Remove and restore (soft, in a batch: Undo is Phase 13)
 // ---------------------------------------------------------------------------
 
-export type DetailFileRow = { id: string; name: string; size: number; type: string; addedBy: string; addedOn: number; ownerId: string };
+type FileRow = typeof schema.files.$inferSelect;
 
-/** Live attachments (not inline images) of these owners, oldest first: metadata only. */
-export async function filesOf(db: Db, ownerType: "task" | "comment", ownerIds: string[]): Promise<DetailFileRow[]> {
-  if (!ownerIds.length) return [];
-  const rows = await db
-    .select({ id: schema.files.id, name: schema.files.name, size: schema.files.size, type: schema.files.mime, addedBy: schema.files.uploadedBy, createdAt: schema.files.createdAt, ownerId: schema.files.ownerId })
-    .from(schema.files)
-    .where(and(eq(schema.files.ownerType, ownerType), inArray(schema.files.ownerId, ownerIds), eq(schema.files.inline, false), isNull(schema.files.deletedAt)))
-    .orderBy(schema.files.createdAt, schema.files.id);
-  return rows.map((r) => ({ id: r.id, name: r.name, size: r.size, type: r.type, addedBy: r.addedBy ?? "", addedOn: new Date(r.createdAt).getTime(), ownerId: r.ownerId }));
+/** Who sees the change: the task's project, for a task's or a comment's attachments. */
+async function changed(tx: Tx, file: FileRow, owner: FileOwner, op: "del" | "new", emit: (e: AppEvent, to: Route) => void): Promise<string | null> {
+  const taskId = file.inline ? null : await taskOfOwner(tx, file.ownerType, file.ownerId);
+  if (taskId && "projectId" in owner && owner.projectId) emit({ type: "file", id: taskId, op }, { places: [{ type: "project", id: owner.projectId }] });
+  return taskId;
 }
+
+async function allowed(tx: Tx, ctx: MemberCtx, file: FileRow): Promise<FileOwner> {
+  const owner = await resolveOwner(tx, ctx.workspaceId, file.ownerType, file.ownerId);
+  if (!owner) throw new HttpError(404, "not_found");
+  if (!canFile({ role: ctx.role, userId: ctx.userId }, "write", owner, await loadAccessData(ctx.workspaceId, tx), file.uploadedBy)) throw new HttpError(403, "forbidden");
+  return owner;
+}
+
+const detailOf = async (tx: Tx, ctx: MemberCtx, taskId: string | null, batch?: string): Promise<DetailResult | null> =>
+  taskId ? { taskId, detail: await loadTaskDetail(tx, ctx, taskId), ...(batch ? { batch } : {}) } : null;
+
+/**
+ * Remove an attachment: anyone who can edit its owner (security.md §5,
+ * "decide": the prototype's behaviour). Soft, in a batch for Undo (Phase
+ * 13); the object stays until the owner is purged. Emits: file del.
+ */
+const fileRemove = defineMutation({
+  name: "file.remove",
+  scope: "workspace",
+  schema: DETAIL_SCHEMAS["file.remove"],
+  run: async ({ ctx, input, tx, emit }) => {
+    const [file] = await tx.select().from(schema.files).where(and(eq(schema.files.id, input.id), eq(schema.files.workspaceId, ctx.workspaceId), isNull(schema.files.deletedAt)));
+    if (!file) throw new HttpError(404, "not_found");
+    const owner = await allowed(tx, ctx, file);
+    const batch = createId();
+    await tx.update(schema.files).set({ deletedAt: new Date(), deletedBatch: batch }).where(eq(schema.files.id, file.id));
+    return detailOf(tx, ctx, await changed(tx, file, owner, "del", emit), batch);
+  },
+});
+
+/** Undo a remove (Phase 13's toast calls it): the batch's files come back, each checked again. Emits: file new. */
+const fileRestore = defineMutation({
+  name: "file.restore",
+  scope: "workspace",
+  schema: DETAIL_SCHEMAS["file.restore"],
+  run: async ({ ctx, input, tx, emit }) => {
+    const rows = await tx.select().from(schema.files).where(and(eq(schema.files.deletedBatch, input.batch), eq(schema.files.workspaceId, ctx.workspaceId)));
+    if (!rows.some((f) => f.deletedAt)) throw new HttpError(404, "not_found");
+    let taskId: string | null = null;
+    for (const file of rows.filter((f) => f.deletedAt)) {
+      const owner = await allowed(tx, ctx, file);
+      await tx.update(schema.files).set({ deletedAt: null, deletedBatch: null }).where(eq(schema.files.id, file.id));
+      taskId = (await changed(tx, file, owner, "new", emit)) ?? taskId;
+    }
+    return detailOf(tx, ctx, taskId);
+  },
+});
+
+export const FILE_MUTATIONS = [fileRemove, fileRestore];

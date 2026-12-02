@@ -6,6 +6,7 @@
 // menu `mm` (`Kb`, TMB:4409-4496) and the Dashboard (TMB:774-1110,
 // 1906-2000, 12855-12910). Writes go through taskActs (the store's
 // optimistic queue); everything else is UI state.
+import type { FileDeps } from "@/ui/files";
 import type { ChangeEvent, DragEvent, KeyboardEvent, MouseEvent, SyntheticEvent } from "react";
 import {
   DASH_FILTERS,
@@ -60,6 +61,8 @@ export type TaskDeps = {
   setTaskLinks?: (id: string, links: { url: string; title: string }[]) => void;
   /** Opens a task in the detail panel (asks first when changes aren't saved). */
   openTask?: (id: string) => void;
+  /** Uploads (Phase 7). */
+  files?: FileDeps;
 };
 
 /** Where a popover opens: below `el`, relative to the app root (`[data-zt-root]`). */

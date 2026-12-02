@@ -7,6 +7,7 @@
 import type { ChangeEvent, KeyboardEvent, MouseEvent } from "react";
 import { dateOrder, formatDate, formatTime } from "@/lib/dateFormat";
 import { keepStartBeforeDue, monthGrid, shiftMonth, TIME_SLOTS } from "@/lib/dates";
+import { fileSizeLabel } from "@/lib/files";
 import { createId } from "@/lib/ids";
 import { linkCard, linkUrl } from "@/lib/links";
 import {
@@ -27,6 +28,7 @@ import type { TaskArgs, TaskPatch } from "@/lib/taskMutations";
 import type { Snapshot } from "@/server/snapshot";
 import { PRIORITY_COLORS } from "@/ui/palette";
 import type { CtDraft, DpState, TaskMenu, UiState } from "@/ui/shell/viewModel";
+import { pendingFiles } from "@/ui/files";
 import type { TaskDeps } from "./taskValues";
 import type { EstimateFields } from "@/lib/estimates";
 
@@ -57,6 +59,8 @@ export function newCtDraft(s: Snapshot, projectId: string): CtDraft {
     repeat: null,
     links: [],
     blockNote: "",
+    id: createId(),
+    files: [],
   };
 }
 
@@ -511,10 +515,20 @@ export function dialogValues(server: Snapshot, ui: UiState, d: TaskDeps, ctx: Ta
       hasLinks: at.links.length > 0,
       linkCount: at.links.length || "",
       ...linkForm("ct"),
-      // Files arrive with Phase 7 (parity/differences.md #26).
-      attachments: [] as never[],
-      attachmentCount: "",
-      attach: () => undefined,
+      // Kept here until the task is created, then uploaded (differences.md #19).
+      attachments: at.files.map((f) => ({
+        ...f,
+        sizeLabel: fileSizeLabel(f.size),
+        remove: () => setCt({ files: (d.getUi().ct?.files ?? []).filter((g) => g.id !== f.id) }),
+      })),
+      attachmentCount: at.files.length || "",
+      attach: (e: ChangeEvent<HTMLInputElement>) => {
+        const added = pendingFiles(e.target.files ?? []);
+        e.target.value = "";
+        if (added.length) setCt({ files: [...(d.getUi().ct?.files ?? []), ...added] });
+      },
+      /** The description's images, under the task's id before it exists. */
+      uploadImage: (body: Blob, name: string) => d.files?.upload({ ownerType: "taskdesc", ownerId: at.id, inline: true }, body, name) ?? Promise.resolve(null),
       readOnly: false,
       // The Manager chip's tooltip.
       hint: (at.pm || server.me.id) === server.me.id ? "Manager: you will manage this task" : "Manager",
@@ -538,8 +552,8 @@ export function dialogValues(server: Snapshot, ui: UiState, d: TaskDeps, ctx: Ta
       d.setUi({ ctTried: true });
       return false;
     }
-    const id = createId();
-    d.acts.create({
+    const id = u.id || createId();
+    const done = d.acts.create({
       id,
       projectId: u.projectId,
       parent: "",
@@ -559,6 +573,15 @@ export function dialogValues(server: Snapshot, ui: UiState, d: TaskDeps, ctx: Ta
       links: u.links,
       ...(u.status === "blocked" && u.blockNote ? { blockNoteHtml: u.blockNote } : {}),
     });
+    // The files go up once the task exists, then its detail is read again.
+    const files = d.files;
+    if (u.files.length && files) {
+      void Promise.resolve(done).then(async (ok) => {
+        if (ok === false) return;
+        for (const f of u.files) await files.upload({ ownerType: "task", ownerId: id }, f.file, f.name);
+        await files.reloadDetail(id);
+      });
+    }
     d.setUi({
       ct: null,
       ctBase: null,
