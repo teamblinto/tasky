@@ -39,7 +39,8 @@ const estimate = z
   .object({
     estimate: z.string().max(40).optional(),
     estimateDays: z.record(isoDate, z.number().nonnegative().max(1_000_000)).optional(),
-    estimateWork: z.string().max(40).optional(),
+    // Working minutes typed in, before break time (lib/estimates.ts; a number in the seed).
+    estimateWork: z.number().nonnegative().max(5_256_000).optional(),
     estimateWorkDays: z.record(isoDate, z.number().nonnegative().max(1_000_000)).optional(),
   })
   .strict();

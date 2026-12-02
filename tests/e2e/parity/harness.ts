@@ -203,10 +203,75 @@ const TASK_ACTIONS = {
   },
 } satisfies Record<string, (page: Page) => Promise<void>>;
 
+// ---- Phase 6: task detail ---------------------------------------------------
+
+const detail = (page: Page) => page.locator(".zt-task-detail");
+/** Phones show Details or Activity: the comment parts need the Activity tab. */
+async function activityTab(page: Page) {
+  const tab = detail(page).getByRole("tab", { name: /^Activity/ });
+  if (await tab.isVisible()) await tab.click();
+}
+async function composer(page: Page) {
+  await settle(page);
+  await activityTab(page);
+  await detail(page).locator('[data-rte="dt-comment"]').click();
+}
+const DETAIL_ACTIONS = {
+  "detail-from-dashboard": async (page: Page) => {
+    await page.locator("[data-nav-row]").first().click();
+    await detail(page).waitFor();
+    await away(page);
+  },
+  "detail-task-menu": async (page: Page) => {
+    await detail(page).getByRole("button", { name: "Task options", exact: true }).click();
+    await page.getByRole("menu", { name: "Task options" }).waitFor();
+    await away(page);
+  },
+  "detail-subtask-menu": async (page: Page) => {
+    await detail(page).getByRole("button", { name: "Subtask options", exact: true }).first().click();
+    await page.getByRole("menu", { name: "Task options" }).waitFor();
+    await away(page);
+  },
+  "detail-link-menu": async (page: Page) => {
+    await detail(page).getByRole("button", { name: "Link options", exact: true }).first().click();
+    await page.getByRole("menuitem", { name: "Copy link" }).waitFor();
+    await away(page);
+  },
+  "detail-comment-menu": async (page: Page) => {
+    await activityTab(page);
+    await detail(page).getByRole("button", { name: "Comment options", exact: true }).first().click();
+    await page.getByRole("menu", { name: "Comment options" }).waitFor();
+    await away(page);
+  },
+  "detail-convert": async (page: Page) => {
+    await detail(page).getByRole("button", { name: "Task options", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Convert to subtask" }).click();
+    await page.locator('[aria-labelledby="task-convert-title"]').waitFor();
+  },
+  "detail-format-toolbar": async (page: Page) => {
+    await settle(page);
+    await activityTab(page);
+    await detail(page).getByRole("button", { name: "Text formats" }).click();
+    await page.locator(".zt-fbar").waitFor();
+    await away(page);
+  },
+  "detail-slash-menu": async (page: Page) => {
+    await composer(page);
+    await page.keyboard.type("/");
+    await page.locator(".zt-slash").waitFor();
+  },
+  "detail-mention": async (page: Page) => {
+    await composer(page);
+    await page.keyboard.type("@");
+    await page.getByRole("listbox", { name: "Mention a workspace member" }).waitFor();
+  },
+} satisfies Record<string, (page: Page) => Promise<void>>;
+
 /** Interactions run identically in both apps before a capture. */
 export const ACTIONS: Record<NonNullable<Capture["action"]>, (page: Page) => Promise<void>> = {
   ...PLACE_ACTIONS,
   ...TASK_ACTIONS,
+  ...DETAIL_ACTIONS,
   shortcuts: async (page) => {
     // The keyboard layer attaches in an effect after first paint.
     await page.waitForTimeout(500);
@@ -261,6 +326,8 @@ export async function openCapture(page: Page, url: string, capture: Capture, ext
   }
   await page.evaluate(() => document.fonts.ready.then(() => undefined));
   await page.getByText("Loading page…").waitFor({ state: "detached" }).catch(() => undefined);
+  // A task's panel renders after its route opens (and its detail loads): wait for it.
+  if (!capture.action && capture.regions?.includes(".zt-task-detail")) await page.locator(".zt-task-detail .zt-task-activity-head").waitFor({ state: "attached" });
   if (capture.action) await ACTIONS[capture.action](page);
 }
 

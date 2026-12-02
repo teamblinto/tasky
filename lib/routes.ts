@@ -220,15 +220,18 @@ export type ShellRoute = {
   spaceId?: string | null;
   /** Project page: its Notes tab (/projects/{id}/notes). */
   projectNotes?: boolean;
+  /** The task open over the page (/tasks/{id}, routes.js:225-227). */
+  detailId?: string | null;
 };
 /** The places this person can open, for item links (the snapshot's ids). */
-export type RoutePlaces = { projects: readonly string[]; spaces: readonly string[] };
+export type RoutePlaces = { projects: readonly string[]; spaces: readonly string[]; tasks?: Readonly<Record<string, unknown>> };
 
 /** Members and guests can't open manager-only pages (permissions.js isLimitedRole). */
 const isLimited = (role: ShellRole) => role === "member" || role === "guest";
 
 /** Path inside the workspace for an open page, e.g. "/settings/general". */
 export function pathFromRoute(route: ShellRoute): string {
+  if (route.detailId) return `/tasks/${encodeURIComponent(route.detailId)}`;
   switch (route.page) {
     case "team":
       return route.teamId ? `/team/${encodeURIComponent(route.teamId)}` : "/team";
@@ -259,6 +262,12 @@ export function routeFromPath(
   });
   // Only a project goes deeper: /projects/{id}/notes(/{noteId}).
   if (rest.length && first !== PAGE_PATHS.project) return null;
+  // A task link: a real task this person can open, shown over My Tasks
+  // (opened from inside the app, it stays over the current page).
+  if (first === "tasks") {
+    if (!second || !places.tasks || !Object.hasOwn(places.tasks, second)) return null;
+    return { page: "mytasks", setTab: null, teamId: null, detailId: second };
+  }
   const page = Object.hasOwn(PATH_PAGES, first) ? PATH_PAGES[first] : undefined;
   if (!page) return null;
   const route = (p: Partial<ShellRoute>): ShellRoute => ({ page, setTab: null, teamId: null, ...p });

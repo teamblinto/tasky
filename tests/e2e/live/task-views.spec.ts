@@ -86,3 +86,46 @@ test("a task created with the dialog, then completed, shows in the other browser
     await Promise.all([owner.context.close(), member.context.close()]);
   }
 });
+
+// Phase 6 two-browser check (new app only): with the same task open in two
+// browsers, a comment and a field edit made in one show in the other in
+// under a second. Both are undone at the end.
+test("a comment and a field edit on an open task show in the other browser in under a second", async ({ browser }, testInfo) => {
+  const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+  const DEV = "p8w4n1zr6t";
+  const open = async (as: string) => {
+    const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    expect((await context.request.post(`${APP_URL}/api/test-auth/sign-in`, { data: { as } })).ok(), `sign in as ${as}`).toBe(true);
+    const page = await context.newPage();
+    await page.goto(`${APP_URL}/${SLUG}/tasks/${DEV}`);
+    await expect(page.locator(".zt-task-detail .zt-comment").first()).toBeVisible();
+    return { context, page };
+  };
+  const owner = await open("demo-omar");
+  const member = await open("demo-yusuf");
+  const text = `Live comment ${Date.now().toString(36)}`;
+  const before = await owner.page.locator(".zt-task-detail").getByRole("button", { name: "Priority", exact: true }).innerText();
+  try {
+    await owner.page.locator('.zt-task-detail [data-rte="dt-comment"]').click();
+    await owner.page.keyboard.type(text);
+    await owner.page.keyboard.press("Enter");
+    await expect(member.page.locator(".zt-task-detail .zt-comment", { hasText: text })).toBeVisible({ timeout: 1000 });
+
+    await owner.page.locator(".zt-task-detail").getByRole("button", { name: "Priority", exact: true }).click();
+    await owner.page.getByRole("listbox", { name: "Priority" }).getByRole("option", { name: "Low", exact: true }).click();
+    await expect(member.page.locator(".zt-task-detail").getByRole("button", { name: "Priority", exact: true })).toContainText("Low", { timeout: 1000 });
+  } finally {
+    // Put it back: delete the comment, restore the priority.
+    await owner.page.evaluate(
+      async ([slug, id, text, priority]) => {
+        const read = await (await fetch(`/api/w/${slug}/tasks/${id}`)).json();
+        const mine = read.detail.comments.find((c: { html: string }) => c.html.includes(text));
+        const post = (name: string, body: unknown) => fetch(`/api/w/${slug}/m/${name}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+        if (mine) await post("comment.delete", { id: mine.id });
+        await post("task.update", { id, patch: { priority } });
+      },
+      [SLUG, DEV, text, before.trim()] as const,
+    );
+    await Promise.all([owner.context.close(), member.context.close()]);
+  }
+});

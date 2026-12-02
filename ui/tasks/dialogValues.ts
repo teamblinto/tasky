@@ -28,6 +28,7 @@ import type { Snapshot } from "@/server/snapshot";
 import { PRIORITY_COLORS } from "@/ui/palette";
 import type { CtDraft, DpState, TaskMenu, UiState } from "@/ui/shell/viewModel";
 import type { TaskDeps } from "./taskValues";
+import type { EstimateFields } from "@/lib/estimates";
 
 type Ev = { stopPropagation?: () => void; preventDefault?: () => void } | undefined | null;
 const stop = (e: Ev) => e?.stopPropagation?.();
@@ -79,6 +80,7 @@ export function dialogValues(server: Snapshot, ui: UiState, d: TaskDeps, ctx: Ta
     const now = d.getUi();
     if (id === "_ct") return now.ct ? { ...now.ct, draft: true } : null;
     if (id === "_mtnew") return { ...now.mtDraftTask, repeat: null, draft: true };
+    if (id === "_new") return { ...now.subNew, repeat: null, draft: true };
     const t = d.getServer().tasks[id];
     return t ? { start: t.start, due: t.due, startTime: t.startTime, time: t.time, repeat: t.repeat, draft: false } : null;
   };
@@ -93,10 +95,11 @@ export function dialogValues(server: Snapshot, ui: UiState, d: TaskDeps, ctx: Ta
     const now = d.getUi();
     if (id === "_ct") {
       if (now.ct) d.setUi({ ct: { ...now.ct, ...patch } });
-    } else if (id === "_mtnew") {
+    } else if (id === "_mtnew" || id === "_new") {
       const { repeat: _r, ...rest } = patch;
       void _r;
-      d.setUi({ mtDraftTask: { ...now.mtDraftTask, ...rest } });
+      if (id === "_mtnew") d.setUi({ mtDraftTask: { ...now.mtDraftTask, ...rest } });
+      else d.setUi({ subNew: { ...now.subNew, ...rest } });
     } else d.acts.update(id, patch as TaskPatch);
   };
   const viewOf = (iso: string) => ({ y: +iso.slice(0, 4), m: +iso.slice(5, 7) - 1 });
@@ -389,19 +392,9 @@ export function dialogValues(server: Snapshot, ui: UiState, d: TaskDeps, ctx: Ta
     const est = typeof at.estimate.estimate === "string" ? at.estimate.estimate : "";
     const rule = repeatDraft(at.repeat);
     const spaces = [...server.spaces].sort((a, b) => a.position - b.position);
-    const lkOpen = ui.lk?.scope === "ct";
-    const lkRaw = lkOpen ? ui.lk!.url : "";
-    const lkValid = !!linkUrl(lkRaw);
     const closeCt = (e?: Ev) => {
       stop(e);
       d.setUi({ ct: null, ctBase: null, ctTried: false, menu: null, lk: null, lkEdit: null });
-    };
-    const addLink = (e?: Ev) => {
-      stop(e);
-      const now = d.getUi();
-      const url = linkUrl(now.lk?.url);
-      if (!url || !now.ct) return;
-      d.setUi({ ct: { ...now.ct, links: [...now.ct.links, { url, title: (now.lk?.title || "").trim() }] }, lk: { scope: "ct", url: "", title: "" } });
     };
     const noProjects = !server.projects.length;
     const limited = server.membership.role === "member" || server.membership.role === "guest";
@@ -499,41 +492,25 @@ export function dialogValues(server: Snapshot, ui: UiState, d: TaskDeps, ctx: Ta
       deptBg: dept[0],
       deptFg: dept[1],
       estimate: est,
+      // The time estimate editor (EstimateEditor) on the draft (TMB:6619-6627).
+      estimateTask: { ...(at.estimate as EstimateFields), start: at.start, due: at.due, projectId: at.projectId, name: at.name },
+      estimateSettings: server.settings.work,
+      saveEstimateDays: (days: Record<string, number> | undefined, estimate: string, work: { estimateWork?: number; estimateWorkDays?: Record<string, number> }) => {
+        const ct = d.getUi().ct;
+        if (!ct) return;
+        const next: Record<string, unknown> = { ...ct.estimate, estimate };
+        if (days !== undefined) next.estimateDays = days;
+        else delete next.estimateDays;
+        for (const k of ["estimateWork", "estimateWorkDays"] as const) {
+          if (work[k] !== undefined) next[k] = work[k];
+          else delete next[k];
+        }
+        d.setUi({ ct: { ...ct, estimate: next } });
+      },
       links: at.links.map((l, i) => linkRow("ct", i, l)),
       hasLinks: at.links.length > 0,
       linkCount: at.links.length || "",
-      lkOpen,
-      lkClosed: !lkOpen,
-      lkUrl: lkRaw,
-      lkTitle: lkOpen ? ui.lk!.title : "",
-      lkStart: (e: MouseEvent) => {
-        e.stopPropagation();
-        d.setUi({ lk: { scope: "ct", url: "", title: "" }, menu: null });
-      },
-      lkCancel: (e?: Ev) => {
-        stop(e);
-        d.setUi({ lk: null });
-      },
-      lkSetUrl: (e: ChangeEvent<HTMLInputElement>) => d.setUi({ lk: { ...d.getUi().lk!, url: e.target.value } }),
-      lkSetTitle: (e: ChangeEvent<HTMLInputElement>) => d.setUi({ lk: { ...d.getUi().lk!, title: e.target.value } }),
-      lkKey: (e: KeyboardEvent<HTMLInputElement>) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          addLink();
-        } else if (e.key === "Escape") {
-          // Closes just this field (the global Escape skips handled keys).
-          e.preventDefault();
-          e.stopPropagation();
-          d.setUi({ lk: null });
-        }
-      },
-      lkAdd: addLink,
-      lkAddBg: lkValid ? "#0070C9" : "#93C5FD",
-      lkAddCursor: lkValid ? "pointer" : "default",
-      lkOffStr: lkValid ? ("false" as const) : ("true" as const),
-      lkBorder: lkOpen && lkRaw && !lkValid ? "#F59E0B" : "#0091FF",
-      lkHint: lkOpen && lkRaw && !lkValid ? "This does not look like a link yet." : "",
-      lkHintFg: lkOpen && lkRaw && !lkValid ? "#B45309" : "#9CA3AF",
+      ...linkForm("ct"),
       // Files arrive with Phase 7 (parity/differences.md #26).
       attachments: [] as never[],
       attachmentCount: "",
@@ -595,7 +572,69 @@ export function dialogValues(server: Snapshot, ui: UiState, d: TaskDeps, ctx: Ta
     return true;
   }
 
-  // ---- Link cards and their ⋯ menu (`Yb` / `lkm`) ----------------------------
+  // ---- Links: the add form, the cards and their ⋯ menu (`_b`, `Yb`, `lkm`) ----
+  // A scope is "ct" (the Create task draft) or "dt:<taskId>" (task detail).
+  type Link = { url: string; title: string };
+  function linksOf(scope: string): Link[] | null {
+    if (scope === "ct") return d.getUi().ct?.links ?? null;
+    if (scope.startsWith("dt:")) return d.getServer().details?.[scope.slice(3)]?.links ?? null;
+    return null;
+  }
+  function writeLinks(scope: string, links: Link[]) {
+    const ct = d.getUi().ct;
+    if (scope === "ct") {
+      if (ct) d.setUi({ ct: { ...ct, links } });
+    } else if (scope.startsWith("dt:")) d.setTaskLinks?.(scope.slice(3), links);
+  }
+  /** The "Add link" form of a scope (one open at a time, `lkOpen`; validation `vl`, TMB:2714-2728). */
+  function linkForm(scope: string) {
+    const lkOpen = ui.lk?.scope === scope;
+    const lkRaw = lkOpen ? ui.lk!.url : "";
+    const lkValid = !!linkUrl(lkRaw);
+    const addLink = (e?: Ev) => {
+      stop(e);
+      const now = d.getUi();
+      const url = linkUrl(now.lk?.url);
+      const links = linksOf(scope);
+      if (!url || !links) return;
+      writeLinks(scope, [...links, { url, title: (now.lk?.title || "").trim() }]);
+      d.setUi({ lk: { scope, url: "", title: "" } });
+    };
+    return {
+      lkOpen,
+      lkClosed: !lkOpen,
+      lkUrl: lkRaw,
+      lkTitle: lkOpen ? ui.lk!.title : "",
+      lkStart: (e: MouseEvent) => {
+        e.stopPropagation();
+        d.setUi({ lk: { scope, url: "", title: "" }, menu: null });
+      },
+      lkCancel: (e?: Ev) => {
+        stop(e);
+        d.setUi({ lk: null });
+      },
+      lkSetUrl: (e: ChangeEvent<HTMLInputElement>) => d.setUi({ lk: { ...d.getUi().lk!, url: e.target.value } }),
+      lkSetTitle: (e: ChangeEvent<HTMLInputElement>) => d.setUi({ lk: { ...d.getUi().lk!, title: e.target.value } }),
+      lkKey: (e: KeyboardEvent<HTMLInputElement>) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          addLink();
+        } else if (e.key === "Escape") {
+          // Closes just this field (the global Escape skips handled keys).
+          e.preventDefault();
+          e.stopPropagation();
+          d.setUi({ lk: null });
+        }
+      },
+      lkAdd: addLink,
+      lkAddBg: lkValid ? "#0070C9" : "#93C5FD",
+      lkAddCursor: lkValid ? "pointer" : "default",
+      lkOffStr: lkValid ? ("false" as const) : ("true" as const),
+      lkBorder: lkOpen && lkRaw && !lkValid ? "#F59E0B" : "#0091FF",
+      lkHint: lkOpen && lkRaw && !lkValid ? "This does not look like a link yet." : "",
+      lkHintFg: lkOpen && lkRaw && !lkValid ? "#B45309" : "#9CA3AF",
+    };
+  }
   function linkRow(scope: string, idx: number, link: { url: string; title: string }) {
     const edit = ui.lkEdit && ui.lkEdit.scope === scope && ui.lkEdit.idx === idx ? ui.lkEdit : null;
     const ok = edit ? !!linkUrl(edit.url) : false;
@@ -604,10 +643,12 @@ export function dialogValues(server: Snapshot, ui: UiState, d: TaskDeps, ctx: Ta
       stop(e);
       const now = d.getUi();
       const url = linkUrl(now.lkEdit?.url);
-      if (!url || !now.ct || !now.lkEdit) return;
-      const links = [...now.ct.links];
+      const cur = linksOf(scope);
+      if (!url || !cur || !now.lkEdit) return;
+      const links = [...cur];
       links[idx] = { url, title: (now.lkEdit.title || "").trim() };
-      d.setUi({ ct: { ...now.ct, links }, lkEdit: null });
+      writeLinks(scope, links);
+      d.setUi({ lkEdit: null });
     };
     return {
       ...linkCard(link),
@@ -676,14 +717,14 @@ export function dialogValues(server: Snapshot, ui: UiState, d: TaskDeps, ctx: Ta
         },
         remove: (e?: Ev) => {
           stop(e);
-          const now = d.getUi();
-          if (lkMenu.scope === "ct" && now.ct) d.setUi({ ct: { ...now.ct, links: now.ct.links.filter((_, i) => i !== lkMenu.idx) }, menu: null, lkEdit: null });
-          else d.setUi({ menu: null });
+          const links = linksOf(lkMenu.scope);
+          if (links) writeLinks(lkMenu.scope, links.filter((_, i) => i !== lkMenu.idx));
+          d.setUi({ menu: null, lkEdit: null });
         },
       }
     : ({ open: false } as const);
 
-  return { dp, ct, lkm, openDate, createTask: create };
+  return { dp, ct, lkm, openDate, createTask: create, linkForm, linkRow };
 }
 
 export type DialogValues = ReturnType<typeof dialogValues>;

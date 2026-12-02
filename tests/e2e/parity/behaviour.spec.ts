@@ -6,7 +6,10 @@
 // only that project. Phase 5: create a task with `c` and with the button,
 // then edit and complete it; drag reorder in the Priority List and drag a
 // task into it; apply and clear filters; drag a board card between
-// statuses; set a due date through the picker; edit a status list.
+// statuses; set a due date through the picker; edit a status list. Phase 6:
+// task detail (open from a row, edit each field, subtasks), comments
+// (write, reply, like, edit, delete), the #comment- link, the unsaved
+// prompt for a dirty task name, and the rich-text editor's rules.
 import { expect, test, type BrowserContext, type Page, type TestInfo } from "@playwright/test";
 import { loadAppFixture, prototypeStorage, type Fixture } from "./fixtures";
 import { freezeClock, PROTOTYPE_ONLY_CSS, seed, seedPrototype, signInApp } from "./harness";
@@ -50,6 +53,9 @@ const path = (page: Page) => new URL(page.url()).pathname;
 const activeLabel = (page: Page) => page.evaluate(() => (document.activeElement?.getAttribute("aria-label") || document.activeElement?.textContent || "").trim());
 
 const WEBSITE = "r4x8b3nf6a";
+/** Website Development: a description, three subtasks, two comments (the second a reply). */
+const DEV = "p8w4n1zr6t";
+const detailPanel = (page: Page) => page.locator(".zt-task-detail");
 /** A list row (or board card) by task name. */
 const taskRow = (page: Page, name: string) => page.locator("main [data-task-id]", { hasText: name });
 /** A field popover's option (status, priority, assignee…). */
@@ -447,6 +453,247 @@ for (const app of APPS) {
         "Blocked",
         "QA",
       ]);
+      await context.close();
+    });
+
+    // ---- Phase 6: task detail and comments --------------------------------
+
+    test("task detail opens from a row, and each field edits", async ({ browser }, testInfo) => {
+      const { page, context } = await open(app, browser, testInfo, `/noor-studio/projects/${WEBSITE}`, "seed", { fresh: true });
+      await shell(page);
+      // Enter on a focused row opens it, over the project page.
+      await taskRow(page, "Website Development").first().focus();
+      await page.keyboard.press("Enter");
+      const panel = detailPanel(page);
+      await expect(panel).toBeVisible();
+      expect(path(page)).toBe(`/noor-studio/tasks/${DEV}`);
+      await expect(panel.getByRole("button", { name: "Back to Website" })).toBeVisible();
+      // Name: typed, saved on blur.
+      const name = panel.getByRole("textbox", { name: "Task name" });
+      await name.fill("Website Development v2");
+      await name.blur();
+      await expect(panel.getByRole("navigation", { name: /Task breadcrumb/ })).toHaveAttribute("aria-label", /Website Development v2$/);
+      // Status: the picker, then the next-status arrow.
+      await panel.locator("button.zt-stat").first().click();
+      await pickOption(page, "Status", "To Do");
+      await expect(panel.locator("button.zt-stat").first()).toHaveAttribute("aria-label", "Status: To Do");
+      await panel.getByRole("button", { name: "Move to In Progress" }).click();
+      await expect(panel.locator("button.zt-stat").first()).toHaveAttribute("aria-label", "Status: In Progress");
+      // Priority, assignee, manager, department through the field popovers.
+      await panel.getByRole("button", { name: "Priority", exact: true }).click();
+      await pickOption(page, "Priority", "Urgent");
+      await expect(panel.getByRole("button", { name: "Priority", exact: true })).toContainText("Urgent");
+      await panel.getByRole("button", { name: "Assignee", exact: true }).click();
+      await page.getByRole("listbox").getByRole("option", { name: "Yusuf Khan" }).click();
+      await expect(panel.getByRole("button", { name: "Assignee", exact: true })).toContainText("Yusuf Khan");
+      await panel.getByRole("button", { name: "Manager", exact: true }).click();
+      await page.getByRole("listbox").getByRole("option", { name: "Omar Farooq" }).click();
+      await expect(panel.getByRole("button", { name: "Manager", exact: true })).toContainText("Omar Farooq");
+      await panel.getByRole("button", { name: "Change department" }).click();
+      await page.getByRole("listbox", { name: "Department" }).getByRole("option", { name: "No department" }).click();
+      await expect(panel.getByRole("button", { name: "Change department" })).toHaveText("Empty");
+      // Due date through the picker.
+      await panel.getByRole("button", { name: "Due date", exact: true }).click();
+      const picker = page.getByRole("dialog", { name: "Task dates" });
+      await picker.getByRole("button", { name: "Thu, Dec 10, 2026" }).click();
+      await picker.getByRole("button", { name: "Done" }).click();
+      await expect(panel.getByRole("button", { name: "Due date", exact: true })).toContainText("Dec 10");
+      // Estimate: the editor's own Save.
+      await panel.getByRole("button", { name: "Estimate time" }).click();
+      const est = page.getByRole("dialog", { name: "Time estimate" });
+      await est.getByRole("textbox", { name: "Total estimate" }).fill("90m");
+      await est.getByRole("button", { name: "Save", exact: true }).click();
+      await expect(est).toBeHidden();
+      await expect(panel.getByRole("button", { name: "Estimate time" })).not.toHaveText("8h");
+      // Blocked: the reason field shows, and keeps what's typed.
+      await panel.locator("button.zt-stat").first().click();
+      await pickOption(page, "Status", "Blocked");
+      const reason = panel.getByRole("textbox", { name: "Blocked reason" });
+      await expect(reason).toBeVisible();
+      await reason.click();
+      await page.keyboard.type("Waiting for the client");
+      await panel.getByRole("textbox", { name: "Task name" }).click();
+      await expect(reason).toContainText("Waiting for the client");
+      // Description.
+      const desc = panel.getByRole("textbox", { name: "Description" });
+      await desc.click();
+      await page.keyboard.press("Control+End");
+      await page.keyboard.type(" More.");
+      await panel.getByRole("textbox", { name: "Task name" }).click();
+      await expect(desc).toContainText("More.");
+      // A link: validation, then added.
+      await panel.getByRole("button", { name: "Add link" }).click();
+      await page.keyboard.type("not a link");
+      await expect(panel.getByText("This does not look like a link yet.")).toBeVisible();
+      await panel.getByRole("textbox", { name: "Link URL" }).fill("example.com/spec");
+      await page.keyboard.press("Enter");
+      await expect(panel.locator(".zt-lkcard")).toHaveCount(1);
+      await expect(panel.locator(".zt-lkcard a")).toHaveAttribute("href", "https://example.com/spec");
+      // Escape closes the task (the URL goes back to the project).
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("Escape");
+      await expect(panel).toBeHidden();
+      expect(path(page)).toBe(`/noor-studio/projects/${WEBSITE}`);
+      await context.close();
+    });
+
+    test("add a subtask, then complete it", async ({ browser }, testInfo) => {
+      const { page, context } = await open(app, browser, testInfo, `/noor-studio/tasks/${DEV}`, "seed", { fresh: true });
+      await shell(page);
+      const panel = detailPanel(page);
+      await expect(panel.getByText("2 open")).toBeVisible();
+      await panel.getByRole("button", { name: "Add subtask" }).click();
+      await expect(panel.getByRole("textbox", { name: "Subtask name" })).toBeFocused();
+      await page.keyboard.type("Check the forms on phones");
+      await page.keyboard.press("Enter");
+      const sub = panel.locator(".zt-subtask-card", { hasText: "Check the forms on phones" });
+      await expect(sub).toHaveCount(1);
+      await expect(panel.getByText("3 open")).toBeVisible();
+      await sub.getByRole("button", { name: "Status: To Do" }).click();
+      await pickOption(page, "Status", "Complete");
+      await expect(sub.getByRole("button", { name: "Status: Complete" })).toBeVisible();
+      await expect(panel.getByText("2 open")).toBeVisible();
+      // The parent's Activity says so.
+      await expect(panel.locator(".zt-activity-line", { hasText: "completed subtask “Check the forms on phones”" })).toBeVisible();
+      // Opening the subtask shows it in the same panel.
+      await sub.getByText("Check the forms on phones").click();
+      await expect(panel.getByRole("textbox", { name: "Task name" })).toHaveValue("Check the forms on phones");
+      await context.close();
+    });
+
+    test("comment, reply, like, edit and delete", async ({ browser }, testInfo) => {
+      const { page, context } = await open(app, browser, testInfo, `/noor-studio/tasks/${DEV}`, "seed", { fresh: true });
+      await shell(page);
+      const panel = detailPanel(page);
+      const comments = panel.locator(".zt-comment");
+      await expect(comments).toHaveCount(2);
+      // Write: Enter sends.
+      await panel.locator('[data-rte="dt-comment"]').click();
+      await page.keyboard.type("Looks ready to ship");
+      await page.keyboard.press("Enter");
+      await expect(comments).toHaveCount(3);
+      const mine = comments.nth(2);
+      await expect(mine).toContainText("Looks ready to ship");
+      await expect(mine.locator("time")).toHaveText("Just now");
+      // Like, and unlike.
+      await mine.getByRole("button", { name: /^Like/ }).click();
+      await expect(mine.getByRole("button", { name: /^Unlike/ })).toHaveText("1");
+      await mine.getByRole("button", { name: /^Unlike/ }).click();
+      await expect(mine.getByRole("button", { name: /^Like/ })).toHaveText("Like");
+      // Reply to Amina's comment from its menu.
+      await comments.nth(0).getByRole("button", { name: "Comment options" }).click();
+      await page.getByRole("menuitem", { name: "Reply to this comment" }).click();
+      await expect(panel.getByText("Replying to Amina Rahman")).toBeVisible();
+      await expect(panel.locator('[data-rte="dt-comment"]')).toBeFocused();
+      await page.keyboard.type("On it");
+      await page.keyboard.press("Enter");
+      await expect(comments).toHaveCount(4);
+      await expect(comments.nth(3).getByRole("button", { name: "Go to Amina Rahman's comment" })).toBeVisible();
+      await expect(panel.getByText("Replying to Amina Rahman")).toBeHidden();
+      // Edit my comment.
+      await mine.getByRole("button", { name: "Comment options" }).click();
+      await page.getByRole("menuitem", { name: "Edit comment" }).click();
+      const edit = mine.getByRole("textbox", { name: "Edit comment" });
+      await expect(edit).toBeFocused();
+      await page.keyboard.type(" today");
+      await mine.getByRole("button", { name: "Save" }).click();
+      await expect(mine).toContainText("Looks ready to ship today");
+      await expect(mine.locator("time")).toHaveText("Just now · Edited");
+      // Delete it: no confirmation.
+      await mine.getByRole("button", { name: "Comment options" }).click();
+      await page.getByRole("menuitem", { name: "Delete comment" }).click();
+      await expect(comments).toHaveCount(3);
+      await expect(panel.getByText("Looks ready to ship today")).toHaveCount(0);
+      await context.close();
+    });
+
+    test("a #comment- link flashes the comment", async ({ browser }, testInfo) => {
+      const { page, context } = await open(app, browser, testInfo, `/noor-studio/tasks/${DEV}#comment-task-${DEV}-1`, "seed");
+      await shell(page);
+      await expect(page.locator(`#comment-task-${DEV}-1`)).toHaveClass(/zt-comment-flash/);
+      await expect(page.locator(`#comment-task-${DEV}-1`)).toContainText("I will review the mobile layout");
+      await context.close();
+    });
+
+    test("the unsaved prompt on Back and on a sidebar click while the task name is dirty", async ({ browser }, testInfo) => {
+      const { page, context } = await open(app, browser, testInfo, "/noor-studio/my-tasks", "seed", { fresh: true });
+      await shell(page);
+      await taskRow(page, "Website Development").first().click();
+      const panel = detailPanel(page);
+      await expect(panel).toBeVisible();
+      const prompt = page.locator("[data-unsaved-dialog]");
+      // Back while the typed name is still a draft (no blur): asked; Stay keeps the task.
+      const name = panel.getByRole("textbox", { name: "Task name" });
+      await name.click();
+      await name.press("End");
+      await page.keyboard.type(" (draft)");
+      await page.goBack();
+      await expect(prompt).toBeVisible();
+      await prompt.getByRole("button", { name: "Close warning and stay on this page" }).click();
+      await expect(prompt).toBeHidden();
+      await expect(name).toHaveValue("Website Development (draft)");
+      // A blank name can't be saved on blur: a sidebar click asks too.
+      await name.fill("");
+      await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Dashboard" }).click();
+      await expect(panel.getByRole("alert")).toHaveText("Task name cannot be empty.");
+      await expect(prompt).toBeVisible();
+      await context.close();
+    });
+
+    test("rich text in a comment: block shortcuts, slash filter, link validation, checklist, Markdown paste", async ({ browser }, testInfo) => {
+      const { page, context } = await open(app, browser, testInfo, `/noor-studio/tasks/${DEV}`, "seed");
+      await shell(page);
+      const editor = detailPanel(page).locator('[data-rte="dt-comment"]');
+      await editor.click();
+      const html = () => editor.evaluate((el) => el.innerHTML);
+      // Block shortcuts on Space at the start of a line.
+      await page.keyboard.type("# Title");
+      await expect.poll(html).toMatch(/<h1[^>]*>Title<\/h1>/);
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("- item");
+      await expect.poll(html).toMatch(/<ul[^>]*><li[^>]*>(<p>)?item/);
+      // Checklist, then its tick.
+      // Enter on an empty item leaves the list.
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("[] check");
+      await expect(editor.locator("ul.zt-check li")).toHaveCount(1);
+      const box = await editor.locator("ul.zt-check li").boundingBox();
+      await page.mouse.click(box!.x + 8, box!.y + box!.height / 2);
+      await expect(editor.locator("ul.zt-check li")).toHaveAttribute("data-done", /.*/);
+      // Slash menu: typing filters it.
+      await page.keyboard.press("End");
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Enter");
+      await page.keyboard.type("/head");
+      const slash = page.locator(".zt-slash");
+      await expect(slash).toBeVisible();
+      await expect.poll(() => slash.locator('[role="option"]').allTextContents()).toEqual(expect.arrayContaining([expect.stringContaining("Heading 1")]));
+      expect((await slash.locator('[role="option"]').allTextContents()).every((t) => /Heading/.test(t))).toBe(true);
+      await page.keyboard.press("Escape");
+      // Link popup: a bad address is refused.
+      await page.keyboard.type(" word");
+      await page.keyboard.press("Shift+ArrowLeft");
+      await page.keyboard.press("Shift+ArrowLeft");
+      await page.locator(".zt-fbar").getByRole("button", { name: /^Link/ }).click();
+      const linkBox = page.getByRole("textbox", { name: "Link address" });
+      await expect(linkBox).toBeFocused();
+      await page.keyboard.type("javascript:alert(1)");
+      await page.keyboard.press("Enter");
+      // The address field refuses it (a native validity message) and no link is made.
+      await expect.poll(() => linkBox.evaluate((el) => (el as HTMLInputElement).validationMessage)).toBe("Use an http, https or mailto link.");
+      await expect(editor.locator("a")).toHaveCount(0);
+      await page.keyboard.press("Escape");
+      // Markdown paste (the toolbar may still cover the field: focus it directly).
+      await editor.focus();
+      await page.keyboard.press("Control+End");
+      await editor.evaluate((el) => {
+        const data = new DataTransfer();
+        data.setData("text/plain", "**bold** and `code`");
+        el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+      });
+      await expect(editor.locator("strong", { hasText: "bold" })).toHaveCount(1);
+      await expect(editor.locator("code", { hasText: "code" })).toHaveCount(1);
       await context.close();
     });
   });

@@ -331,3 +331,32 @@ export async function canCreateWorkspace(email: string): Promise<boolean> {
     .limit(1);
   return !!row;
 }
+
+// ---------------------------------------------------------------------------
+// Comments (security.md §5 comment rows, F4): they follow the task's
+// project. The author is the server's, never the client's.
+// ---------------------------------------------------------------------------
+
+export type CommentAction = "view" | "create" | "edit" | "delete" | "like";
+
+/**
+ * Whether `actor` may do `action` to a comment on a task in `projectId`
+ * (written by `authorId`): read, write, reply and like whoever can open the
+ * project; edit the author only; delete the author, or an owner or manager
+ * who can open the project. A comment whose author is gone is nobody's own
+ * (the prototype counted it as yours, TMB:666).
+ */
+export function canComment(actor: Actor, action: CommentAction, projectId: string, data: PlaceData, authorId?: string | null): boolean {
+  if (!actor || !canTask(actor, "view", projectId, data)) return false;
+  const own = !!authorId && authorId === actor.userId;
+  if (action === "edit") return own;
+  if (action === "delete") return own || isManager(actor.role);
+  return true;
+}
+
+/**
+ * Who may be notified about a task (security.md F10, §6.7): an active member
+ * of the workspace (`role` known) who can open its project. Checked when a
+ * notification is made, and again when the Inbox reads it (Phase 10).
+ */
+export const notificationRecipient = (role: Role | undefined, userId: string, projectId: string, data: PlaceData): boolean => isProjectMember(role, userId, projectId, data);

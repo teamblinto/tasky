@@ -16,7 +16,7 @@ const empty = (role: "guest" | "member"): Snapshot => ({
   me: { id: "me", name: "Me", email: "", image: null },
   membership: { role, title: "", dept: "", profile: {}, prefs: {}, priorityOrder: [], timer: null },
   workspace: { id: "w", slug: "w", name: "W", company: "W", statuses: null },
-  settings: { defPrio: "Normal", depts: [], subtaskLevels: 3 },
+  settings: { defPrio: "Normal", depts: [], subtaskLevels: 3, work: {} },
   myWorkspaces: [], canCreateWorkspace: false, people: [], spaces: [], folders: [], projects: [], placeAccess: [], favorites: [], projectStats: {}, projectMembers: {}, tasks: {}, sprints: [],
 });
 

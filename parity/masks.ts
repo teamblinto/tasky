@@ -54,6 +54,20 @@ export const MASKS: Mask[] = [
       note: "Assignee, manager and group avatars show the seed's demo SVGs in the prototype; the new app doesn't serve them (Google photos in production) (differences.md #3).",
     }),
   ),
+  ...["task-detail", "task-detail-menu", "convert-dialog", "comment-editor"].flatMap((capture): Mask[] => [
+    {
+      capture,
+      selector: '[style*="/avatars/"]',
+      reason: "avatar-url",
+      note: "Assignee, manager, subtask and comment avatars show the seed's demo SVGs in the prototype; the new app doesn't serve them (Google photos in production) (differences.md #3).",
+    },
+    {
+      capture,
+      selector: '[role="listbox"][aria-label="Mention a workspace member"] img',
+      reason: "avatar-url",
+      note: "The @mention list's photos: demo SVGs in the prototype, Google photos in the new app (differences.md #3).",
+    },
+  ]),
   {
     capture: "share-dialog",
     // Each person's picture: the prototype's demo SVG <img>, the new app's initial (no Google photo in the seed).

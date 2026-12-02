@@ -25,6 +25,12 @@
   },
   "dependencies": {
     "@better-auth/drizzle-adapter": "1.7.29",
+    "@tiptap/extension-image": "3.34.0",
+    "@tiptap/extension-mention": "3.34.0",
+    "@tiptap/pm": "3.34.0",
+    "@tiptap/react": "3.34.0",
+    "@tiptap/starter-kit": "3.34.0",
+    "@tiptap/suggestion": "3.34.0",
     "better-auth": "1.7.29",
     "drizzle-orm": "0.45.4",
     "next": "16.4.6",
