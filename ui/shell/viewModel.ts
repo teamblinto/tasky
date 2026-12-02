@@ -14,7 +14,8 @@ import type { StatusPlace } from "@/lib/statusEditor";
 /** The task screens' open menu (the prototype's `menu` types for them). */
 export type TaskMenu =
   | { type: "field"; field: "status" | "priority" | "assignee" | "pm" | "dept"; id: string }
-  | { type: "sub"; id: string; from: "mt" | "dt"; move: boolean; statusItem: boolean; copied?: boolean }
+  /** A task ⋯ menu: from a list row or board card ("mt"), the detail header ("dt") or a subtask row ("sub"). */
+  | { type: "sub"; id: string; from: "mt" | "dt" | "sub"; move: boolean; statusItem: boolean; copied?: boolean }
   | { type: "more"; id: string; sub: boolean; left: number; top: number }
   | { type: "filter"; only?: string; left: number; top: number; cal: boolean; calField?: "from" | "to" }
   | { type: "mtopt"; field: "group"; left: number; top: number }
@@ -23,7 +24,21 @@ export type TaskMenu =
   /** Create task → "Create in" project menu. */
   | { type: "ctproj" }
   /** A link card's ⋯ menu (LinkMenu, TMB:2958-3050). */
-  | { type: "lkm"; scope: string; idx: number; url: string; title: string; left: number; top: number; copied?: boolean };
+  | { type: "lkm"; scope: string; idx: number; url: string; title: string; left: number; top: number; copied?: boolean }
+  /** ConvertTaskDialog: pick a parent for task `id` (TM:2098-2135). */
+  | { type: "convert"; id: string; query: string; error?: string }
+  /** A comment's ⋯ menu (CommentMenu, TMB:633-760): by comment id, with its index for the link. */
+  | { type: "cmenu"; taskId: string; cid: string; ix: number; left: number; top: number; copied?: boolean };
+
+/** The subtask quick-add's fields (the prototype's `tasks._new`, `ms()`). */
+export type SubNew = { priority: string; assignee: string; due: string; time: string; start: string; startTime: string };
+
+/**
+ * A text field being edited (drafts.js editText): its value and the saved
+ * value it started from. Kept until committed (blur, or 30 s after the last
+ * keystroke) or discarded.
+ */
+export type TextDraft = { value: string; base: string; editedAt: number };
 
 /**
  * The Create task dialog's draft (the prototype's `tasks._ct`, TMB:6458).
@@ -118,6 +133,25 @@ export type UiState = Omit<TaskUi, "page" | "projectId" | "mtView"> & {
   lkEdit: { scope: string; idx: number; url: string; title: string } | null;
   dp: DpState;
   sed: SedState | null;
+  /** The task open in the detail panel (/tasks/{id}). */
+  detailId: string | null;
+  /** Activity hidden in the detail (per person in the prototype; for the session here, differences.md #14). */
+  actHidden: boolean;
+  /** The detail's Subtasks section collapsed. */
+  subsClosed: boolean;
+  /** The subtask quick-add: open, its typed name, and its fields. */
+  subAdding: boolean;
+  subDraft: string;
+  subNew: SubNew;
+  /** Text drafts by "<taskId>:<field>" (name, desc, blockNote), and the last commit's error. */
+  textDrafts: Record<string, TextDraft>;
+  textDraftError: string;
+  /** Unsent comments by task (never prompted about, drafts.js keepCommentDrafts). */
+  cDrafts: Record<string, string>;
+  /** The comment being replied to, in that task's composer. */
+  cReply: { taskId: string; id: string } | null;
+  /** A comment being edited inline. */
+  cmEdit: { taskId: string; cid: string; text: string } | null;
 };
 
 export const NAV_PAGES = ["mytasks", "managing", "notes", "timesheet", "workload", "sprints", "team", "settings", "trash"] as const;

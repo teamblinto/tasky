@@ -8,6 +8,7 @@ import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { asStatusList, taskFromRow, type SprintLite, type Status, type Task } from "../lib/tasks.ts";
 import type { TaskDetail } from "../lib/taskDetail.ts";
+import type { WorkSchedule } from "../lib/estimates.ts";
 import { canAccessProject, canSeePlace, loadAccessData, type AccessRow, type MemberCtx, type Role } from "./policy.ts";
 
 export type PersonView = { id: string; name: string; image: string | null; role: Role; email?: string; title?: string; dept?: string };
@@ -17,7 +18,7 @@ export type Snapshot = {
   membership: { role: Role; title: string; dept: string; profile: unknown; prefs: unknown; priorityOrder: string[]; timer: unknown };
   workspace: { id: string; slug: string; name: string; company: string; statuses: Status[] | null };
   /** The workspace settings task screens read (Settings → Tasks, departments). */
-  settings: { defPrio: string; depts: { name: string; color: string }[]; subtaskLevels: number | null };
+  settings: { defPrio: string; depts: { name: string; color: string }[]; subtaskLevels: number | null; work: WorkSchedule };
   /** The caller's own workspaces, for the workspace switcher; and whether they may create one. */
   myWorkspaces: { slug: string; name: string }[];
   canCreateWorkspace: boolean;
@@ -85,7 +86,19 @@ export function taskSettings(settings: unknown): Snapshot["settings"] {
   const depts = Array.isArray(s.depts)
     ? s.depts.filter((d): d is { name: string; color?: string } => !!d && typeof d.name === "string").map((d) => ({ name: d.name, color: typeof d.color === "string" ? d.color : "gray" }))
     : [];
-  return { defPrio: typeof s.defPrio === "string" ? s.defPrio : "Normal", depts, subtaskLevels: typeof s.subtaskLevels === "number" ? s.subtaskLevels : null };
+  // The work schedule the estimate editor adds break time from (Settings → Work schedule).
+  const w = s as Record<string, unknown>;
+  const pick = (k: string) => (typeof w[k] === "string" ? (w[k] as string) : undefined);
+  const work: WorkSchedule = {
+    workStart: pick("workStart") ?? "09:00",
+    workEnd: pick("workEnd") ?? "18:00",
+    breakStart: pick("breakStart") ?? "13:00",
+    breakEnd: pick("breakEnd") ?? "14:00",
+    breakDuration: pick("breakDuration"),
+    breakDays: Array.isArray(w.breakDays) ? (w.breakDays as unknown[]).filter((d): d is number => typeof d === "number") : undefined,
+    breaks: w.breaks && typeof w.breaks === "object" ? (w.breaks as WorkSchedule["breaks"]) : undefined,
+  };
+  return { defPrio: typeof s.defPrio === "string" ? s.defPrio : "Normal", depts, subtaskLevels: typeof s.subtaskLevels === "number" ? s.subtaskLevels : null, work };
 }
 
 /** `tasks: false` leaves the task slice empty (the places refetch, which never needs it). */

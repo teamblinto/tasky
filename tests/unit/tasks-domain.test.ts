@@ -56,7 +56,7 @@ function snap(tasks: Task[], over: Partial<Snapshot> = {}): Snapshot {
     me: { id: "me", name: "Me", email: "me@x", image: null },
     membership: { role: "member", title: "", dept: "", profile: {}, prefs: {}, priorityOrder: [], timer: null },
     workspace: { id: "w", slug: "w", name: "W", company: "W", statuses: null },
-    settings: { defPrio: "Normal", depts: [], subtaskLevels: 3 },
+    settings: { defPrio: "Normal", depts: [], subtaskLevels: 3, work: {} },
     myWorkspaces: [],
     canCreateWorkspace: false,
     people: [],
@@ -231,7 +231,7 @@ describe("optimistic applies (lib/taskMutations.ts)", () => {
   it("setParent refuses another project's task and a too-deep nest", () => {
     const base = snap([task("a"), task("b", { projectId: "p2" }), task("c")]);
     expect(TASK_APPLY["task.setParent"](base, { id: "a", parent: "b" })).toBe(base);
-    const deep = snap([task("a"), task("b", { parent: "a" }), task("c", { parent: "b" }), task("d")], { settings: { defPrio: "Normal", depts: [], subtaskLevels: 2 } });
+    const deep = snap([task("a"), task("b", { parent: "a" }), task("c", { parent: "b" }), task("d")], { settings: { defPrio: "Normal", depts: [], subtaskLevels: 2, work: {} } });
     expect(TASK_APPLY["task.setParent"](deep, { id: "d", parent: "c" })).toBe(deep);
     expect(TASK_APPLY["task.setParent"](base, { id: "a", parent: "c" }).tasks.a.parent).toBe("c");
   });

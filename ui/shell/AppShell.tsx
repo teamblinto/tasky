@@ -22,6 +22,9 @@ import { MyTasksOptionsMenu } from "@/ui/tasks/MyTasksOptionsMenu";
 import { MyTasksView } from "@/ui/tasks/MyTasksView";
 import { SubtaskMenu } from "@/ui/tasks/SubtaskMenu";
 import { TaskMenu } from "@/ui/tasks/TaskMenu";
+import { CommentMenu } from "@/ui/tasks/CommentMenu";
+import { ConvertTaskDialog } from "@/ui/tasks/ConvertTaskDialog";
+import { TaskDetailView } from "@/ui/tasks/TaskDetailView";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 import type { Shell } from "./types";
@@ -80,7 +83,7 @@ export function AppShell({ v: base, page }: { v: Omit<Shell, "mobileNav">; page:
                 <SpaceView v={v} />
               ) : v.mt.show ? (
                 <MyTasksView v={v} />
-              ) : v.pjv.show ? (
+              ) : v.dt.open && !v.dt.modal ? null : v.pjv.show ? (
                 <ProjectPage v={v} />
               ) : (
                 !v.pgDash && <StubPage page={page} />
@@ -89,7 +92,9 @@ export function AppShell({ v: base, page }: { v: Omit<Shell, "mobileNav">; page:
           </div>
         </div>
         {v.mm.open && <TaskMenu v={v} />}
+        {v.dt.open && <TaskDetailView v={{ ...v, dt: v.dt }} />}
         {v.sm.open && <SubtaskMenu v={v} />}
+        {v.convertTask.open && <ConvertTaskDialog v={v} />}
         {v.mt.optOpen && <MyTasksOptionsMenu v={v} />}
         {v.spm.open && <SpaceMenu v={v} />}
         {v.projectShare.open && <ProjectShareDialog v={v} />}
@@ -98,6 +103,7 @@ export function AppShell({ v: base, page }: { v: Omit<Shell, "mobileNav">; page:
         {v.ct.open && <CreateTaskDialog v={{ ...v, ct: v.ct }} />}
         {v.ct.open && v.ct.projOpen && <CreateTaskProjectMenu v={{ ...v, ct: v.ct }} />}
         {v.lkm.open && <LinkMenu v={{ ...v, lkm: v.lkm }} />}
+        {v.cmm.open && <CommentMenu v={v} />}
         {v.fl.open && <FilterPanel v={v} />}
         {v.fp.open && <FilterPopover v={v} />}
         {v.dp.open && <DatePickerPopover v={{ ...v, dp: v.dp }} />}

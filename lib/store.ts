@@ -153,8 +153,14 @@ export class Store<S, U> {
     this.changed();
   }
 
+  /** Changes not on the server yet: in flight or refused (closing the tab loses them). */
   hasUnsaved(): boolean {
     return this.pending.length + this.failed.length > 0;
+  }
+
+  /** Changes the server refused, kept for Retry (leaving a page inside the app loses nothing else: in-flight ones still land). */
+  hasFailed(): boolean {
+    return this.failed.length > 0;
   }
 }
 

@@ -3,6 +3,7 @@
 import type { Page } from "@/lib/routes";
 import type { PlaceValues } from "@/ui/places/placeValues";
 import type { TaskValues } from "@/ui/tasks/taskValues";
+import type { DetailDeps } from "@/ui/tasks/detailValues";
 import type { ShellValues } from "./viewModel";
 
 export type MobileNav = { active: boolean; open: boolean; openNavigation: () => void; close: () => void };
@@ -34,4 +35,6 @@ export type Shell = ShellValues & PlaceValues & TaskValues & {
   myWorkspaces: { list: { slug: string; name: string; current: boolean; logo: string; switchTo: () => void }[] };
   myEmail: string;
   roleLabel: string;
+  /** The unsaved-changes prompt for editors with their own drafts (EstimateEditor). */
+  unsaved: DetailDeps["unsaved"];
 };

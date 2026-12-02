@@ -11,7 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { pathFromRoute, routeFromPath, splitWorkspacePath, workspaceUrl, type Page, type ShellRoute } from "@/lib/routes";
 import { isTypingTarget, isWidgetTarget } from "@/lib/shortcuts";
 import { liveQueue } from "@/lib/live";
-import { mergeDetail, type TaskDetail } from "@/lib/taskDetail";
+import { detailMutation, mergeDetail, type TaskDetail } from "@/lib/taskDetail";
 import { taskUiFromPrefs } from "@/lib/selectors/tasks";
 import { httpTransport, Store } from "@/lib/store";
 import type { Snapshot } from "@/server/snapshot";
@@ -19,6 +19,8 @@ import { placeValues } from "@/ui/places/placeValues";
 import { taskActs } from "@/ui/tasks/taskActs";
 import { taskValues } from "@/ui/tasks/taskValues";
 import { ctDirty, newCtDraft } from "@/ui/tasks/dialogValues";
+import { flashComment, type DraftSource } from "@/ui/tasks/detailValues";
+import { textDrafts } from "@/ui/tasks/textDrafts";
 import { sedDirty } from "@/ui/places/statusEditorValues";
 import { todayIso } from "@/lib/dates";
 import { useModalFocus } from "@/ui/hooks/useModalFocus";
@@ -63,7 +65,18 @@ function moveTask(dir: 1 | -1): boolean {
   return true;
 }
 
-const routeOf = (ui: UiState): ShellRoute => ({ page: ui.page, setTab: ui.setTab, teamId: ui.teamId, projectId: ui.projectId, spaceId: ui.spaceId, projectNotes: ui.projectNotes });
+/** The open route; an open task only while it exists (pathFromState's isRealTask). */
+const routeOf = (ui: UiState, tasks: Snapshot["tasks"]): ShellRoute => ({
+  page: ui.page,
+  setTab: ui.setTab,
+  teamId: ui.teamId,
+  projectId: ui.projectId,
+  spaceId: ui.spaceId,
+  projectNotes: ui.projectNotes,
+  detailId: ui.detailId && tasks[ui.detailId] ? ui.detailId : null,
+});
+/** What closing or switching the task clears (TMB:3981-4000; TM:2567-2575). */
+const TASK_RESET: Partial<UiState> = { menu: null, subAdding: false, subDraft: "", renameId: null, renameDraft: null, lk: null, lkEdit: null, cmEdit: null };
 /** Every route field, so opening one page clears the last one's ids. */
 const fullRoute = (route: Partial<ShellRoute>): Partial<UiState> => ({
   page: route.page ?? "dashboard",
@@ -72,6 +85,7 @@ const fullRoute = (route: Partial<ShellRoute>): Partial<UiState> => ({
   projectId: route.projectId ?? null,
   spaceId: route.spaceId ?? null,
   projectNotes: !!route.projectNotes,
+  detailId: route.detailId ?? null,
 });
 /** Refetched tasks in, gone ones out (GET /api/w/:ws/tasks). */
 const mergeTasks = (s: Snapshot, tasks: Snapshot["tasks"], missing: string[]): Snapshot => {
@@ -84,7 +98,7 @@ const dropHiddenTasks = (s: Snapshot): Snapshot => {
   const live = new Set(s.projects.map((p) => p.id));
   return Object.values(s.tasks).every((t) => live.has(t.projectId)) ? s : { ...s, tasks: Object.fromEntries(Object.entries(s.tasks).filter(([, t]) => live.has(t.projectId))) };
 };
-const placesOf = (s: Snapshot) => ({ projects: s.projects.map((p) => p.id), spaces: s.spaces.map((x) => x.id) });
+const placesOf = (s: Snapshot) => ({ projects: s.projects.map((p) => p.id), spaces: s.spaces.map((x) => x.id), tasks: s.tasks });
 
 export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   const router = useRouter();
@@ -100,7 +114,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     const prefs = (snapshot.membership.prefs ?? {}) as Partial<Record<"collapsed" | "favSecOpen" | "wsSecOpen", unknown>>;
     const route = routeFromPath(splitWorkspacePath(pathname).segments, role, { workspacesTab, places: placesOf(snapshot) }) ?? { page: "dashboard" as Page, setTab: null, teamId: null };
     const ui: UiState = {
-      ...(fullRoute(route) as Pick<UiState, "page" | "setTab" | "teamId" | "projectId" | "spaceId" | "projectNotes">),
+      ...(fullRoute(route) as Pick<UiState, "page" | "setTab" | "teamId" | "projectId" | "spaceId" | "projectNotes" | "detailId">),
       projectTabs: route.projectId ? { [route.projectId]: route.projectNotes ? "notes" : "tasks" } : {},
       ...taskUiFromPrefs(snapshot.membership.prefs),
       mtDraft: "",
@@ -128,6 +142,16 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       lkEdit: null,
       dp: { view: { y: 2000, m: 0 }, timeOpen: false, rpOpen: false, rpDraft: null, rpDD: null },
       sed: null,
+      actHidden: (snapshot.membership.prefs as { actHidden?: unknown } | null)?.actHidden === true,
+      subsClosed: false,
+      subAdding: false,
+      subDraft: "",
+      subNew: { priority: snapshot.settings.defPrio, assignee: snapshot.me.id, due: "", time: "", start: "", startTime: "" },
+      textDrafts: {},
+      textDraftError: "",
+      cDrafts: {},
+      cReply: null,
+      cmEdit: null,
     };
     return new Store<Snapshot, UiState>(snapshot, ui, httpTransport(slug, tab));
   });
@@ -234,15 +258,34 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   useEffect(() => {
     leaveRef.current = leaveRequest;
   });
+  /** Editors that register their own unsaved state (the estimate editor, drafts.js register). */
+  const [sources] = useState(() => new Map<string, DraftSource>());
+  /** The task detail's open drafts: text fields, the subtask name, a link form, a comment edit (drafts.js sources). */
+  const detailDirty = useCallback(() => {
+    const now = store.getView().ui;
+    const s = store.getView().server;
+    const editing = now.cmEdit && s.details?.[now.cmEdit.taskId]?.comments.find((c) => c.id === now.cmEdit!.cid);
+    return (
+      Object.keys(now.textDrafts).length > 0 ||
+      (now.subAdding && !!now.subDraft.trim()) ||
+      (!!now.lk && now.lk.scope.startsWith("dt:") && !!now.lk.url.trim()) ||
+      (!!now.lkEdit && now.lkEdit.scope.startsWith("dt:")) ||
+      (!!editing && editing.html !== now.cmEdit!.text) ||
+      [...sources.values()].some((x) => x.dirty())
+    );
+  }, [store, sources]);
   /**
-   * Changes not saved yet: mutations the server hasn't confirmed, an open
-   * Create task draft with something in it, or edits in the status editor
-   * (drafts.js sources, `_ct` and `sed`).
+   * Changes not saved yet: mutations the server refused, an open Create task
+   * draft with something in it, edits in the status editor, and the task
+   * detail's drafts (drafts.js sources, `_ct`, `sed`, text drafts). Unsent
+   * comments never count (keepCommentDrafts). Writes still in flight don't
+   * either: moving to another page inside the app doesn't stop them (closing
+   * the tab does, so beforeunload counts them).
    */
   const unsaved = useCallback(() => {
     const now = store.getView().ui;
-    return store.hasUnsaved() || ctDirty(now) || sedDirty(now.sed);
-  }, [store]);
+    return store.hasFailed() || ctDirty(now) || sedDirty(now.sed) || detailDirty();
+  }, [store, detailDirty]);
   /** Runs `action` now, or asks first when changes aren't saved yet. Priority 2: leaving the page. */
   const confirmLeave = useCallback(
     (action: () => void, priority = 2) => {
@@ -259,7 +302,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   );
 
   // ---- URL <-> open page (TaskyDemo.jsx:199-252; S7) --------------------
-  const statePath = workspaceUrl(slug, pathFromRoute(routeOf(ui)));
+  const statePath = workspaceUrl(slug, pathFromRoute(routeOf(ui, view.server.tasks)));
   const synced = useRef<string | null>(null);
   // App -> URL: a new page adds a history entry.
   useEffect(() => {
@@ -288,7 +331,10 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       return;
     }
     const restore = synced.current;
-    const opened = confirmLeave(() => store.setUi({ ...openRoute(route), menu: null }));
+    // A task link inside the app opens over the current page (routes.js:277-284).
+    const opened = route.detailId
+      ? confirmLeave(() => store.setUi({ ...TASK_RESET, detailId: route.detailId }))
+      : confirmLeave(() => store.setUi({ ...openRoute(route), menu: null }));
     // Kept on the page by the prompt: return to it with a new entry (Back still reaches the other).
     if (!opened && restore && window.location.pathname !== restore) window.history.pushState(null, "", restore);
   }, [pathname, slug, role, workspacesTab, store, confirmLeave, openRoute]);
@@ -322,14 +368,14 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   // Closing or reloading the tab with unsaved changes: the browser asks.
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
-      if (unsaved()) {
+      if (unsaved() || store.hasUnsaved()) {
         event.preventDefault();
         event.returnValue = "";
       }
     };
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
-  }, [unsaved]);
+  }, [unsaved, store]);
 
   const stay = () => {
     if (leaveRef.current?.busy) return;
@@ -343,7 +389,9 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     if (!save) {
       store.discard();
       // The dialogs' drafts go too (DraftManager.discard).
-      store.setUi({ ct: null, ctBase: null, ctTried: false, lk: null, lkEdit: null, sed: null, menu: null });
+      latest.current.drafts.discardAll();
+      for (const src of sources.values()) src.discard();
+      store.setUi({ ct: null, ctBase: null, ctTried: false, lk: null, lkEdit: null, sed: null, menu: null, subAdding: false, subDraft: "", cmEdit: null, renameId: null, renameDraft: null });
       setLeaveRequest(null);
       request.action();
       return;
@@ -362,6 +410,18 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         return;
       }
       sed.save();
+    }
+    // The task detail's drafts (drafts.js save: each source in turn).
+    const dt = latest.current.v.dt;
+    const after = store.getView().ui;
+    if (dt.open && after.subAdding && after.subDraft.trim()) dt.saveSub();
+    if (dt.open && after.cmEdit) dt.comments.find((c) => c.editing)?.saveEdit();
+    if (dt.open && after.lk?.scope.startsWith("dt:") && after.lk.url.trim()) dt.lkAdd();
+    for (const src of sources.values()) if (src.dirty()) src.save();
+    const textsSaved = latest.current.drafts.commitAll();
+    if (!textsSaved || detailDirty()) {
+      setLeaveRequest({ ...request, busy: false, error: "Complete the required fields before saving, or stay here to finish editing." });
+      return;
     }
     setLeaveRequest({ ...request, busy: true, error: "" });
     if (await store.retry()) {
@@ -411,7 +471,42 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       }),
     [view.server, ui, store, openPage, menuAnchor, slug],
   );
-  const acts = useMemo(() => taskActs(() => store.getView().server, (m) => void store.mutate(m)), [store]);
+  /**
+   * A task write, then the open task's detail read again once it commits:
+   * its Activity shows your own changes (and a subtask's) as the prototype's
+   * did at once. Other people's arrive through live events.
+   */
+  const mutateTask = useCallback(
+    (m: Parameters<typeof store.mutate>[0]) =>
+      void store.mutate(m).then((ok) => {
+        const open = store.getView().ui.detailId;
+        if (ok && open && store.getView().server.details?.[open]) void loadDetail(open);
+      }),
+    [store, loadDetail],
+  );
+  const acts = useMemo(() => taskActs(() => store.getView().server, mutateTask), [store, mutateTask]);
+  const [drafts] = useState(() =>
+    textDrafts({ getUi: () => store.getView().ui, setUi: (patch) => store.setUi(patch), getServer: () => store.getView().server, acts: taskActs(() => store.getView().server, mutateTask), mutate: (m) => void store.mutate(m) }),
+  );
+  useEffect(() => () => drafts.stop(), [drafts]);
+  /** Opens a task over the page (asks first when changes aren't saved). */
+  const openTask = useCallback(
+    (id: string) => confirmLeave(() => store.setUi({ menu: null, subAdding: false, subDraft: "", renameId: null, renameDraft: null, lk: null, lkEdit: null, cmEdit: null, detailId: id })),
+    [confirmLeave, store],
+  );
+  const unsavedApi = useMemo(
+    () => ({
+      register: (key: string, source: DraftSource) => {
+        sources.set(key, source);
+        return () => void sources.delete(key);
+      },
+      requestClose: (close: () => void) => {
+        if ([...sources.values()].some((x) => x.dirty())) setLeaveRequest({ action: close, priority: 1, busy: false, error: "" });
+        else close();
+      },
+    }),
+    [sources],
+  );
   const [taskAnchor, setTaskAnchor] = useState<HTMLElement | null>(null);
   const [drag] = useState<{ current: { src: "prio" | "mine"; id: string } | null }>(() => ({ current: null }));
   const [refs] = useState<{ date: HTMLElement | null; ctProj: HTMLElement | null }>(() => ({ date: null, ctProj: null }));
@@ -428,8 +523,16 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         refs,
         workspaceSlug: slug,
         today: todayIso(),
+        mutate: (m) => void store.mutate(m),
+        confirmLeave,
+         
+        openPage: (route) => openPage(route),
+        unsaved: unsavedApi,
+        drafts,
+        setTaskLinks: (id, links) => void store.mutate(detailMutation(store.getView().server.me.id, "task.setLinks", { id, links })),
+        openTask,
       }),
-    [view.server, ui, acts, store, taskAnchor, drag, refs, slug],
+    [view.server, ui, acts, store, taskAnchor, drag, refs, slug, confirmLeave, openPage, unsavedApi, drafts, openTask],
   );
   const v: Omit<Shell, "mobileNav"> = {
     ...base,
@@ -437,6 +540,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     ...tasks,
     myEmail: view.server.me.email,
     roleLabel: ROLE_LABELS[role],
+    unsaved: unsavedApi,
     search: {
       open: false, // results arrive with Phase 14
       query: ui.searchQuery,
@@ -489,9 +593,9 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   };
 
   // ---- Keyboard layer (AppRoot.jsx:207-500) -----------------------------
-  const latest = useRef({ v, leaveRequest });
+  const latest = useRef({ v, leaveRequest, drafts });
   useEffect(() => {
-    latest.current = { v, leaveRequest };
+    latest.current = { v, leaveRequest, drafts };
   });
   useEffect(() => {
     // Mod+K and the Escape order: one layer per press.
@@ -516,7 +620,13 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         else if (s.spx) store.setUi({ spx: null });
         else if (s.projectShare) store.setUi({ projectShare: null });
         else if (s.ct) store.setUi({ ct: null, ctBase: null, ctTried: false, lk: null, lkEdit: null });
-        else closed = false;
+        else if (s.detailId && latest.current.v.dt.open) {
+          // Like the X button: the field being edited saves (on blur) first,
+          // so closing doesn't ask about unsaved changes (AppRoot.jsx:264-276).
+          const a = document.activeElement as HTMLElement | null;
+          if (a?.closest?.(".zt-task-detail")) a.blur();
+          latest.current.v.dt.close();
+        } else closed = false;
         if (closed) event.preventDefault();
       }
     };
@@ -534,10 +644,13 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     // Single keys and G sequences. Never while typing, with Ctrl / Alt / ⌘,
     // or while a menu or dialog is open (? still toggles the list).
     let gAt = 0;
-    const overlay = (): "other" | null => {
+    /** What's over the page: nothing, only the task panel ("task": E, M and / still work), or something else. */
+    const overlay = (): "task" | "other" | null => {
       const s = store.getView().ui;
       if (s.shortcutsOpen || s.menu || s.searchOpen || s.spx || s.sed || s.ct || [...document.querySelectorAll('[role="menu"], [role="listbox"]')].some(isShown)) return "other";
-      return [...document.querySelectorAll('[aria-modal="true"], [role="dialog"], [role="alertdialog"]')].some(isShown) ? "other" : null;
+      const open = [...document.querySelectorAll('[aria-modal="true"], [role="dialog"], [role="alertdialog"]')].filter(isShown);
+      if (!open.length) return null;
+      return open.every((el) => el.matches(".zt-task-detail")) ? "task" : "other";
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || latest.current.leaveRequest || event.isComposing) return;
@@ -559,6 +672,28 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       }
       const k = event.key.length === 1 ? event.key.toLowerCase() : event.key;
       const shell = latest.current.v;
+      if (overlay() === "task") {
+        gAt = 0;
+        if (k === "e") {
+          // E: edit the title, caret at the end (AppRoot.jsx:432-439).
+          const title = document.querySelector<HTMLInputElement>('.zt-task-detail input[aria-label="Task name"]');
+          if (title) {
+            event.preventDefault();
+            title.focus();
+            title.setSelectionRange?.(title.value.length, title.value.length);
+          }
+        } else if (k === "m") {
+          // M: write a comment, showing Activity first (AppRoot.jsx:440-446).
+          event.preventDefault();
+          if (shell.dt.open && shell.dt.actHidden) shell.dt.toggleAct();
+          requestAnimationFrame(() => document.querySelector<HTMLElement>('.zt-task-detail [data-rte="dt-comment"][contenteditable="true"]')?.focus());
+        } else if (k === "/" && !searchCovered()) {
+          event.preventDefault();
+          focusSearch();
+          store.setUi({ searchOpen: true, menu: null });
+        }
+        return;
+      }
       // G then a letter, within a second: go to a page.
       if (gAt && Date.now() - gAt < 1000) {
         gAt = 0;
@@ -609,6 +744,40 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     observer.observe(document.head, { childList: true, subtree: true, characterData: true });
     return () => observer.disconnect();
   }, [documentTitle]);
+
+  // ---- Task detail: read it when it opens; close it when the task is gone ---
+  const detailId = ui.detailId;
+  const detailTaskLive = !!detailId && !!view.server.tasks[detailId];
+  useEffect(() => {
+    if (detailId && detailTaskLive && !store.getView().server.details?.[detailId]) void loadDetail(detailId);
+  }, [detailId, detailTaskLive, loadDetail, store]);
+  useEffect(() => {
+    if (detailId && !detailTaskLive) store.setUi({ detailId: null, subAdding: false, subDraft: "", cmEdit: null });
+  }, [detailId, detailTaskLive, store]);
+  // A #comment- link: scroll to the comment and flash it once it renders (AppRoot.jsx:157-185).
+  useEffect(() => {
+    if (!window.location.hash.startsWith("#comment-")) return;
+    const id = window.location.hash.slice(1);
+    const find = () => {
+      // Another page opened (its URL drops the anchor): stop waiting.
+      if (window.location.hash.slice(1) !== id) return observer.disconnect();
+      const el = document.getElementById(id);
+      if (el) {
+        el.scrollIntoView({ block: "center" });
+        flashComment(id);
+        observer.disconnect();
+      }
+    };
+    const observer = new MutationObserver(find);
+    observer.observe(document.body, { childList: true, subtree: true });
+    // Or give up when the comment never shows (deleted, or no access).
+    const timer = setTimeout(() => observer.disconnect(), 5000);
+    find();
+    return () => {
+      clearTimeout(timer);
+      observer.disconnect();
+    };
+  }, []);
 
   useModalFocus();
 

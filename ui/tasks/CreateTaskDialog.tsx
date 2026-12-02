@@ -3,7 +3,7 @@
 // Prototype components/views/CreateTaskDialog.jsx: the Create task dialog
 // (Topbar "+" and `c`). Markup, class strings, copy, data-* and ARIA
 // verbatim; the inline SVGs are ui/icons.tsx's. Values: ui/tasks/dialogValues.ts.
-import { Fragment, type MouseEvent } from "react";
+import { Fragment, useState, type MouseEvent } from "react";
 import {
   IconBoard4,
   IconBuilding,
@@ -22,8 +22,13 @@ import {
 import { Editor } from "@/ui/editor/Editor";
 import { TaskAttachments } from "./TaskAttachments";
 import type { CtVals } from "./dialogValues";
+import type { DateFormatPrefs } from "@/lib/dateFormat";
+import type { DetailDeps } from "./detailValues";
+import { EstimateEditor } from "./EstimateEditor";
 
-export function CreateTaskDialog({ v: e }: { v: { ct: CtVals; stop: (event: MouseEvent) => void } }) {
+export function CreateTaskDialog({ v: e }: { v: { ct: CtVals; stop: (event: MouseEvent) => void; datePrefs: DateFormatPrefs; unsaved: DetailDeps["unsaved"] } }) {
+  // The Estimate chip the time estimate editor is open under.
+  const [estAnchor, setEstAnchor] = useState<HTMLElement | null>(null);
   return (
     <Fragment>
       {!!e.ct.open && (
@@ -188,8 +193,8 @@ export function CreateTaskDialog({ v: e }: { v: { ct: CtVals; stop: (event: Mous
                   }}
                   type="button"
                   onClick={(i) => {
-                    // The time estimate editor arrives with task detail (parity/differences.md #26).
                     i.stopPropagation();
+                    setEstAnchor(estAnchor ? null : i.currentTarget);
                   }}
                   aria-haspopup="dialog"
                   aria-label="Estimate time"
@@ -451,6 +456,20 @@ Add link
               </div>
             </div>
           </div>
+          {!!estAnchor && (
+            <EstimateEditor
+              anchor={estAnchor}
+              task={e.ct.estimateTask}
+              taskId="_ct"
+              settings={e.ct.estimateSettings}
+              datePrefs={e.datePrefs}
+              unsaved={e.unsaved}
+              onSave={e.ct.saveEstimateDays}
+              onClose={() => setEstAnchor(null)}
+              people={null}
+              key={`${e.ct.estimateTask.start}-${e.ct.estimateTask.due}`}
+            />
+          )}
         </Fragment>
       )}
     </Fragment>

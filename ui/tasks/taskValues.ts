@@ -33,6 +33,7 @@ import type { DashboardVals, MineGroup, MmVals, PriorityRow, SmVals } from "./da
 import type { FlDay, FlVals, FpOption, FpVals, OptMenuVals } from "./filterTypes";
 import type { MtGroup, MtRow, MtVals } from "./mtTypes";
 import { dialogValues } from "./dialogValues";
+import { detailValues, type DetailDeps } from "./detailValues";
 import type { TaskActs } from "./taskActs";
 
 type Ev = { stopPropagation?: () => void; preventDefault?: () => void } | undefined | null;
@@ -55,6 +56,10 @@ export type TaskDeps = {
   refs: { date: HTMLElement | null; ctProj: HTMLElement | null };
   workspaceSlug: string;
   today: string;
+  /** Saves a task's links (task detail: the task.setLinks mutation). */
+  setTaskLinks?: (id: string, links: { url: string; title: string }[]) => void;
+  /** Opens a task in the detail panel (asks first when changes aren't saved). */
+  openTask?: (id: string) => void;
 };
 
 /** Where a popover opens: below `el`, relative to the app root (`[data-zt-root]`). */
@@ -67,7 +72,7 @@ function below(el: HTMLElement, width: number, gap: number) {
 
 const taskUiOf = (ui: UiState): TaskUi => ui as unknown as TaskUi;
 
-export function taskValues(server: Snapshot, ui: UiState, d: TaskDeps) {
+export function taskValues(server: Snapshot, ui: UiState, d: DetailDeps) {
   const ctx = taskContext(server, d.today);
   const tui = taskUiOf(ui);
   const page = listPageOf(ui);
@@ -86,9 +91,10 @@ export function taskValues(server: Snapshot, ui: UiState, d: TaskDeps) {
     toggleMenu({ type: "field", field, id }, (m) => m.type === "field" && m.field === field && m.id === id, e.currentTarget as HTMLElement);
   };
   const dv = dialogValues(server, ui, d, ctx, openField);
+  const detail = detailValues(server, ui, d, ctx, { openField, openDate: dv.openDate, linkForm: dv.linkForm, linkRow: dv.linkRow });
   const openDue = (id: string) => dv.openDate(id, "due");
-  // Task detail is Phase 6: opening a task does nothing yet (differences.md #24).
-  const openTask = () => undefined;
+  /** Row, card and Dashboard clicks open the task (asking first when changes aren't saved). */
+  const openTask = (id: string) => d.openTask?.(id);
 
   const filterKey = (p: ListPage) => (p === "project" ? "pjFilters" : p === "managing" ? "mgFilters" : "mtFilters") as "pjFilters" | "mgFilters" | "mtFilters";
   /** Change the open page's filter (`Qa`, TMB:2076-2096). */
@@ -109,7 +115,8 @@ export function taskValues(server: Snapshot, ui: UiState, d: TaskDeps) {
     d.setUi({ menu: null, mtGroupBy: { ...now.mtGroupBy, [page]: id }, mtAdd: null, mtDraft: "", mtNew: [] });
   };
   let mt: MtVals & OptMenuVals;
-  if (!list || !page || (page === "project" && ui.projectNotes)) {
+  // An open task hides the list it shows over (`mt.show`, TMB:4721).
+  if (!list || !page || (page === "project" && ui.projectNotes) || (!!ui.detailId && !!server.tasks[ui.detailId])) {
     mt = { show: false } as MtVals & OptMenuVals;
   } else {
     const subIsOpen = (id: string) => (list.subMode === "expanded" ? ui.mtSubOpen[id] !== false : ui.mtSubOpen[id] === true);
@@ -139,12 +146,12 @@ export function taskValues(server: Snapshot, ui: UiState, d: TaskDeps) {
       },
       open: (e) => {
         stop(e);
-        if (d.getUi().renameId !== r.id) openTask();
+        if (d.getUi().renameId !== r.id) openTask(r.id);
       },
       key: (e) => {
         if (e.target === e.currentTarget && (e.key === "Enter" || e.key === " ")) {
           e.preventDefault();
-          openTask();
+          openTask(r.id);
         }
       },
       moreBg: menu?.type === "sub" && menu.id === r.id ? "#E5E7EB" : "transparent",
@@ -565,12 +572,18 @@ export function taskValues(server: Snapshot, ui: UiState, d: TaskDeps) {
       ? { id: "_mtnew", status: "todo", priority: ui.mtDraftTask.priority, assignee: ui.mtDraftTask.assignee, pm: server.me.id, dept: "", projectId: ui.projectId ?? "" }
       : fMenuField.id === "_ct"
         ? ui.ct && { id: "_ct", status: ui.ct.status, priority: ui.ct.priority, assignee: ui.ct.assignee, pm: ui.ct.pm, dept: ui.ct.dept, projectId: ui.ct.projectId }
-        : (server.tasks[fMenuField.id] ?? null)
+        : fMenuField.id === "_new"
+          ? // The subtask quick-add, in the open task's project.
+            ui.detailId && server.tasks[ui.detailId]
+            ? { id: "_new", status: "todo", priority: ui.subNew.priority, assignee: ui.subNew.assignee, pm: server.me.id, dept: "", projectId: server.tasks[ui.detailId].projectId }
+            : null
+          : (server.tasks[fMenuField.id] ?? null)
     : null;
   if (fMenuField && fieldTask) {
     const field = fMenuField.field;
     const set = (patch: Partial<Task>) => {
       if (fieldTask.id === "_mtnew") d.setUi({ mtDraftTask: { ...d.getUi().mtDraftTask, ...(patch as object) }, menu: null });
+      else if (fieldTask.id === "_new") d.setUi({ subNew: { ...d.getUi().subNew, ...(patch as object) }, menu: null });
       else if (fieldTask.id === "_ct") {
         const ct = d.getUi().ct;
         if (ct) d.setUi({ ct: { ...ct, ...(patch as object) }, menu: null });
@@ -638,11 +651,25 @@ export function taskValues(server: Snapshot, ui: UiState, d: TaskDeps) {
         window.open(link, "_blank", "noopener");
         closeMenu();
       },
-      rename: () => d.setUi({ renameId: smTask.id, renameDraft: smTask.name, menu: null }),
+      rename: () => {
+        // From the task detail's ⋯: edit the task name right there (TMB:4558-4571).
+        if (smMenu.from === "dt") {
+          closeMenu();
+          setTimeout(() => {
+            const input = document.querySelector<HTMLInputElement>('.zt-task-detail input[aria-label="Task name"]');
+            if (input && !input.readOnly) {
+              input.focus();
+              input.select();
+            }
+          }, 0);
+          return;
+        }
+        d.setUi({ renameId: smTask.id, renameDraft: smTask.name, menu: null });
+      },
       readOnly: false,
       showStatus: smMenu.statusItem,
       changeStatus: () => d.setUi({ menu: { type: "field", field: "status", id: smTask.id } }),
-      showPrio: smMenu.from === "mt" && mine,
+      showPrio: (smMenu.from === "mt" || smMenu.from === "dt") && mine,
       prioLabel: inPrio ? "Remove from Priority List" : "Add to Priority List",
       togglePrio: () => {
         d.acts.togglePriority(smTask.id);
@@ -680,9 +707,8 @@ export function taskValues(server: Snapshot, ui: UiState, d: TaskDeps) {
             }),
         }))
         .filter((g) => g.projects.length > 0),
-      // Convert to subtask opens ConvertTaskDialog, which comes with the task detail (Phase 6).
-      canConvert: false,
-      toSubtask: closeMenu,
+      canConvert: detail.canConvert(smTask.id),
+      toSubtask: () => d.setUi({ menu: { type: "convert", id: smTask.id, query: "" } }),
       isSub: !!smTask.parent && !!server.tasks[smTask.parent],
       toParent: () => {
         d.acts.setParent(smTask.id, "");
@@ -752,7 +778,22 @@ export function taskValues(server: Snapshot, ui: UiState, d: TaskDeps) {
     };
   }
 
-  return { mt, fl, fp, sm, mm, dp: dv.dp, ct: dv.ct, lkm: dv.lkm, createTask: dv.createTask, ...dashboardValues(ui, d, dash, openField, openDue, menu) };
+  return {
+    mt,
+    fl,
+    fp,
+    sm,
+    mm,
+    dp: dv.dp,
+    ct: dv.ct,
+    lkm: dv.lkm,
+    createTask: dv.createTask,
+    dt: detail.dt,
+    convertTask: detail.convertTask,
+    cmm: detail.cmm,
+    cf: detail.cf,
+    ...dashboardValues(ui, d, dash, openField, openDue, menu),
+  };
 }
 
 /** The Dashboard's top-level values and its two lists' handlers. */
@@ -819,7 +860,10 @@ function dashboardValues(
     moreBg: menu?.type === "more" && menu.id === r.id ? "#E5E7EB" : "transparent",
     moreFg: menu?.type === "more" && menu.id === r.id ? "#111827" : "#6B7280",
     openStatus: openField(r.id, "status"),
-    openDetail: (e) => stop(e),
+    openDetail: (e) => {
+      stop(e);
+      d.openTask?.(r.id);
+    },
     openPrio: openField(r.id, "priority"),
     openDue: openDue(r.id),
     openMore: openMore(r.id),
@@ -860,7 +904,10 @@ function dashboardValues(
       prioOpen: menu?.type === "field" && menu.field === "priority" && menu.id === t.id,
       opacity: drag.dragSrc === "mine" && drag.dragId === t.id ? 0.5 : 1,
       openStatus: openField(t.id, "status"),
-      openDetail: (e) => stop(e),
+      openDetail: (e) => {
+        stop(e);
+        d.openTask?.(t.id);
+      },
       openPrio: openField(t.id, "priority"),
       openDue: openDue(t.id),
       onDragStart: startDrag("mine", t.id, 19),
