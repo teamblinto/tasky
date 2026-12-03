@@ -4,8 +4,7 @@
 // card `qp`; TMB:774-1110, 1906-2000, lib/tasks.js taskStatsFor). They read
 // the client store (the scoped snapshot plus the list UI state) and return
 // the same values renderVals() does for the same data; the views add the
-// handlers. parity/selectors/cases.ts checks them against the prototype on
-// the seed. Pure: no DOM, no store.
+// handlers. Pure: no DOM, no store.
 import { dateOrder, formatDate, formatTime, type DateFormatPrefs } from "../dateFormat.ts";
 import { DEFAULT_STATUSES, effectiveStatuses, normalizeStatusList, type Status, type Task } from "../tasks.ts";
 import type { Snapshot } from "../../server/snapshot.ts";

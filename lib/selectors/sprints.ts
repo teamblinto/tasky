@@ -3,7 +3,7 @@
 // project the caller can open, each person's load against their own time,
 // out-of-sprint work, the overview's counts and outcomes, and the backlog.
 // Pure data over the client's snapshot; ui/sprints/sprintValues.ts adds the
-// handlers. Selector parity: parity/selectors/cases.ts (sprints).
+// handlers.
 import { formatDate, formatDateRange, type DateFormatPrefs } from "../dateFormat.ts";
 import { personalOf, workScheduleOf } from "../settings.ts";
 import {

@@ -53,5 +53,3 @@ next-env.d.ts
 /blob-report/
 /playwright/.cache/
 
-# parity harness: prototype build copy and live captures
-/.parity/

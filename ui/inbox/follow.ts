@@ -1,7 +1,7 @@
 // Follow / unfollow a task from the task detail's ⋯ menu (Phase 10;
 // feature-inventory §3.13, security.md §5 Followers rows). The prototype
 // kept the data but rendered no control; this item is new UI
-// (parity/differences.md #52). Only on the detail's menu, where the
+// (docs/differences.md #52). Only on the detail's menu, where the
 // detail (with its followers) is loaded.
 import type { MouseEvent } from "react";
 import { inboxMutation } from "@/lib/inbox";

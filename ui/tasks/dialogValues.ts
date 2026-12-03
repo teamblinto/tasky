@@ -2,7 +2,7 @@
 // project menu, the date picker (`dp`, TMB:1189-1790, opened by `qi`,
 // TMB:807-850) and the link card menu (`lkm`, TMB:2958-3050), under the
 // prototype's names. The Create task draft and the "_mtnew" inline-add
-// draft live in UI state until created (parity/differences.md #19); a real
+// draft live in UI state until created (docs/differences.md #19); a real
 // task's dates go through taskActs (the store's optimistic queue).
 import type { ChangeEvent, KeyboardEvent, MouseEvent } from "react";
 import { dateOrder, formatDate, formatTime } from "@/lib/dateFormat";

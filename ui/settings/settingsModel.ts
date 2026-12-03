@@ -155,7 +155,7 @@ export function saveMutation(tab: DraftTab, draft: Record<string, unknown>): Mut
 
 /**
  * Settings → Team and roles: invite, change a role, remove. They act at once
- * (parity/differences.md #42), not through the save bar.
+ * (docs/differences.md #42), not through the save bar.
  */
 export function memberMutation(name: "member.invite" | "member.setRole" | "member.remove", args: { email: string; role?: "manager" | "member" | "guest" }): Mutation<Snapshot> {
   const email = args.email.trim().toLowerCase();

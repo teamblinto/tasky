@@ -1,7 +1,5 @@
-// The task-screen selectors' pieces that selector parity can't reach:
-// AppRoot's guestNothing (not a renderVals field), the filter helpers, and
-// nesting. The views themselves are checked against the prototype in
-// parity/selectors/cases.ts (pnpm parity:selectors).
+// The task-screen selectors' pieces: AppRoot's guestNothing (not a
+// renderVals field), the filter helpers, and nesting.
 import { describe, expect, it } from "vitest";
 import { DASH_FILTERS, DEFAULT_TASK_UI, dueFilterPasses, filterActive, LIST_FILTERS, nestTaskSelection, selectDashboard, taskStats } from "@/lib/selectors/tasks";
 import type { Task } from "@/lib/tasks";

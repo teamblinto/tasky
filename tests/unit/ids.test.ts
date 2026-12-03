@@ -1,29 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as proto from "@prototype/lib/ids.js";
 import { createId, ID_PATTERN, isValidId } from "@/lib/ids";
 
 afterEach(() => vi.restoreAllMocks());
 
 describe("lib/ids", () => {
-  it("maps the same random bytes to the same ID as the prototype", () => {
-    const tables = [
-      [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
-      [35, 36, 37, 71, 72, 107, 108, 215, 216, 255],
-      [255, 255, 255, 255, 255, 255, 255, 255, 255, 255],
-      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-      [17, 99, 140, 201, 33, 250, 64, 128, 180, 7],
-    ];
-    for (const bytes of tables) {
-      const fill = ((arr: Uint8Array) => {
-        arr.set(bytes);
-        return arr;
-      }) as unknown as typeof crypto.getRandomValues;
-      vi.spyOn(crypto, "getRandomValues").mockImplementation(fill);
-      expect(createId()).toBe(proto.createId());
-      vi.restoreAllMocks();
-    }
-  });
-
   it("makes 10-char base36 IDs that pass the validator", () => {
     for (let i = 0; i < 200; i++) expect(createId()).toMatch(ID_PATTERN);
   });

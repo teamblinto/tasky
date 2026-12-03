@@ -4,7 +4,7 @@
 // literal values, so NotesView, NoteEditorDialog, NoteColorPopover,
 // NoteMoreMenu and NoteProjectMenu render either one.
 //
-// What differs (architecture.md §7.2–7.3; parity/differences.md): the body
+// What differs (architecture.md §7.2–7.3; docs/differences.md): the body
 // of an existing note is a shared document (collab mode, no draft); the
 // composer is a local editor whose text becomes the new note's document on
 // close (note.create); the title stays a plain draft, committed on blur,

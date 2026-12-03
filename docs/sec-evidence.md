@@ -24,7 +24,7 @@ can only be done or shown on the real deployment.
 | 15 | Awareness carries no email; read-only readers get no presence | `tests/db/collab.test.ts` | Test |
 | 16 | Invalidation events are `{type,id}` and reach only readers (guest socket) | `tests/db/events.test.ts`, `tests/db/notes.test.ts`, `tests/db/jobs.test.ts` | Test |
 | 17 | Derived HTML from the schema, sanitised; crafted Y update inert | `tests/unit/collab-richdoc.test.ts`, `tests/db/comments.test.ts`; E2E spike `tests/e2e/spikes/s4y-collab.spec.ts` | Test |
-| 18 | Mention notifications only for active users with access | `tests/unit/mentions.test.ts`, `tests/unit/task-policy.test.ts`, `tests/db/comments.test.ts`, `tests/db/inbox.test.ts` | Test |
+| 18 | Mention notifications only for active users with access | `tests/unit/task-policy.test.ts`, `tests/db/comments.test.ts`, `tests/db/inbox.test.ts` | Test |
 | 19 | Files: private bucket, type and size checked, per-request download, `nosniff`, no inline SVG/HTML, no `data:` images in new content | `tests/db/files.test.ts`, `tests/unit/mutations.test.ts`; `nosniff` on `/api/files/:id` also in `tests/e2e/guards/headers.spec.ts`. That the bucket is private on the host: **owner** | Test + owner |
 | 20 | CSV export server-side, scoped, formula-neutralised, audited | `tests/db/exports.test.ts`, `tests/unit/integrations.test.ts` | Test |
 | 21 | API tokens hashed, `read` scope, expiry, re-auth on create, revoked on removal or demotion; rate limits | `tests/db/tokens.test.ts` (incl. 120/min per token and failed-lookup limit), `tests/db/settings.test.ts` | Test |

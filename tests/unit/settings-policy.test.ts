@@ -1,16 +1,11 @@
 // SEC-1, settings and team-list rows (security.md §5): every persona × every
 // settings section and key, and every member action × target role, as
 // tables. Personas: owner, manager, member, guest, and a removed user (no
-// active membership, so no actor and no role). canEditSetting is also
-// checked against the prototype's own (model/permissions.js). The DB-backed
-// refusals per mutation are in tests/db/settings.test.ts. Also: the Work
-// schedule and Sprint rules checks against the prototype's, and the
-// department remap.
+// active membership, so no actor and no role). The DB-backed refusals per
+// mutation are in tests/db/settings.test.ts. Also: the department remap.
 import { describe, expect, it } from "vitest";
-import * as protoSchedule from "@prototype/lib/workSchedule.js";
-import * as protoSprint from "@prototype/model/sprintRules.js";
 import { canMember, type Actor, type MemberAction, type Role } from "@/server/policy";
-import { canEditSetting, deptRemap, SETTINGS_SECTIONS, SETTINGS_SCHEMAS, sprintRulesError, validateWorkSchedule, wsSettingsOf } from "@/lib/settings";
+import { canEditSetting, deptRemap, SETTINGS_SECTIONS, SETTINGS_SCHEMAS } from "@/lib/settings";
 
 const PERSONAS = ["owner", "manager", "member", "guest", "removed"] as const;
 type Persona = (typeof PERSONAS)[number];
@@ -46,12 +41,6 @@ describe("SEC-1: settings rows (canEditSetting)", () => {
   }
   it("an unknown section is nobody's", () => {
     for (const p of PERSONAS) expect(canEdit(p, "trash", "x")).toBe(false);
-  });
-  it("matches the prototype's canEditSetting for every role, section and key", async () => {
-    const proto = (await import("@prototype/model/permissions.js")) as { canEditSetting: (r: string, s: string, k: string) => boolean };
-    for (const role of ["owner", "manager", "member", "guest"] as const)
-      for (const [section, keys] of Object.entries(SETTINGS_SECTIONS))
-        for (const key of [...keys, "other"]) expect(canEditSetting(role, section, key), `${role} ${section}.${key}`).toBe(!!proto.canEditSetting(role, section, key));
   });
 });
 
@@ -92,50 +81,6 @@ describe("SEC-3: no role is defaulted, the owner role is never given", () => {
     expect(SETTINGS_SCHEMAS["member.invite"].parse({ email: "  Ana@Example.COM ", role: "member" }).email).toBe("ana@example.com");
     for (const bad of ["", "ana", "ana@", "ana@example", "a b@example.com"]) expect(SETTINGS_SCHEMAS["member.invite"].safeParse({ email: bad, role: "member" }).success, bad).toBe(false);
   });
-});
-
-describe("Work schedule and Sprint rules checks (prototype parity)", () => {
-  const base = wsSettingsOf({});
-  const SCHEDULES = [
-    {},
-    { workEnd: "09:00" },
-    { workEnd: "08:00" },
-    { breakDuration: "1h 30m" },
-    { breakDuration: "abc" },
-    { breakDuration: "9h" },
-    { breakDuration: "0" },
-    { breakDays: [1], breaks: { 1: { duration: "2h" } } },
-    { breakDays: [1], breaks: { 1: { duration: "x" } } },
-    { breakDays: [6], breaks: { 6: { duration: "x" } } },
-    { breakDays: [2], breaks: { 2: { duration: "10h" } } },
-    { workStart: "13:00", workEnd: "14:00" },
-  ];
-  for (const patch of SCHEDULES) {
-    it(`validateWorkSchedule ${JSON.stringify(patch)}`, () => {
-      const s = { ...base, ...patch } as typeof base;
-      expect(validateWorkSchedule(s)).toBe(protoSchedule.validateWorkSchedule(s));
-    });
-  }
-  const RULES = [
-    {},
-    { sprintDays: 0 },
-    { sprintDays: 61 },
-    { sprintDays: 60 },
-    { sprintDays: "10" },
-    { planMin: 101 },
-    { planMin: 80, planMax: 70 },
-    { planMax: 0, planMin: 0 },
-    { workHours: { a: "4h" } },
-    { workHours: { a: "nope" } },
-    { fullHours: { a: "25h" } },
-    { fullHours: { a: "7h 30m" } },
-  ];
-  for (const patch of RULES) {
-    it(`sprintRulesError ${JSON.stringify(patch)}`, () => {
-      const s = { ...base, ...patch } as typeof base;
-      expect(sprintRulesError(s)).toBe(protoSprint.sprintRulesError(s));
-    });
-  }
 });
 
 describe("department remap (by the loaded names, not a guess)", () => {

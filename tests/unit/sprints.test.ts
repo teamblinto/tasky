@@ -1,21 +1,17 @@
-// Phase 12: the sprint domain rules (lib/sprints.ts) against the prototype's
-// own (model/sprints.js) where it exports them, the load formulas, completing
-// a sprint, and the SEC-1 sprint rows of the policy. The DB-backed refusals
+// Phase 12: the sprint domain rules (lib/sprints.ts): new-sprint drafts, the
+// load formulas, completing a sprint, and the SEC-1 sprint rows of the policy. The DB-backed refusals
 // are tests/db/sprints.test.ts.
 import { describe, expect, it } from "vitest";
-import * as proto from "@prototype/model/sprints.js";
 import { canSeeSprintStats, sprintChangesAllowed, type Role } from "@/server/policy";
-import { completeSprint, newSprintDraft, personTime, plannedLevel, sprintDraftError, workDates, type Sprint } from "@/lib/sprints";
+import { completeSprint, newSprintDraft, personTime, plannedLevel, workDates, type Sprint } from "@/lib/sprints";
 import type { Task } from "@/lib/tasks";
 
 const ROLES: Role[] = ["owner", "manager", "member", "guest"];
 
 describe("SEC-1: sprint rows (security.md §5)", () => {
-  it("owners and managers change sprints, as the prototype's sprintChangesAllowed", () => {
+  it("owners and managers change sprints", () => {
     for (const role of ROLES) {
       expect(sprintChangesAllowed(role), role).toBe(role === "owner" || role === "manager");
-      // The prototype's: any change to the workspace sprints by this role.
-      expect(proto.sprintChangesAllowed({}, { workspace: [] }, [], "u", role), role).toBe(sprintChangesAllowed(role));
     }
   });
   it("the completed sprint's record is the owner's (F21)", () => {
@@ -23,18 +19,7 @@ describe("SEC-1: sprint rows (security.md §5)", () => {
   });
 });
 
-describe("drafts match the prototype", () => {
-  const drafts = [
-    null,
-    { name: "", start: "2026-12-01", end: "2026-12-12" },
-    { name: "S", start: "", end: "2026-12-12" },
-    { name: "S", start: "2026-12-12", end: "2026-12-01" },
-    { name: "S", start: "2026-12-01", end: "2027-06-01" },
-    { name: "S", start: "2026-12-01", end: "2026-12-12" },
-  ];
-  it("sprintDraftError", () => {
-    for (const d of drafts) expect(sprintDraftError(d), JSON.stringify(d)).toBe(proto.sprintDraftError(d));
-  });
+describe("drafts", () => {
   it("newSprintDraft: after the last open sprint, else today; Sprint N", () => {
     const list = [
       { id: "a", status: "done", end: "2026-11-27" },
@@ -43,7 +28,6 @@ describe("drafts match the prototype", () => {
     const settings = { workDays: [1, 2, 3, 4, 5], sprintDays: 10 };
     const ours = newSprintDraft(list, settings, "2026-11-30");
     expect(ours).toMatchObject({ name: "Sprint 3", start: "2026-12-14", days: 10 });
-    expect(ours).toMatchObject(proto.newSprintDraft({ sprints: { workspace: list } }, settings, "2026-11-30"));
     expect(newSprintDraft([], settings, "2026-12-05").start).toBe("2026-12-07"); // a Saturday → Monday
   });
 });
@@ -59,7 +43,7 @@ describe("load formulas", () => {
   it("plannedLevel by the whole percentage", () => {
     const limits = { min: 70, max: 100 };
     expect(plannedLevel(limits, 100, 100)).toBe("");
-    // 100.4% shows as 100% (sprintRules.js:46 rounds); 100.6% shows as 101%.
+    // 100.4% shows as 100% (rounded); 100.6% shows as 101%.
     expect(plannedLevel(limits, 1004, 1000)).toBe("");
     expect(plannedLevel(limits, 1006, 1000)).toBe("over");
     expect(plannedLevel(limits, 101, 100)).toBe("over");

@@ -1,3 +1,0 @@
-[submodule "vendor/tasky-app"]
-	path = vendor/tasky-app
-	url = https://github.com/teamblinto/tasky-app.git

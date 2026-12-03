@@ -4,8 +4,7 @@
 // "Add task"), the day cells and their edit hint, the totals, the "Add task"
 // picker and the "Time entries" list. Only the viewer's own time (`who ===
 // me`). Pure data over the client's snapshot; ui/time/timesheetValues.ts
-// adds the handlers. Field names are the prototype's, so selector parity
-// (parity/selectors/timeCases-timesheet.ts) compares the same keys.
+// adds the handlers. Field names are the prototype's.
 import { formatDate, formatDateRange, formatTime } from "../dateFormat.ts";
 import { breakSplit, entryDurationError, entryMinutes, entryTimeRange, parseEntryDuration, type TimeEntry } from "../timeEntries.ts";
 import type { Snapshot } from "../../server/snapshot.ts";
