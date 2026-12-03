@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import type { BrowserContextOptions, BrowserContext, Page } from "@playwright/test";
 import type { Capture, Persona } from "../../../parity/captures";
+import { SEARCH_ACTIONS } from "./search-actions";
 
 type Seed = {
   frozenNow: string;
@@ -613,6 +614,7 @@ export const ACTIONS: Record<NonNullable<Capture["action"]>, (page: Page) => Pro
   ...SPRINT_ACTIONS,
   ...TRASH_ACTIONS,
   ...TIME_ACTIONS,
+  ...SEARCH_ACTIONS,
   // Phase 9: a Profile field edited, so the save bar shows.
   "settings-edit-name": async (page) => {
     const name = page.locator(".zt-settings-body").getByRole("textbox", { name: "Name" });

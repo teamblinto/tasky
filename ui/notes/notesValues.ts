@@ -13,6 +13,7 @@ import type { ChangeEvent, KeyboardEvent, MouseEvent } from "react";
 import { formatDateTime, type DateFormatPrefs } from "@/lib/dateFormat";
 import { docName } from "@/lib/docNames";
 import { createId } from "@/lib/ids";
+import { noteMatches } from "@/lib/search";
 import { canDeleteNote, noteBackground, NOTE_COLORS, noteMutation, personalNotes, projectNotes, type NoteArgs, type NoteMutationName, type NoteView } from "@/lib/notes";
 import { isRichTextEmpty } from "@/lib/richText";
 import type { ShellRoute } from "@/lib/routes";
@@ -305,9 +306,11 @@ export function noteValues(s: Snapshot, ui: UiState, d: NoteDeps, kind: "persona
     return cols.map((items) => ({ items }));
   };
   const sections: { label: string; showLabel: boolean; cols: { items: Card[] }[] }[] = [];
+  // The Notes page shows the notes matching the header search (TMB:5948-5966; Phase 14).
+  const shown = personal ? list.filter((n) => noteMatches(n, projectName(n.projectId), ui.searchQuery)) : list;
   if (show) {
-    const pinned = list.filter((n) => n.pinned);
-    const others = list.filter((n) => !n.pinned);
+    const pinned = shown.filter((n) => n.pinned);
+    const others = shown.filter((n) => !n.pinned);
     if (pinned.length) sections.push({ label: "Pinned", showLabel: true, cols: columns(pinned) });
     if (others.length) sections.push({ label: "Others", showLabel: pinned.length > 0, cols: columns(others) });
   }
@@ -451,8 +454,8 @@ export function noteValues(s: Snapshot, ui: UiState, d: NoteDeps, kind: "persona
     saveComposer,
     // ---- Cards ----
     sections,
-    empty: show && !list.length,
-    emptyText: personal ? "Notes you add appear here" : "Notes added here are shared with everyone on this project",
+    empty: show && !shown.length,
+    emptyText: !personal ? "Notes added here are shared with everyone on this project" : list.length ? "No notes match your search" : "Notes you add appear here",
     isShared: (id: string) => personal && !!s.notes?.[id]?.shared,
     // ---- Editor ----
     editOpen: !!editing,

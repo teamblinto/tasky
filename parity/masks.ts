@@ -139,6 +139,13 @@ export const MASKS: Mask[] = [
     reason: "avatar-url",
     note: "The signed-in account's photo: a demo SVG in the prototype, the Google photo in the new app (differences.md #3).",
   },
+  // Phase 14: the header (its avatar) and each task result's assignee picture.
+  {
+    capture: "search",
+    selector: ".zt-pav > span:first-child, #global-search-results .zt-sres > [data-tip]",
+    reason: "avatar-url",
+    note: "The header avatar and task results' assignee pictures: demo SVGs in the prototype, Google photos (none in the seed, so initials) in the new app (differences.md #3).",
+  },
 ];
 
 export function masksFor(captureId: string): Mask[] {

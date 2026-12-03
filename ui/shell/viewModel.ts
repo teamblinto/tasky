@@ -198,6 +198,8 @@ export type UiState = Omit<TaskUi, "page" | "projectId" | "mtView"> & {
   menu: string | SpMenu | TaskMenu | NoteMenu | SettingsMenu | TimeMenu | TimeViewMenu | null;
   searchOpen: boolean;
   searchQuery: string;
+  /** The highlighted search result (over every group). */
+  searchIndex: number;
   shortcutsOpen: boolean;
   /** Create task: the draft (null: closed), and whether Create was tried with errors. */
   ct: CtDraft | null;
