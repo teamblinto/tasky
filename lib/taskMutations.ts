@@ -149,7 +149,8 @@ export type TaskMutationName = keyof typeof TASK_SCHEMAS;
 export type TaskArgs<N extends TaskMutationName> = z.infer<(typeof TASK_SCHEMAS)[N]>;
 
 /** What every task mutation returns: the rows as committed, and the ids that left. */
-export type TaskResult = { tasks: Task[]; removed: string[]; batch?: string };
+/** `batch` and `subtask` (task.delete): what the Undo toast needs (lib/trash.ts). */
+export type TaskResult = { tasks: Task[]; removed: string[]; batch?: string; subtask?: boolean };
 
 type S = Snapshot;
 

@@ -443,7 +443,7 @@ const taskDelete = defineMutation({
     if (favs.length) await tx.delete(schema.favorites).where(and(eq(schema.favorites.workspaceId, ctx.workspaceId), eq(schema.favorites.userId, ctx.userId), eq(schema.favorites.targetType, "task"), inArray(schema.favorites.targetId, ids)));
     for (const id of ids) emit(ev("task", id, "del"), atProjects(root.projectId));
     emit(ev("trash", trashId, "new"), { userId: ctx.userId });
-    return { tasks: [], removed: ids, batch };
+    return { tasks: [], removed: ids, batch, subtask: !!root.parent };
   },
 });
 

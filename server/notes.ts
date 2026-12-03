@@ -62,7 +62,7 @@ async function loadNote(tx: Tx, ctx: MemberCtx, data: PlaceData, id: string, act
 }
 
 /** A row as the client holds it (lib/notes.ts NoteView); a tag the caller can't open shows as none. */
-function view(n: Row, data: PlaceData, ctx: MemberCtx): NoteView {
+export function view(n: Row, data: PlaceData, ctx: MemberCtx): NoteView {
   return {
     id: n.id,
     kind: n.kind,
@@ -123,8 +123,19 @@ function emitNote(emit: (e: AppEvent, to: Route) => void, n: Pick<Row, "id" | "k
   for (const to of noteRoutes(n, n.sharedWithWorkspace || wasShared)) emit(ev(n.id, op), to);
 }
 
+/** The position that puts a note first among its siblings (a new or restored note goes on top). */
+export async function topPosition(tx: Tx, ctx: MemberCtx, n: Pick<Row, "kind" | "ownerId" | "projectId">): Promise<number> {
+  const where = siblingsOf(ctx, n);
+  if (n.kind === "personal") {
+    const [r] = await tx.select({ top: max(schema.notes.position) }).from(schema.notes).where(where);
+    return Math.max(100, r?.top ?? 0) + 1;
+  }
+  const [r] = await tx.select({ low: min(schema.notes.position) }).from(schema.notes).where(where);
+  return r?.low == null ? 0 : r.low - 1;
+}
+
 /** Soft-deletes `n`: to Trash when it has anything in it (Model:1428-1456), else just gone. */
-async function trashNote(tx: Tx, ctx: MemberCtx, n: Row): Promise<string | null> {
+async function trashNote(tx: Tx, ctx: MemberCtx, n: Row): Promise<{ trashId: string | null; batch: string }> {
   const now = new Date();
   const batch = createId();
   const empty = !n.title.trim() && isRichTextEmpty(n.bodyHtml);
@@ -146,7 +157,7 @@ async function trashNote(tx: Tx, ctx: MemberCtx, n: Row): Promise<string | null>
     });
   }
   await tx.update(schema.notes).set({ deletedAt: now, deletedBatch: batch, trashId }).where(eq(schema.notes.id, n.id));
-  return trashId;
+  return { trashId, batch };
 }
 
 const noteCreate = defineMutation({
@@ -165,15 +176,7 @@ const noteCreate = defineMutation({
     const body = bodyFrom(a.body);
     // The composer saves only a note with something in it (TMB:5867).
     if (!a.title.trim() && isRichTextEmpty(body.html)) throw new HttpError(400, "empty");
-    const where = siblingsOf(ctx, { kind: a.kind, ownerId: ctx.userId, projectId });
-    let position: number;
-    if (a.kind === "personal") {
-      const [r] = await tx.select({ top: max(schema.notes.position) }).from(schema.notes).where(where);
-      position = Math.max(100, r?.top ?? 0) + 1;
-    } else {
-      const [r] = await tx.select({ low: min(schema.notes.position) }).from(schema.notes).where(where);
-      position = r?.low == null ? 0 : r.low - 1;
-    }
+    const position = await topPosition(tx, ctx, { kind: a.kind, ownerId: ctx.userId, projectId });
     const now = new Date();
     const [row] = await tx
       .insert(schema.notes)
@@ -304,13 +307,14 @@ const noteDelete = defineMutation({
    * Soft delete (Trash, Phase 13); its sockets close after commit (runMutation's
    * revoke on a "del"). Emits: note del (owner and workspace if shared; or the project), trash new (the caller).
    */
-  run: async ({ ctx, input, tx, emit }): Promise<NoteResult> => {
+  run: async ({ ctx, input, tx, emit }): Promise<NoteResult & { batch?: string }> => {
     const data = await loadAccessData(ctx.workspaceId, tx);
     const n = await loadNote(tx, ctx, data, input.id, "delete");
-    const trashId = await trashNote(tx, ctx, n);
+    const { trashId, batch } = await trashNote(tx, ctx, n);
     emitNote(emit, n, "del");
     if (trashId) emit({ type: "trash", id: trashId, op: "new" }, { userId: ctx.userId });
-    return { notes: [], removed: [n.id] };
+    // Only a note that went to Trash can come back (no toast for an empty one, history.js:92-101).
+    return { notes: [], removed: [n.id], ...(trashId ? { batch } : {}) };
   },
 });
 
