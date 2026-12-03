@@ -11,6 +11,8 @@ import type { TaskDetail } from "../lib/taskDetail.ts";
 import type { InboxNote } from "../lib/inbox.ts";
 import type { WorkSchedule } from "../lib/estimates.ts";
 import type { NoteView } from "../lib/notes.ts";
+import type { TimeSlice } from "../lib/timeEntries.ts";
+import { loadTime } from "./time.ts";
 import { fileUrl, normalizeEmail, personalOf, wsSettingsOf, type WsSettings } from "../lib/settings.ts";
 import { canAccessProject, canSeePlace, loadAccessData, type AccessRow, type MemberCtx, type Role } from "./policy.ts";
 import type { Sprint } from "../lib/sprints.ts";
@@ -67,6 +69,8 @@ export type Snapshot = {
   sprints: Sprint[];
   /** Sprint capacity for the people in `people` (Phase 12): days off (O14, D5) and own hours a day in minutes (null: the Work schedule's). */
   sprintTime: { daysOff: Record<string, string[]>; ownMinutes: Record<string, number | null> };
+  /** Time entries on the tasks above (every author's: Log time, Team) and their managers' estimates (Phase 11). */
+  time: TimeSlice;
   /**
    * Client only, never sent in the snapshot: task details read when a task
    * opens (GET /api/w/:ws/tasks/:id), kept by task id (lib/taskDetail.ts).
@@ -363,5 +367,6 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?
     notes,
     sprints,
     sprintTime: sprintTimeFor(stored, people.map((p) => p.id)),
+    time: opts.tasks === false ? { entries: {}, pmEstimates: {} } : await loadTime(db, ctx.workspaceId, Object.keys(tasks)),
   };
 }

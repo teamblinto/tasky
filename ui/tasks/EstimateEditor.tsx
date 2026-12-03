@@ -41,7 +41,7 @@ type Props = {
   people: People | null;
 };
 
-function DurationSuggest({ value, onPick, className = "" }: { value: string; onPick: (s: string) => void; className?: string }) {
+export function DurationSuggest({ value, onPick, className = "" }: { value: string; onPick: (s: string) => void; className?: string }) {
   const list = durationSuggestions(value);
   if (!list.length) return null;
   return (

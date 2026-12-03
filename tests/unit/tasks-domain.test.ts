@@ -77,6 +77,7 @@ function snap(tasks: Task[], over: Partial<Snapshot> = {}): Snapshot {
     sprints: [],
     sprintTime: { daysOff: {}, ownMinutes: {} },
     notes: {},
+    time: { entries: {}, pmEstimates: {} },
     ...over,
   };
 }
