@@ -7,6 +7,7 @@
 // the views render (handlers and the prototype's unused values left out).
 import { selectCompanyName } from "../../lib/selectors/shell.ts";
 import { DEFAULT_TASK_UI, LIST_FILTERS, selectDashboard, selectTaskList, taskUiFromPrefs, type TaskUi } from "../../lib/selectors/tasks.ts";
+import { selectSprints } from "../../lib/selectors/sprints.ts";
 import type { Rows } from "../../db/seed/mapping.ts";
 import type { Snapshot } from "../../server/snapshot.ts";
 
@@ -123,6 +124,30 @@ function dashCase(label: string, uid: string, patch: Record<string, unknown> = {
 }
 const showDone = { ...LIST_FILTERS, status: { ...LIST_FILTERS.status, done: true } };
 
+// Sprints (Phase 12): each sprint's counts and the load formulas (planned,
+// capacity, available days, free time, level), in sprint and out of sprint.
+const LOAD: Spec = ["uid", "name", "dept", "planned", "plannedLabel", "completed", "member", "tasks", "pct", "level", "capacity", "capLabel", "days", "totalDays", "freeMins"];
+const SPRINT_ROW: Spec = ["id", "name", "status", "rangeLabel", "days", "total", "doneCount", "pct", "estLabel", "unfinished", "overCount", "canStart", "startBlocked", "limits", ["tasks", ["id", "name", "status", "done", "estLabel"]], ["load", LOAD], ["outOfSprint", ["id", "name"]], ["outLoad", LOAD]];
+const STATS: Spec = ["total", "done", "out", "outDone"];
+function sprintCase(uid: string): SnapshotCase {
+  // A completed sprint's recorded counts are the owner's only (differences.md #70): others compare the open sprints.
+  const owner = uid === "demo-omar";
+  const project = (vals: unknown) => {
+    const v = vals as { sprints: { isDone: boolean; stats: unknown }[]; backlog: unknown[] };
+    const list = v.sprints.filter((sp) => owner || !sp.isDone);
+    return { sprints: list.map((sp) => ({ ...(shape(sp, SPRINT_ROW) as object), ...(owner ? { stats: shape(sp.stats, STATS) } : {}) })), backlog: shape(v.backlog, ["id", "name"]) };
+  };
+  return {
+    label: "sprints",
+    uid,
+    field: "asp",
+    patch: () => ({ page: "sprints" }),
+    proto: (vals) => project(vals.asp),
+    // The prototype's runner passes no `daysOff` (demo/hrms.js), so neither side has any here.
+    select: (snap, today) => project(selectSprints({ ...snap, sprintTime: { ...snap.sprintTime, daysOff: {} } }, today)),
+  };
+}
+
 export const SNAPSHOT_CASES: SnapshotCase[] = [
   // Every page × every persona, as the seed opens it.
   ...PERSONAS.flatMap((uid) => [
@@ -154,5 +179,6 @@ export const SNAPSHOT_CASES: SnapshotCase[] = [
   // Dashboard: completed shown, filters, closed groups.
   dashCase("dashboard done shown", "demo-omar", { showDone: true }),
   dashCase("dashboard filtered", "demo-amina", { filters: { status: { todo: true, progress: false, review: true, blocked: true }, due: "today", from: "", to: "", prio: { Urgent: true, High: true, Medium: true, Normal: true, Low: true } } }),
+  ...PERSONAS.map(sprintCase),
   dashCase("dashboard groups", "demo-yusuf", { openGroups: { todo: false, progress: true, review: true, blocked: false, done: true }, showDone: true }),
 ];

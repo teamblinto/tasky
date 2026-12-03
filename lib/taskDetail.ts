@@ -144,7 +144,12 @@ export function detailApply(me: string, now: () => number = Date.now): { [N in D
       onComment(s, a.id, (c) => ({ ...c, likes: a.liked ? (c.likes.includes(me) ? c.likes : [...c.likes, me]) : c.likes.filter((u) => u !== me) })),
     "task.setText": (s, a) => withDetail(s, a.id, (d) => ({ ...d, [a.field]: a.html })),
     "task.setLinks": (s, a) => withDetail(s, a.id, (d) => ({ ...d, links: a.links })),
-    "task.setPmEstimate": (s, a) => withDetail(s, a.id, (d) => ({ ...d, pmEstimate: a.pmEstimate.trim() })),
+    "task.setPmEstimate": (s, a) => {
+      const next = withDetail(s, a.id, (d) => ({ ...d, pmEstimate: a.pmEstimate.trim() }));
+      const t = next.tasks[a.id];
+      // The task's copy too: sprint load reads it (Phase 12).
+      return t ? { ...next, tasks: { ...next.tasks, [a.id]: { ...t, pmEstimate: a.pmEstimate.trim() } } } : next;
+    },
     "file.remove": (s, a) => {
       const details = Object.fromEntries(
         Object.entries(s.details ?? {}).map(([k, d]) => [

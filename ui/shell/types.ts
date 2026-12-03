@@ -8,6 +8,7 @@ import type { ShellValues } from "./viewModel";
 import type { NoteVals } from "@/ui/notes/notesValues";
 import type { SettingsVals } from "@/ui/settings/settingsValues";
 import type { InboxVals } from "@/ui/inbox/inboxValues";
+import type { SprintVals } from "@/ui/sprints/sprintValues";
 
 export type MobileNav = { active: boolean; open: boolean; openNavigation: () => void; close: () => void };
 
@@ -32,6 +33,8 @@ export type Shell = ShellValues & PlaceValues & TaskValues & {
   sg: SettingsVals;
   /** The Inbox (Phase 10). */
   ib: InboxVals;
+  /** Sprints (Phase 12). */
+  asp: SprintVals;
   /** Opens a page (through the unsaved-changes check). */
   go: (page: Page | "trash") => void;
   goSettings: (event: React.MouseEvent) => void;
