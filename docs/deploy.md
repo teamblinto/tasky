@@ -58,3 +58,36 @@ refuses to run unless `TASKY_ALLOW_SEED=1` (set on preview only).
 - Prod: Render dashboard → `tasky-prod` → Manual Deploy → the commit already
   running on preview.
 - Migrations are additive first: two containers overlap during a deploy.
+
+## Test deployment (Docker host, GitHub Actions)
+
+A test stack runs at https://tasky.blinto.co on a single Docker host
+(209.126.83.109), separate from the Render plan above.
+
+- **Pipeline:** `.github/workflows/deploy.yml`. Every push to `main` builds
+  the image, pushes it to `ghcr.io/teamblinto/tasky` (`sha-<commit>` and
+  `main`), then deploys to the GitHub environment `test`. Actions → Deploy →
+  Run workflow redeploys by hand. It doesn't wait for CI.
+- **On the host:** `deploy/docker-compose.yml` (app, Postgres 16, MinIO) in
+  `/srv/tasky`, run by the `tasky-deploy` user (docker group, key-only SSH).
+  The host's shared Traefik (`proxy-network`) routes the hostname to the app
+  and gets the Let's Encrypt certificate; nothing else on the host changed.
+- **Each deploy:** pull the image, start db and MinIO, migrate, re-seed the
+  fake seed (`SEED_ON_DEPLOY=1`: data entered on the test stack is wiped), start
+  the app and wait for its health check, then check `https://<APP_HOST>/healthz`.
+- **Settings:** Settings → Environments → `test`. Vars: `DEPLOY_HOST`,
+  `DEPLOY_USER`, `DEPLOY_PATH`, `APP_HOST`, `SEED_ON_DEPLOY`. Secrets:
+  `DEPLOY_SSH_KEY`, `DEPLOY_KNOWN_HOSTS`, `POSTGRES_PASSWORD`, `S3_SECRET`,
+  `BETTER_AUTH_SECRET`, and `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`
+  (sign-in fails without them; the Google client's redirect URI is
+  `https://tasky.blinto.co/api/auth/callback/google`).
+- **Cloudflare:** the hostname is proxied; SSL mode must be Full or Full
+  (strict). Flexible loops on the https redirect.
+- **Logs:** `ssh tasky-deploy@209.126.83.109`, then
+  `cd /srv/tasky && docker compose logs -f app`.
+
+To add production: create a `production` environment with its own vars and
+secrets (and required reviewers), set `SEED_ON_DEPLOY` unset, and deploy it
+with Run workflow → `production` (`TASKY_ENV` becomes `production`). For R2
+instead of MinIO, add `S3_ENDPOINT`/`S3_KEY` to the generated `.env` and drop
+the `minio` service.
