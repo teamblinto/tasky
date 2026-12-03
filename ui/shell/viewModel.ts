@@ -14,6 +14,7 @@ import type { RepeatDraft } from "@/lib/repeat";
 import type { Status, StatusGroup } from "@/lib/tasks";
 import type { StatusPlace } from "@/lib/statusEditor";
 import { inboxCount, type InboxTab } from "@/lib/inbox";
+import type { TimeMenu, TimeUi } from "@/ui/time/timeValues";
 
 /** The task screens' open menu (the prototype's `menu` types for them). */
 export type TaskMenu =
@@ -185,7 +186,7 @@ export type UiState = Omit<TaskUi, "page" | "projectId" | "mtView"> & {
   /** The Share dialog. */
   projectShare: ProjectShare | null;
   /** One app menu at a time (the prototype's `menu`). */
-  menu: string | SpMenu | TaskMenu | NoteMenu | SettingsMenu | null;
+  menu: string | SpMenu | TaskMenu | NoteMenu | SettingsMenu | TimeMenu | null;
   searchOpen: boolean;
   searchQuery: string;
   shortcutsOpen: boolean;
@@ -243,6 +244,8 @@ export type UiState = Omit<TaskUi, "page" | "projectId" | "mtView"> & {
   /** The Inbox conversation open (/inbox/{id}), and the list's tab (Phase 10). */
   inboxId: string | null;
   ibTab: InboxTab;
+  /** The timer and Log time (ui/time/timeValues.ts). */
+  time: TimeUi;
 };
 
 export const NAV_PAGES = ["mytasks", "managing", "notes", "timesheet", "workload", "sprints", "team", "settings", "trash"] as const;

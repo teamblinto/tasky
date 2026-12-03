@@ -147,3 +147,49 @@ export function buildEstimate(workDays: Record<string, number> | undefined, work
   const total = days ? Object.values(days).reduce((a, b) => a + b, 0) : workToTotalMinutes(work, w, day);
   return { estimateDays: days, estimate: formatDuration(total), estimateWork: work, estimateWorkDays: workDays };
 }
+
+/**
+ * Keeps a per-day estimate in step with a task change (estimates.js
+ * syncEstimateDays, applied on every task write): a new total label alone
+ * goes on the due date (no due date: the day maps are dropped); changed
+ * days, or moved dates, re-bucket the days into the task's span and set the
+ * label from them.
+ */
+export function syncEstimateDays(next: EstimateFields & Dated, prev: (EstimateFields & Dated) | null | undefined): EstimateFields & Dated {
+  if (!prev || (next.estimateDays === undefined && prev.estimateDays !== undefined)) return next;
+  const daysChanged = JSON.stringify(next.estimateDays) !== JSON.stringify(prev.estimateDays);
+  const workChanged = next.estimateWork !== prev.estimateWork || JSON.stringify(next.estimateWorkDays) !== JSON.stringify(prev.estimateWorkDays);
+  if (!daysChanged && !workChanged && next.estimate !== prev.estimate) {
+    const out = { ...next };
+    delete out.estimateWorkDays;
+    delete out.estimateWork;
+    if (!isIsoDate(next.due)) {
+      delete out.estimateDays;
+      return out;
+    }
+    const m = parseDurationMinutes(next.estimate);
+    return { ...out, estimateDays: m ? { [next.due]: m } : {} };
+  }
+  if (daysChanged || (next.estimateDays && (next.due !== prev.due || next.start !== prev.start))) {
+    const days = isIsoDate(next.due) ? estimateByDay(next) : next.estimateDays;
+    return {
+      ...next,
+      estimateDays: days,
+      ...(next.estimateWorkDays ? { estimateWorkDays: isIsoDate(next.due) ? estimateByDay({ ...next, estimateDays: next.estimateWorkDays }) : next.estimateWorkDays } : {}),
+      estimate: formatDuration(Object.values(days || {}).reduce((a, b) => a + b, 0)),
+    };
+  }
+  return next;
+}
+
+/** A task's estimate (its jsonb) re-split for a change of the task (dates or estimate), as syncEstimateDays. */
+export function syncTaskEstimate<T extends { estimate: Record<string, unknown>; due: string; start: string }>(after: T, before: T): T {
+  const pick = (t: T) => ({ ...(t.estimate as EstimateFields), due: t.due || undefined, start: t.start || undefined });
+  const a = pick(after);
+  const out = syncEstimateDays(a, pick(before));
+  if (out === a) return after;
+  const { due: _due, start: _start, ...estimate } = out;
+  void _due;
+  void _start;
+  return { ...after, estimate };
+}

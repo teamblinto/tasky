@@ -37,6 +37,7 @@ import { pendingFiles, type PendingFile } from "@/ui/files";
 import { PRIORITY_COLORS } from "@/ui/palette";
 import type { DialogValues } from "./dialogValues";
 import type { TaskDeps } from "./taskValues";
+import { taskLogged, timerField } from "@/ui/time/timeValues";
 
 type Ev = { stopPropagation?: () => void; preventDefault?: () => void } | undefined | null;
 const stop = (e: Ev) => e?.stopPropagation?.();
@@ -634,7 +635,7 @@ export function detailValues(
         },
       }
     : { show: false as const };
-  const logged = detail?.logged ?? { mins: 0, count: 0, pmMins: 0 };
+  const logged = taskLogged(server, id);
 
   // ---- Sprint and Outcome (sprints.js:678-760) --------------------------------------------------
   const active = server.sprints.find((s) => s.status === "active");
@@ -782,15 +783,12 @@ export function detailValues(
       d.acts.update(id, { estimate: next0 as Task["estimate"] as never });
     },
     mgr,
-    // Time log: the total; the timer and the Log time dialog are Phase 11 (differences.md #29).
-    timerHere: false,
-    canTime: true,
-    startTimer: (e?: Ev) => stop(e),
+    // Time log: the total, the timer and Log time (Phase 11, ui/time/timeValues.ts).
+    ...timerField(server, id, d),
     hasLogs: logged.count > 0,
     noLogs: logged.count === 0,
     logged: formatDuration(logged.mins),
     loggedColor: estMins && logged.mins > estMins ? "#B91C1C" : "#111827",
-    openLog: (e?: Ev) => stop(e),
     sprint,
     outcome,
 

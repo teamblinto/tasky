@@ -4,11 +4,11 @@
 // own month calendar (Monday first), in the person's date format. Used by
 // the date picker's Repeat "End on" (and later the Log time dialog and
 // sprints). Markup verbatim; the month grid is lib/dates.ts monthGrid.
-import { formatDate, type DateFormatPrefs } from "@/lib/dateFormat";
+import { formatDate, formatTime, type DateFormatPrefs } from "@/lib/dateFormat";
 import { monthGrid, shiftMonth, todayIso } from "@/lib/dates";
 import { useCalendarKeys } from "@/ui/hooks/useCalendarKeys";
 import { IconDatetimepickers } from "@/ui/icons";
-import { useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
@@ -91,6 +91,38 @@ export function CalendarGrid({ value, today, min, onPick, prefs }: { value?: str
           );
         })}
       </div>
+    </div>
+  );
+}
+
+const TIMES = Array.from({ length: 96 }, (_, i) => `${String(Math.floor(i / 4)).padStart(2, "0")}:${String((i % 4) * 15).padStart(2, "0")}`);
+
+/** Times every 15 minutes; the chosen one is scrolled into view (prototype TimeList, Phase 11). */
+export function TimeList({ value, onPick, prefs }: { value?: string; onPick: (hm: string) => void; prefs?: DateFormatPrefs }) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const el = ref.current?.querySelector<HTMLElement>("[aria-selected='true']");
+    if (el && ref.current) ref.current.scrollTop = el.offsetTop - ref.current.clientHeight / 2 + 16;
+  }, []);
+  return (
+    <div ref={ref} className="zt-scroll [max-height:200px] overflow-y-auto [padding:4px_6px_6px] flex flex-col [gap:2px] relative" role="listbox" aria-label="Pick a time">
+      {TIMES.map((tm) => {
+        const sel = tm === value;
+        return (
+          <Fragment key={tm}>
+            <button
+              className="zt-opt [height:32px] shrink-0 flex items-center [padding:0_10px] [border:0] [border-radius:6px] font-sans [font-size:13px] [color:#111827] text-left cursor-pointer"
+              style={{ background: sel ? "#E6F4FF" : "transparent", fontWeight: sel ? 600 : 400 }}
+              type="button"
+              role="option"
+              aria-selected={sel}
+              onClick={() => onPick(tm)}
+            >
+              {formatTime(tm, prefs)}
+            </button>
+          </Fragment>
+        );
+      })}
     </div>
   );
 }

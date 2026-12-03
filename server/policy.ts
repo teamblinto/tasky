@@ -457,3 +457,18 @@ export const sprintChangesAllowed = (role: Role) => role === "owner" || role ===
 
 /** A completed sprint's record (`done_stats`, the Sprint overview) is the owner's (sprints.js:661; security.md F21, D5). */
 export const canSeeSprintStats = (role: Role) => role === "owner";
+// ---------------------------------------------------------------------------
+// Time entries (security.md §5 "Time entries: create/edit/delete — own",
+// SEC-5): an entry follows its task's project; it is always written as the
+// caller, and only its author edits or deletes it, for every role (no role
+// changes another person's time). Reading follows the task.
+// ---------------------------------------------------------------------------
+
+export type TimeAction = "view" | "create" | "edit" | "delete";
+
+/** Whether `actor` may do `action` to a time entry on a task in `projectId` (logged by `authorId`). */
+export function canTimeEntry(actor: Actor, action: TimeAction, projectId: string, data: PlaceData, authorId?: string | null): boolean {
+  if (!actor || !canTask(actor, action === "view" ? "view" : "edit", projectId, data)) return false;
+  if (action === "view" || action === "create") return true;
+  return !!authorId && authorId === actor.userId;
+}

@@ -47,6 +47,7 @@ import { settingsValues } from "@/ui/settings/settingsValues";
 import { squareJpeg } from "@/ui/settings/squareImage";
 import { inboxValues } from "@/ui/inbox/inboxValues";
 import { useInbox } from "@/ui/inbox/useInbox";
+import { TIME_UI, timeValues } from "@/ui/time/timeValues";
 
 const ROLE_LABELS = { owner: "Owner", manager: "Manager", member: "Member", guest: "Guest" } as const;
 
@@ -198,6 +199,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       settingsDrafts: {},
       sgUi: SG_UI,
       ibTab: "all",
+      time: TIME_UI,
     };
     // Someone else's shared note: over the Notes page (TaskyDemo.jsx openSharedNote).
     const shared = sharedNoteFromUrl(splitWorkspacePath(pathname).segments, typeof window === "undefined" ? "" : window.location.search, snapshot.me.id);
@@ -731,9 +733,22 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   });
   // eslint-disable-next-line react-hooks/refs -- openTask reads its refs only from event handlers, never while rendering
   const asp = useMemo(() => sprintValues(view.server, ui.page, { mutate: (m) => void store.mutate(m), openTask, today: todayIso() }), [view.server, ui.page, store, openTask]);
+  // ---- Time tracking (Phase 11) -----------------------------------------
+  const time = useMemo(
+    () =>
+      timeValues(
+        view.server,
+        ui,
+        { getServer: () => store.getView().server, getUi: () => store.getView().ui, setUi: (patch) => store.setUi(patch), mutate: (m) => store.mutate(m) },
+        base.datePrefs,
+        unsavedApi.requestClose,
+      ),
+    [view.server, ui, store, base.datePrefs, unsavedApi],
+  );
 
   const v: Omit<Shell, "mobileNav"> = {
     ...base,
+    ...time,
     sg,
     ib,
     asp,
