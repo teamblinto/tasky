@@ -102,7 +102,8 @@ export async function runMutation(def: MutationDef, request: Request, slug?: str
       status = error.status;
       return error.toResponse();
     }
-    logLine({ level: "error", msg: "mutation failed", name: def.name, error: (error as Error)?.name ?? "Error" });
+    // The SQLSTATE (e.g. 40P01 deadlock) says what went wrong without any data.
+    logLine({ level: "error", msg: "mutation failed", name: def.name, error: (error as Error)?.name ?? "Error", code: (error as { code?: string })?.code ?? null });
     return Response.json({ error: "server_error" }, { status: 500 });
   } finally {
     logLine({ level: "info", msg: "mutation", name: def.name, status, ms: Date.now() - started });
