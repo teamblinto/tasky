@@ -31,6 +31,7 @@ import { ConvertTaskDialog } from "@/ui/tasks/ConvertTaskDialog";
 import { TaskDetailView } from "@/ui/tasks/TaskDetailView";
 import { SettingsMenus } from "@/ui/settings/SettingsMenus";
 import { SettingsView } from "@/ui/settings/SettingsView";
+import { AllSprintsView } from "@/ui/sprints/AllSprintsView";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 import type { Shell } from "./types";
@@ -95,6 +96,8 @@ export function AppShell({ v: base, page }: { v: Omit<Shell, "mobileNav">; page:
                 <NotesView v={v} nb={v.nb} />
               ) : v.sg.show ? (
                 <SettingsView sg={v.sg} signOut={v.signOut} />
+              ) : v.asp.show ? (
+                <AllSprintsView asp={v.asp} />
               ) : (
                 !v.pgDash && <StubPage page={page} />
               )}

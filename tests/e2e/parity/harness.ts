@@ -382,6 +382,64 @@ async function settingsTeamsTab(page: Page) {
   await page.locator(".zt-settings-body").getByRole("tab", { name: /^Teams/, selected: true }).waitFor();
 }
 
+/** Phase 12: the Sprints page (the seed's active Sprint 2 is shown). */
+const sprintMenuItem = async (page: Page, item: string) => {
+  await page.getByRole("button", { name: "More actions for Sprint 2" }).click();
+  await page.getByRole("menuitem", { name: item }).click();
+};
+const SPRINT_ACTIONS = {
+  "sprints-team": async (page: Page) => {
+    await page.getByRole("group", { name: "Show" }).getByRole("button", { name: "Team" }).click();
+    await away(page);
+  },
+  "sprints-overview": async (page: Page) => {
+    await page.getByRole("group", { name: "Show" }).getByRole("button", { name: "Sprint overview" }).click();
+    await page.getByRole("region", { name: "Sprint outcome" }).waitFor();
+    await away(page);
+  },
+  "sprints-picker": async (page: Page) => {
+    await page.getByRole("button", { name: /^Sprint 2/ }).click();
+    await page.getByRole("listbox", { name: "Sprint" }).waitFor();
+    await away(page);
+  },
+  "sprints-previous": async (page: Page) => {
+    await page.getByRole("button", { name: /^Sprint 2/ }).click();
+    await page.getByRole("option", { name: /^Sprint 1/ }).click();
+    await page.getByRole("region", { name: "Sprint 1" }).waitFor();
+    await away(page);
+  },
+  "sprints-menu": async (page: Page) => {
+    await page.getByRole("button", { name: "More actions for Sprint 2" }).click();
+    await page.getByRole("menu").waitFor();
+    await away(page);
+  },
+  "sprints-new": async (page: Page) => {
+    await page.getByRole("button", { name: "New sprint" }).click();
+    await page.getByRole("dialog", { name: "New sprint" }).waitFor();
+    await away(page);
+  },
+  "sprints-edit": async (page: Page) => {
+    await sprintMenuItem(page, "Edit sprint");
+    await page.getByRole("dialog", { name: "Edit Sprint 2" }).waitFor();
+    await away(page);
+  },
+  "sprints-complete": async (page: Page) => {
+    await sprintMenuItem(page, "Complete sprint");
+    await page.getByRole("dialog", { name: "Complete Sprint 2" }).waitFor();
+    await away(page);
+  },
+  "sprints-delete": async (page: Page) => {
+    await sprintMenuItem(page, "Delete sprint");
+    await page.getByRole("dialog", { name: "Delete Sprint 2" }).waitFor();
+    await away(page);
+  },
+  "sprints-add": async (page: Page) => {
+    await sprintMenuItem(page, "Add tasks");
+    await page.getByRole("dialog", { name: "Add tasks to Sprint 2" }).waitFor();
+    await away(page);
+  },
+} satisfies Record<string, (page: Page) => Promise<void>>;
+
 /** Interactions run identically in both apps before a capture. */
 export const ACTIONS: Record<NonNullable<Capture["action"]>, (page: Page) => Promise<void>> = {
   ...PLACE_ACTIONS,
@@ -389,6 +447,7 @@ export const ACTIONS: Record<NonNullable<Capture["action"]>, (page: Page) => Pro
   ...DETAIL_ACTIONS,
   ...FILE_ACTIONS,
   ...NOTE_ACTIONS,
+  ...SPRINT_ACTIONS,
   // Phase 9: a Profile field edited, so the save bar shows.
   "settings-edit-name": async (page) => {
     const name = page.locator(".zt-settings-body").getByRole("textbox", { name: "Name" });

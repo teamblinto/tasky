@@ -6,12 +6,14 @@
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
-import { asStatusList, taskFromRow, type SprintLite, type Status, type Task } from "../lib/tasks.ts";
+import { asStatusList, taskFromRow, type Status, type Task } from "../lib/tasks.ts";
 import type { TaskDetail } from "../lib/taskDetail.ts";
 import type { WorkSchedule } from "../lib/estimates.ts";
 import type { NoteView } from "../lib/notes.ts";
 import { fileUrl, normalizeEmail, personalOf, wsSettingsOf, type WsSettings } from "../lib/settings.ts";
 import { canAccessProject, canSeePlace, loadAccessData, type AccessRow, type MemberCtx, type Role } from "./policy.ts";
+import type { Sprint } from "../lib/sprints.ts";
+import { loadSprints, sprintTimeFor } from "./sprints.ts";
 
 /** An active person. `name`, `title` and `image` are their own Profile settings over the account's. */
 export type PersonView = { id: string; name: string; image: string | null; role: Role; email?: string; title?: string; dept?: string };
@@ -60,8 +62,10 @@ export type Snapshot = {
    * shared one is read by link (GET /api/w/:ws/notes/:id).
    */
   notes: Record<string, NoteView>;
-  /** The workspace's sprints (read by everyone; no done stats, security.md F21). */
-  sprints: (SprintLite & { name: string })[];
+  /** The workspace's sprints (read by everyone; done stats for the owner only, security.md F21). */
+  sprints: Sprint[];
+  /** Sprint capacity for the people in `people` (Phase 12): days off (O14, D5) and own hours a day in minutes (null: the Work schedule's). */
+  sprintTime: { daysOff: Record<string, string[]>; ownMinutes: Record<string, number | null> };
   /**
    * Client only, never sent in the snapshot: task details read when a task
    * opens (GET /api/w/:ws/tasks/:id), kept by task id (lib/taskDetail.ts).
@@ -90,6 +94,7 @@ export const TASK_COLUMNS = {
   outOfSprint: schema.tasks.outOfSprint,
   outcome: schema.tasks.outcome,
   completedAt: schema.tasks.completedAt,
+  pmEstimate: schema.tasks.pmEstimate,
 };
 
 /** Live tasks of `projectIds` (optionally only `ids`), keyed by id. The caller passes visible projects only. */
@@ -315,13 +320,7 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?
   const settings = (ws.settings ?? {}) as { company?: unknown };
   const tasks = opts.tasks === false ? {} : await loadTasks(db, ctx.workspaceId, projects.map((p) => p.id));
   const notes = opts.notes === false ? {} : await loadNotes(db, ctx, visible);
-  const sprints = (
-    await db
-      .select({ id: schema.sprints.id, name: schema.sprints.name, status: schema.sprints.status, start: schema.sprints.start, end: schema.sprints.end })
-      .from(schema.sprints)
-      .where(eq(schema.sprints.workspaceId, ctx.workspaceId))
-      .orderBy(asc(schema.sprints.createdAt))
-  ).map((r) => ({ id: r.id, name: r.name, status: r.status, start: r.start ?? "", end: r.end ?? "" }));
+  const sprints = await loadSprints(db, ctx);
   const minePersonal = personalOf(mine.m.profile, { name: mine.u.name, title: mine.m.title });
   return {
     // The account's own picture (Google); an uploaded one is in membership.profile.avatar (and in `people`).
@@ -360,5 +359,6 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?
     tasks,
     notes,
     sprints,
+    sprintTime: sprintTimeFor(stored, people.map((p) => p.id)),
   };
 }

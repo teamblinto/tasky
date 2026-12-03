@@ -10,6 +10,7 @@ import { estimateMinutes, formatDuration, parseDurationMinutes, parseEstimateInp
 import { attachmentKind, fileSizeLabel, fileUrl } from "@/lib/files";
 import { docName } from "@/lib/docNames";
 import { createId } from "@/lib/ids";
+import { sprintMutation } from "@/lib/sprintMutations";
 import { repeatDraft, repeatLong, repeatShort } from "@/lib/repeat";
 import { isRichTextEmpty, toRichHtml } from "@/lib/richText";
 import type { TaskContext } from "@/lib/selectors/tasks";
@@ -639,8 +640,7 @@ export function detailValues(
           filled: !!sprintValue || !!current,
           options: active ? [{ id: active.id, name: active.name }, { id: OUT_OF_SPRINT, name: "Out of sprint" }] : [],
           canEdit: !!active,
-          // Moving a task into or out of the sprint is Phase 12 (Sprints); differences.md #29.
-          set: () => undefined,
+          set: (value: string) => d.mutate(sprintMutation("task.setSprint", { id, sprint: value })),
         };
   const isSub = !!task.parent && !!server.tasks[task.parent];
   const outcome =

@@ -447,3 +447,13 @@ export function canMember(actor: Actor, action: MemberAction, target: { role: Ro
   if (action === "invite") return target === null;
   return !!target && target.role !== "owner";
 }
+
+/**
+ * Sprints (security.md §5; sprints.js:830 sprintChangesAllowed): everyone
+ * reads them; owners and managers create, edit, start, complete and delete
+ * them. Moving a task between sprints is a task edit (canTask "edit").
+ */
+export const sprintChangesAllowed = (role: Role) => role === "owner" || role === "manager";
+
+/** A completed sprint's record (`done_stats`, the Sprint overview) is the owner's (sprints.js:661; security.md F21, D5). */
+export const canSeeSprintStats = (role: Role) => role === "owner";

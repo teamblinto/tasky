@@ -40,6 +40,17 @@ export type Capture = {
 };
 
 export type CaptureAction =
+  // Phase 12: sprints.
+  | "sprints-team"
+  | "sprints-overview"
+  | "sprints-picker"
+  | "sprints-previous"
+  | "sprints-menu"
+  | "sprints-new"
+  | "sprints-edit"
+  | "sprints-complete"
+  | "sprints-delete"
+  | "sprints-add"
   // Phase 9: Settings.
   | "settings-edit-name"
   | "settings-teams-tab"
@@ -342,7 +353,44 @@ export const CAPTURES: Capture[] = [
   ...fileStates(),
   ...noteStates(),
   ...settingsStates(),
+  ...sprintStates(),
 ];
+
+/**
+ * Phase 12: Sidebar → Sprints on the seed (Sprint 2 active, Sprint 3
+ * planned, Sprint 1 completed), every role × viewport: My tasks, Team, the
+ * owner's Sprint overview, the picker and ⋯ menu, and each sprint dialog.
+ * Members and guests get only "Add tasks" in the menu.
+ */
+function sprintStates(): Capture[] {
+  const row = (state: string, extra: Partial<Capture> = {}): Capture => ({
+    id: "sprints",
+    phase: 12,
+    route: { prototype: "/noor-studio/sprints", app: "/noor-studio/sprints" },
+    roles: ALL_ROLES,
+    viewports: ALL_VIEWPORTS,
+    state,
+    fixture: "seed",
+    waitForText: "My tasks",
+    regions: [CONTENT],
+    ...extra,
+  });
+  const dialog = (name: string) => [CONTENT, `[role="dialog"][aria-label="${name}"]`];
+  return [
+    row("default"),
+    row("team", { action: "sprints-team" }),
+    row("overview", { roles: ["owner"], action: "sprints-overview" }),
+    row("picker", { action: "sprints-picker" }),
+    // A completed sprint's recorded counts are the owner's (differences.md #70).
+    row("previous", { roles: ["owner"], action: "sprints-previous" }),
+    row("menu", { action: "sprints-menu" }),
+    row("new", { roles: STAFF, action: "sprints-new", regions: dialog("New sprint") }),
+    row("edit", { roles: STAFF, action: "sprints-edit", regions: dialog("Edit Sprint 2") }),
+    row("complete", { roles: STAFF, action: "sprints-complete", regions: dialog("Complete Sprint 2") }),
+    row("delete", { roles: STAFF, action: "sprints-delete", regions: dialog("Delete Sprint 2") }),
+    row("add-tasks", { action: "sprints-add", regions: dialog("Add tasks to Sprint 2") }),
+  ];
+}
 
 /**
  * Phase 9: Settings on the seed, every in-scope tab × role × viewport. A
