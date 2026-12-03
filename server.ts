@@ -4,13 +4,17 @@ import { closePool, getPool } from "./db/client.ts";
 import { createCollab } from "./server/collab/server.ts";
 import { setPublisher } from "./server/events.ts";
 import { handleHealth, waitForDatabase } from "./server/health.ts";
+import { contentSecurityPolicy, cspHeaderName, FIXED_HEADERS } from "./server/headers.ts";
 import { startJobs, stopJobs } from "./server/jobs/runner.ts";
-import { logLine, logRequests, pathOnly } from "./server/log.ts";
+import { logLine, logRequests, pathOnly, redactConsole } from "./server/log.ts";
 import { endAllStreams, handleEvents, publishToBus } from "./server/sse.ts";
 
 // The one entry point (architecture.md §2.1): Next, the health checks,
 // /api/events (SSE) and the collaboration WebSocket (/api/collab), all on
 // one port. Spike S1 (architecture.md §16) proved the upgrade routing below.
+
+// Before anything can print: what libraries log is scrubbed too (security.md §8.12).
+redactConsole();
 
 const dev = process.env.NODE_ENV !== "production";
 const port = Number.parseInt(process.env.PORT || "3000", 10);
@@ -37,6 +41,9 @@ setPublisher(publishToBus);
 server.on("request", (req, res) => {
   logRequests(req, res);
   const path = pathOnly(req.url);
+  // security.md §8.8 on every response; pages get their nonce policy from proxy.ts.
+  for (const [name, value] of Object.entries(FIXED_HEADERS)) res.setHeader(name, value);
+  if (path.startsWith("/api/")) res.setHeader(cspHeaderName(), contentSecurityPolicy());
   const work = path === "/api/events" ? handleEvents(req, res) : handleHealth(req, res, path, pool).then((handled) => (handled ? undefined : handle(req, res)));
   void work
     .catch((error: unknown) => {

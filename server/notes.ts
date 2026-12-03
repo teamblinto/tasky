@@ -343,6 +343,11 @@ const noteCloseEmpty = defineMutation({
     const mayDelete = n.kind === "personal" || n.ownerId === ctx.userId || isManager(ctx);
     const deleted = closeEmptyDecision({ title: n.title, html: live ? live.html : n.bodyHtml, otherConnections: live?.connections ?? 0, mayDelete, isEmpty: isRichTextEmpty });
     if (!deleted) return { notes: [view(n, data, ctx)], removed: [], deleted };
+    // Its files can't come back: marked deleted with no batch, trash-purge removes their objects (as purgeEntries).
+    await tx
+      .update(schema.files)
+      .set({ deletedAt: new Date(), deletedBatch: null })
+      .where(and(eq(schema.files.workspaceId, ctx.workspaceId), eq(schema.files.ownerType, "note"), eq(schema.files.ownerId, n.id), isNull(schema.files.deletedAt)));
     await tx.delete(schema.notes).where(eq(schema.notes.id, n.id));
     emitNote(emit, n, "del");
     return { notes: [], removed: [n.id], deleted };

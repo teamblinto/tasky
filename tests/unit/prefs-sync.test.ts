@@ -3,11 +3,12 @@
 // per pause, only the keys that changed, the rest on leaving.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PREF_KEYS } from "@/lib/settings";
+import { TIME_VIEWS_UI } from "@/lib/selectors/timeViews";
 import { layoutFromPrefs, PREF_UI, startPrefsSync } from "@/ui/shell/prefsSync";
 import type { UiState } from "@/ui/shell/viewModel";
 
 function fakeStore(ui: Partial<UiState>) {
-  let view = { ui: { collapsed: false, closed: {}, showDone: false, mtQuery: "", projectTabs: {} } as unknown as UiState };
+  let view = { ui: { collapsed: false, closed: {}, showDone: false, mtQuery: "", projectTabs: {}, tv: TIME_VIEWS_UI } as unknown as UiState };
   view = { ui: { ...view.ui, ...ui } };
   const subs = new Set<() => void>();
   return {

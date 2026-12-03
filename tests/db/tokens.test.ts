@@ -11,7 +11,7 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { makeSignature } from "better-auth/crypto";
 import { and, eq } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { closePool, getDb } from "@/db/client";
 import * as schema from "@/db/schema";
 import { deleteWorkspace, insertRows } from "@/db/seed/db";
@@ -216,10 +216,16 @@ describe.skipIf(!hasDb)("Phase 15: API tokens", () => {
 
     it("rate limits: 120 a minute per token, 20 failed lookups per IP", async () => {
       const { token } = await createToken(MEMBER);
-      for (let i = 0; i < 120; i++) expect((await getInbox(bearer(token))).status, `call ${i + 1}`).toBe(200);
-      const limited = await getInbox(bearer(token));
-      expect(limited.status).toBe(429);
-      expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
+      // The bucket refills 2 a second: hold the clock so the 120 calls take no time.
+      const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now());
+      try {
+        for (let i = 0; i < 120; i++) expect((await getInbox(bearer(token))).status, `call ${i + 1}`).toBe(200);
+        const limited = await getInbox(bearer(token));
+        expect(limited.status).toBe(429);
+        expect(Number(limited.headers.get("retry-after"))).toBeGreaterThan(0);
+      } finally {
+        clock.mockRestore();
+      }
 
       const ip = "203.0.113.9";
       for (let i = 0; i < 20; i++) expect((await getInbox(bearer(`tsk_${String(i).padStart(32, "0")}`, ip))).status).toBe(401);

@@ -18,7 +18,7 @@ import { HocuspocusProvider } from "@hocuspocus/provider";
 import { makeSignature } from "better-auth/crypto";
 import { eq } from "drizzle-orm";
 import * as Y from "yjs";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { closePool, getDb } from "@/db/client";
 import * as schema from "@/db/schema";
 import { deleteWorkspace, insertRows } from "@/db/seed/db";
@@ -39,7 +39,7 @@ Object.assign(process.env, {
 
 const { getAuth } = await import("@/server/auth");
 const { setPublisher } = await import("@/server/events");
-const { createCollab, CLOSE } = await import("@/server/collab/server");
+const { createCollab, CLOSE, LIMITS } = await import("@/server/collab/server");
 const { docName } = await import("@/lib/docNames");
 const { deriveFromUpdate, DOC_FIELD } = await import("@/server/collab/richdoc");
 const mutationRoute = await import("@/app/api/w/[ws]/m/[name]/route");
@@ -190,6 +190,25 @@ describe.skipIf(!hasDb)("Phase 8: the collaboration server (S3, SEC-10…15)", (
     expect(await upgradeStatus(inst, { origin: ORIGIN })).toBe(401);
     expect(await upgradeStatus(inst, { origin: ORIGIN, cookie: "better-auth.session_token=forged" })).toBe(401);
     expect(await upgradeStatus(inst, { origin: ORIGIN, cookie: cookies[OWNER] })).toBe(101);
+  });
+
+  it("§6.3: connects per user are rate limited (30 at once, then 1 a second)", async () => {
+    // The clock holds still so the bucket doesn't refill; each socket closes before the next (the 10-socket cap is separate).
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      for (let i = 0; i < LIMITS.connectBurst; i++) {
+        expect(await upgradeStatus(inst, { origin: ORIGIN, cookie: cookies[OWNER] }), `connect ${i + 1}`).toBe(101);
+        await wait(10);
+      }
+      expect(await upgradeStatus(inst, { origin: ORIGIN, cookie: cookies[OWNER] })).toBe(429);
+      // Someone else isn't affected.
+      expect(await upgradeStatus(inst, { origin: ORIGIN, cookie: cookies[MANAGER] })).toBe(101);
+      clock.mockReturnValue(now + 2_000);
+      expect(await upgradeStatus(inst, { origin: ORIGIN, cookie: cookies[OWNER] })).toBe(101);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("loads a row's first state from its stored HTML and writes state, HTML and text in one store", async () => {
@@ -473,11 +492,17 @@ describe.skipIf(!hasDb)("Phase 8: the collaboration server (S3, SEC-10…15)", (
     other.provider.destroy();
     const titled = await call(OWNER, "note.closeEmpty", { id: "zzemptynot" });
     expect(titled.body.result?.deleted).toBe(false);
+    // An image put in earlier and since removed from the text: its file row is still live.
+    await db().insert(schema.files).values({ id: "zzemptyfil", workspaceId: WS, key: `ws/${WS}/zzemptyfil`, name: "a.png", size: 1, mime: "image/png", ownerType: "note", ownerId: "zzemptynot", inline: true });
     // Empty title, nobody connected (the last socket's close is waited for): deleted outright.
     expect((await call(OWNER, "note.update", { id: "zzemptynot", patch: { title: "" } })).status).toBe(200);
     const gone = await call(OWNER, "note.closeEmpty", { id: "zzemptynot" });
     expect(gone.body.result?.deleted).toBe(true);
     expect(await noteRow("zzemptynot")).toBeUndefined();
+    // Its files go with it: marked deleted with no batch, so trash-purge removes the bucket objects.
+    const [file] = await db().select().from(schema.files).where(eq(schema.files.id, "zzemptyfil"));
+    expect(file.deletedAt).not.toBeNull();
+    expect(file.deletedBatch).toBeNull();
     // Someone else's note: refused as missing (its id isn't confirmed).
     expect((await call(MEMBER, "note.closeEmpty", { id: OWN_NOTE })).status).toBe(404);
   });

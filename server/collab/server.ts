@@ -224,6 +224,18 @@ export async function createCollab(options: CollabOptions = {}): Promise<Collab>
   const origin = options.origin ?? appOrigin;
   const entries = new Map<Connection<CollabContext>, Entry>();
   const sockets = new Map<string, Set<Peer>>();
+  // Connects per user, a token bucket (security.md §6.3): a reconnect loop gets 429, not a session lookup a time.
+  // shortcut: per process, like the API limits; with more than one instance, move it to Postgres or Redis.
+  const connects = new Map<string, { left: number; at: number }>();
+  const allowConnect = (userId: string, now = Date.now()) => {
+    const b = connects.get(userId) ?? { left: LIMITS.connectBurst, at: now };
+    b.left = Math.min(LIMITS.connectBurst, b.left + ((now - b.at) / 1000) * LIMITS.connectsPerSecond);
+    b.at = now;
+    connects.set(userId, b);
+    if (b.left < 1) return false;
+    b.left -= 1;
+    return true;
+  };
   const inflight = new Set<Promise<void>>();
   let accepting = true;
 
@@ -445,7 +457,7 @@ export async function createCollab(options: CollabOptions = {}): Promise<Collab>
         if (request.headers.get("origin") !== origin()) return new Response("forbidden", { status: 403 });
         const info = await getSessionInfo(request.headers).catch(() => null);
         if (!info) return new Response("unauthenticated", { status: 401 });
-        if ((sockets.get(info.user.id)?.size ?? 0) >= LIMITS.socketsPerUser) return new Response("too many", { status: 429 });
+        if ((sockets.get(info.user.id)?.size ?? 0) >= LIMITS.socketsPerUser || !allowConnect(info.user.id)) return new Response("too many", { status: 429 });
         const colors = caretColors(info.user.email);
         const context: CollabContext = { userId: info.user.id, sessionId: info.sessionId, name: caretName(info.user.name), ...colors };
         return { context };

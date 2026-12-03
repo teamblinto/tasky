@@ -61,16 +61,14 @@ for (const app of APPS) {
       await expect(complete.getByRole("radiogroup", { name: "Move unfinished tasks to" })).toContainText("Sprint 3");
       await complete.getByRole("button", { name: "Complete sprint" }).click();
       await expect(complete).toBeHidden();
-      // The page shows Sprint 3 now (no active sprint: the next planned one), with them in it.
-      await expect(page.getByRole("region", { name: "Sprint 3" })).toBeVisible();
-      await expect(doneLine(page, "Sprint 3")).toHaveText(`${done3} of ${total3 + total - finished} done`);
-      // Sprint 2 is under Previous, with what was finished.
-      await page.getByRole("button", { name: /^Sprint 3/ }).click();
-      await page.getByRole("option", { name: /^Sprint 2/ }).click();
-      // Its record counts what it had when completed.
+      // The page stays on Sprint 2, now completed; its record counts what it had when completed.
+      await expect(page.getByRole("button", { name: /^Sprint 2/ })).toContainText("Completed");
       await expect(doneLine(page, "Sprint 2")).toHaveText(`${finished} of ${total} done`);
+      // Sprint 3 has the unfinished tasks.
       await page.getByRole("button", { name: /^Sprint 2/ }).click();
       await page.getByRole("option", { name: /^Sprint 3/ }).click();
+      await expect(page.getByRole("region", { name: "Sprint 3" })).toBeVisible();
+      await expect(doneLine(page, "Sprint 3")).toHaveText(`${done3} of ${total3 + total - finished} done`);
 
       // Start it.
       await page.getByRole("button", { name: "Start sprint" }).click();

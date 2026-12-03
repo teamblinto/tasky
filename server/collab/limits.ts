@@ -12,6 +12,9 @@ export const LIMITS = {
   burst: 60,
   perSecond: 20,
   socketsPerUser: 10,
+  /** New sockets per user: a burst, then this many a second (a reconnect loop, many tabs reloading). */
+  connectBurst: 30,
+  connectsPerSecond: 1,
   docsPerUser: 20,
   recheckMs: 5 * 60_000,
 };

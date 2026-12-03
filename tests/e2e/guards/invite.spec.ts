@@ -21,7 +21,8 @@ function database() {
 /** "Continue with Google", then Google's redirect back with this profile (as tests/e2e/guards/auth.spec.ts). */
 async function googleSignIn(request: APIRequestContext, base: string, claims: Record<string, unknown>) {
   const start = await request.post(`${base}/api/auth/sign-in/social`, {
-    headers: { origin: PROD_ORIGIN },
+    // Its own client IP: Better Auth allows 3 sign-ins per 10 s per IP, and auth.spec.ts signs in 3 times just before.
+    headers: { origin: PROD_ORIGIN, "x-forwarded-for": "198.51.100.17" },
     data: { provider: "google", callbackURL: "/" },
   });
   expect(start.status()).toBe(200);

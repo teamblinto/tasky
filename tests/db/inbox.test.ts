@@ -204,7 +204,12 @@ describe.skipIf(!hasDb)("Phase 10: Inbox", () => {
       const since = await maxSeq();
       expect((await call(OWNER, "task.move", { id: DEV, projectId: campaign })).status).toBe(200);
       const rows = await madeSince(since);
-      expect(rows.filter((r) => r.recipientId === MANAGER).map((r) => r.parts)).toEqual([{ pre: "changed status to ", hl: "To Do", post: "" }]);
+      // DEV and its In Progress subtask "Build responsive layouts" both reset (each moved task notifies, TM:1339-1357).
+      const mine = rows.filter((r) => r.recipientId === MANAGER).sort((x, y) => x.taskId!.localeCompare(y.taskId!));
+      expect(mine.map((r) => [r.taskId, r.parts])).toEqual([
+        [DEV, { pre: "changed status to ", hl: "To Do", post: "" }],
+        ["x9d4f7ja2n", { pre: "changed status to ", hl: "To Do", post: "" }],
+      ]);
     });
     it("a status-list edit that resets tasks notifies each reset's assignee and manager", async () => {
       await allKinds([MANAGER, MEMBER]);
@@ -261,7 +266,9 @@ describe.skipIf(!hasDb)("Phase 10: Inbox", () => {
         expect(ok, `${r.recipientId} about ${r.taskId}`).toBe(true);
       }
       expect(rows.some((r) => r.recipientId === MEMBER || r.recipientId === MARYAM)).toBe(false);
-      expect(rows.some((r) => r.recipientId === GUEST && r.taskId !== ABOUT)).toBe(false);
+      // The guest keeps Website, so the DEV mention reaches them; Campaign (TEMPLATES) isn't shared with them.
+      expect(rows.some((r) => r.recipientId === GUEST && r.taskId === DEV)).toBe(true);
+      expect(rows.some((r) => r.recipientId === GUEST && r.taskId === TEMPLATES)).toBe(false);
       // After the move to Campaign (not shared with the guest), nothing about ABOUT reaches them.
       expect((await readInbox(GUEST)).body.inbox!.some((x) => x.taskId === ABOUT)).toBe(false);
     });

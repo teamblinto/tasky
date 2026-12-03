@@ -53,10 +53,10 @@ async function saveMember(db: pg.Client): Promise<Saved> {
   return { membership: m.rows[0], access: a.rows };
 }
 async function restoreMember(db: pg.Client, saved: Saved) {
-  // Removal deletes the row (server/members.ts): put it back as it was.
+  // Removal deletes the row (server/members.ts): put it back as it was, its seq (an identity column) included.
   const cols = Object.keys(saved.membership);
   await db.query(
-    `insert into memberships (${cols.map((x) => `"${x}"`).join(", ")}) values (${cols.map((_, i) => `$${i + 1}`).join(", ")}) on conflict do nothing`,
+    `insert into memberships (${cols.map((x) => `"${x}"`).join(", ")}) overriding system value values (${cols.map((_, i) => `$${i + 1}`).join(", ")}) on conflict do nothing`,
     cols.map((x) => saved.membership[x]),
   );
   await db.query("update memberships set role = $3, status = $4 where workspace_id = $1 and user_id = $2", [WS, MEMBER, saved.membership.role, saved.membership.status]);
@@ -123,6 +123,9 @@ test.describe("settings and members (new app only)", () => {
     const owner = await signedIn(browser, APP_URL, "owner", "/settings/team");
     const member = await signedIn(browser, APP_URL, "member", `/tasks/${TASK}`);
     try {
+      // The first load's socket must be up before listening: the reload closes it, and Playwright
+      // never reports a close for a socket of the page it left, so it would look open forever.
+      await expect(member.page.locator("#zt-desc")).toHaveAttribute("data-collab-state", "synced", { timeout: 15_000 });
       // The collaboration sockets the member's page opens (/api/collab, ui/editor/collab.ts).
       const sockets: import("@playwright/test").WebSocket[] = [];
       member.page.on("websocket", (ws) => sockets.push(ws));
