@@ -158,7 +158,18 @@ export type CaptureAction =
   // Phase 14: the header search.
   | "search-results"
   | "search-empty"
-  | "search-note";
+  | "search-note"
+  // Phase 15: Settings → Imports / Exports and Tasky API.
+  | "imports-sources"
+  | "imports-clickup"
+  | "imports-spreadsheet"
+  | "imports-toast"
+  | "imports-export"
+  | "imports-export-location"
+  | "api-create"
+  | "api-token-shown"
+  | "api-token-list"
+  | "api-revoke";
 
 const ALL_ROLES: Persona[] = ["owner", "manager", "member", "guest"];
 const STAFF: Persona[] = ["owner", "manager"];
@@ -397,6 +408,7 @@ export const CAPTURES: Capture[] = [
   ...trashStates(),
   ...timeStates(),
   ...searchStates(),
+  ...integrationStates(),
 ];
 
 /**
@@ -767,4 +779,43 @@ function searchStates(): Capture[] {
     action,
   });
   return [row("search-results"), row("search-empty"), row("search-note")];
+}
+
+/**
+ * Phase 15: Settings → Imports / Exports and Tasky API on the seed, every
+ * role. Members and guests can't open Imports / Exports, and guests can't
+ * open Tasky API: both apps show Profile there (shownTab). The seed has the
+ * import and export History and no tokens. Then every dialog, the Location
+ * menu, the imports' "available in the full version" toast, and the token
+ * shown once, listed and being revoked (these create a token: `mutates`).
+ */
+function integrationStates(): Capture[] {
+  const NOT_GUEST: Persona[] = ["owner", "manager", "member"];
+  const row = (tab: "imports" | "api", state: string, extra: Partial<Capture> = {}): Capture => ({
+    id: `settings-${tab}`,
+    phase: 15,
+    route: { prototype: `/noor-studio/settings/${tab}`, app: `/noor-studio/settings/${tab}` },
+    roles: ALL_ROLES,
+    viewports: ALL_VIEWPORTS,
+    state,
+    fixture: "seed",
+    waitForText: "My settings",
+    regions: [CONTENT],
+    ...extra,
+  });
+  const inDialog = (name: string, ...more: string[]) => [CONTENT, `[role="dialog"][aria-label="${name}"]`, ...more];
+  return [
+    row("imports", "default"),
+    row("imports", "sources", { roles: STAFF, action: "imports-sources" }),
+    row("imports", "clickup", { roles: STAFF, action: "imports-clickup", regions: inDialog("Connect your ClickUp workspace") }),
+    row("imports", "spreadsheet", { roles: STAFF, action: "imports-spreadsheet", regions: inDialog("Import from a spreadsheet") }),
+    row("imports", "toast", { roles: STAFF, action: "imports-toast", regions: [".zt-undo-toast"] }),
+    row("imports", "export", { roles: STAFF, action: "imports-export", regions: inDialog("Export workspace data") }),
+    row("imports", "export-location", { roles: STAFF, action: "imports-export-location", regions: inDialog("Export workspace data", '[role="menu"][aria-label="Choose locations"]') }),
+    row("api", "default"),
+    row("api", "create", { roles: NOT_GUEST, action: "api-create", regions: inDialog("Create API token") }),
+    row("api", "token-shown", { roles: NOT_GUEST, action: "api-token-shown", regions: inDialog("Copy your API token"), mutates: true }),
+    row("api", "list", { roles: NOT_GUEST, action: "api-token-list", mutates: true }),
+    row("api", "revoke", { roles: NOT_GUEST, action: "api-revoke", regions: inDialog("Revoke token?"), mutates: true }),
+  ];
 }

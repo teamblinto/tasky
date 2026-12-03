@@ -5,12 +5,13 @@
 // §7.4). Read-only (SEC-9).
 import { getDb } from "@/db/client";
 import { readSharedNote } from "@/server/notes";
-import { HttpError, requireMember } from "@/server/policy";
+import { HttpError } from "@/server/policy";
+import { requireReader } from "@/server/apiTokens";
 
 export async function GET(request: Request, ctx: RouteContext<"/api/w/[ws]/notes/[id]">): Promise<Response> {
   const { ws, id } = await ctx.params;
   try {
-    const member = await requireMember(request.headers, ws);
+    const member = await requireReader(request, ws);
     const owner = new URL(request.url).searchParams.get("owner") ?? "";
     if (!id || id.length > 64 || !owner || owner.length > 64) throw new HttpError(404, "not_found");
     const result = await readSharedNote(getDb(), member, id, owner);

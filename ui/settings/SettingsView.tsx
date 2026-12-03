@@ -7,6 +7,8 @@
 // The workspace tabs are WorkspaceTabs.tsx, their menus SettingsMenus.tsx.
 import { Fragment, useEffect, useRef, useState } from "react";
 import { InfoTip } from "@/ui/InfoTip";
+import { ApiTokensSection } from "./ApiTokensSection";
+import { ImportsSection } from "./ImportsSection";
 import type { SettingsVals } from "./settingsValues";
 import { TrashSection } from "./TrashSection";
 import { CompanyTab, DeptsTab, SprintsTab, TasksTab, TeamTab, WorkTab } from "./WorkspaceTabs";
@@ -435,11 +437,8 @@ export function SettingsView({ sg, signOut }: { sg: SettingsVals; signOut: () =>
         {sg.isTeam && <TeamTab sg={sg} />}
         {sg.isSprints && <SprintsTab sg={sg} />}
         {sg.isTrash && <TrashSection t={sg.trash} />}
-        {sg.placeholder && (
-          <div className="flex grow items-center justify-center font-sans text-sm text-[#6B7280]" role="status" data-stub-page={`settings-${sg.tab}`}>
-            This page isn&apos;t available yet.
-          </div>
-        )}
+        {sg.isImports && <ImportsSection im={sg.imports} />}
+        {sg.isApi && <ApiTokensSection a={sg.api} />}
         {sg.showSave && <SaveBar sg={sg} />}
       </div>
     </main>

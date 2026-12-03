@@ -6,13 +6,14 @@
 // a project leaving the places takes its notes). Both are built by the same
 // buildSnapshot without the task slice, so the same policy scopes them.
 // Read-only: no side effects on GET (SEC-9).
-import { HttpError, requireMember } from "@/server/policy";
+import { HttpError } from "@/server/policy";
+import { requireReader } from "@/server/apiTokens";
 import { buildSnapshot } from "@/server/snapshot";
 
 export async function GET(request: Request, ctx: RouteContext<"/api/w/[ws]/snapshot">): Promise<Response> {
   const { ws } = await ctx.params;
   try {
-    const member = await requireMember(request.headers, ws);
+    const member = await requireReader(request, ws);
     const only = new URL(request.url).searchParams.get("only");
     const placesOnly = only === "places";
     const s = await buildSnapshot(member, undefined, { tasks: !placesOnly && only !== "notes", notes: true });

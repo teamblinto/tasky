@@ -2,8 +2,8 @@
 // the tab lists and fallback, Profile, Notifications, Preferences (date and
 // time, sidebar items), Workspaces, and the save bar over the tab's draft.
 // The workspace tabs (General … Team and roles) are workspaceValues.ts';
-// Trash is TrashSection.tsx (Phase 13); Imports / Exports and Tasky API stay
-// a placeholder (Phase 15).
+// Trash is TrashSection.tsx (Phase 13); Imports / Exports and Tasky API are
+// ImportsSection.tsx and ApiTokensSection.tsx (Phase 15).
 import { formatDate, formatTime } from "@/lib/dateFormat";
 import type { Page, SettingsTab, ShellRoute } from "@/lib/routes";
 import { NAV_KEYS, NOTIF_KEYS, personalOf, type NotifKey } from "@/lib/settings";
@@ -11,6 +11,8 @@ import type { Store } from "@/lib/store";
 import type { Snapshot } from "@/server/snapshot";
 import type { UiState } from "@/ui/shell/viewModel";
 import { currentOf, editDraft, isDraftTab, saveError, saveMutation, savedOf, showsSaveBar, tabDirty, type DraftTab, type Saved } from "./settingsModel";
+import type { ApiVals } from "./ApiTokensSection";
+import type { ImportsVals } from "./ImportsSection";
 import type { TrashVals } from "./TrashSection";
 import { seg, sw, workspaceValues } from "./workspaceValues";
 
@@ -226,8 +228,10 @@ export function settingsValues(server: Snapshot, ui: UiState, deps: SettingsDeps
       personName: (uid: string | null) => (uid && server.people.find((p) => p.id === uid)?.name) || "",
       mutate: (m) => deps.store.mutate(m),
     } satisfies TrashVals,
-    /** Imports / Exports and Tasky API: Phase 15. */
-    placeholder: tab === "imports" || tab === "api",
+    isImports: tab === "imports",
+    imports: { slug: server.workspace.slug, prefs: personalOf(server.membership.profile), server } satisfies ImportsVals,
+    isApi: tab === "api",
+    api: { slug: server.workspace.slug, prefs: personalOf(server.membership.profile) } satisfies ApiVals,
     // Profile.
     av,
     name: profile.name,
