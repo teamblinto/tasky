@@ -235,11 +235,11 @@ const trashRestore = defineMutation({
  * Deletes entries for good: their rows (subtasks, comments, time entries,
  * history and follows go by cascade), their files' rows marked deleted for
  * the purge job, and the entries. Trash rows whose task or note went with
- * them (a subtask deleted alone before its parent) go too.
+ * them (a subtask deleted alone before its parent) go too. Emits nothing:
+ * Delete forever and the `trash-purge` job (server/jobs) both run it.
  */
-async function purge(c: Ctx, entries: TrashRow[]): Promise<{ tasks: number; notes: number }> {
-  const { tx, ctx } = c;
-  const now = new Date();
+export async function purgeEntries(tx: Tx, workspaceId: string, entries: TrashRow[], now = new Date()): Promise<{ tasks: number; notes: number }> {
+  const ctx = { workspaceId };
   const taskIds = entries.length
     ? (await tx.select({ id: schema.tasks.id }).from(schema.tasks).where(inArray(schema.tasks.trashId, entries.map((e) => e.id)))).map((t) => t.id)
     : [];
@@ -262,8 +262,13 @@ async function purge(c: Ctx, entries: TrashRow[]): Promise<{ tasks: number; note
   await tx.execute(
     sql`delete from ${schema.trash} t where t.workspace_id = ${ctx.workspaceId} and t.type = 'task' and not exists (select 1 from ${schema.tasks} k where k.trash_id = t.id)`,
   );
-  for (const e of entries) c.emit({ type: "trash", id: e.id, op: "del" }, { userId: ctx.userId });
   return { tasks: taskIds.length, notes: noteIds.length };
+}
+
+async function purge(c: Ctx, entries: TrashRow[]): Promise<{ tasks: number; notes: number }> {
+  const gone = await purgeEntries(c.tx, c.ctx.workspaceId, entries);
+  for (const e of entries) c.emit({ type: "trash", id: e.id, op: "del" }, { userId: c.ctx.userId });
+  return gone;
 }
 
 async function audit(tx: Tx, ctx: MemberCtx, action: string, details: Record<string, unknown>) {

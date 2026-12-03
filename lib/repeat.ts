@@ -77,18 +77,28 @@ function shiftEstimate(estimate: Record<string, unknown>, ms: number): Record<st
  * What completing repeating task `task` on `today` does: `task` is the
  * completed task as it stays, and `copy` (copy mode) the next To Do copy,
  * or null ("reopen" moves the task itself on; a finished repeat just stops).
- * Returns null when the task doesn't repeat.
+ * Returns null when the task doesn't repeat. `catchUp` (the "on schedule"
+ * job, TM:427-481): missed periods count as done and only the first
+ * occurrence from `today` on is made; "reopen" keeps the task's status.
  */
-export function nextOccurrence<T extends Repeatable>(task: T, today: string): { task: T & { lastDone?: string }; copy: T | null } | null {
+export function nextOccurrence<T extends Repeatable>(task: T, today: string, catchUp = false): { task: T & { lastDone?: string }; copy: T | null } | null {
   const rule = normalizeRepeat(task.repeat);
   if (!rule) return null;
   const ended = (done: number, date: string) => (rule.ends === "count" && done >= (Number(rule.count) || 1)) || (rule.ends === "date" && !!rule.endDate && date > rule.endDate);
   const from = task.due || today;
-  const done = rule.done || 0;
-  const x = nextRepeat(from, rule);
-  const rp: RepeatRule = x.at ? { ...rule, day: x.day, at: x.at } : rule;
-  const date = x.date;
+  let done = rule.done || 0;
+  const step = (due: string, r: RepeatRule) => {
+    const x = nextRepeat(due, r);
+    return { date: x.date, rp: x.at ? { ...r, day: x.day, at: x.at } : r };
+  };
+  let { date, rp } = step(from, rule);
   if (ended(done, date)) return { task: { ...task, repeat: null }, copy: null };
+  for (let guard = 0; catchUp && date < today && guard < 1000; guard++) {
+    const s = step(date, rp);
+    if (ended(done + 1, s.date)) break;
+    ({ date, rp } = s);
+    done++;
+  }
   const next: RepeatRule = { ...rp, done: done + 1 };
   const more = (next.ends !== "count" || next.done < (Number(next.count) || 1)) && (next.ends !== "date" || !next.endDate || nextRepeat(date, next).date <= next.endDate);
   const shift = Date.parse(`${date}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`);
@@ -100,7 +110,7 @@ export function nextOccurrence<T extends Repeatable>(task: T, today: string): { 
     repeat: more ? next : null,
     completedAt: "",
   };
-  if (rule.mode === "reopen") return { task: { ...task, ...moved, lastDone: today }, copy: null };
+  if (rule.mode === "reopen") return { task: { ...task, ...moved, ...(catchUp ? { status: task.status } : { lastDone: today }) }, copy: null };
   return { task: { ...task, repeat: null }, copy: { ...task, ...moved } };
 }
 
