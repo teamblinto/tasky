@@ -102,6 +102,37 @@ export const MASKS: Mask[] = [
     reason: "avatar-url",
     note: "People's photos in the Share dialog: demo SVGs in the prototype, Google photos (none in the seed, so initials) in the new app (differences.md #3).",
   },
+  // Phase 9 D: people's pictures on Team and roles, its Teams sub-tab and pickers, and Sprints' part-time list.
+  // A guest gets no emails (security.md F2), so the new app colours a guest's initials by user id, not by
+  // email as the prototype did (differences.md #49); the same masks cover that.
+  ...["settings-team", "settings-member-menu"].map(
+    (capture): Mask => ({
+      capture,
+      selector: ".zt-member-row > span:first-child > span:first-child",
+      reason: "avatar-url",
+      note: "Members' pictures: demo SVGs in the prototype, Google photos (none in the seed, so initials) in the new app (differences.md #3, #49).",
+    }),
+  ),
+  ...["settings-team-teams", "settings-team-menu", "settings-team-pick"].map(
+    (capture): Mask => ({
+      capture,
+      selector: '.zt-team-card span[class*="[width:28px]"][class*="[border-radius:50%]"]',
+      reason: "avatar-url",
+      note: "Team members' pictures: demo SVGs in the prototype, Google photos (none in the seed, so initials) in the new app (differences.md #3, #49).",
+    }),
+  ),
+  {
+    capture: "settings-team-pick",
+    selector: '[role="dialog"][aria-label="Add people"] [role="option"] > span:nth-child(2)',
+    reason: "avatar-url",
+    note: "People's pictures in the Add people picker: demo SVGs in the prototype, Google photos (none in the seed, so initials) in the new app (differences.md #3, #49).",
+  },
+  {
+    capture: "settings-sprints",
+    selector: '.zt-settings-body span.rounded-full[aria-hidden="true"]',
+    reason: "avatar-url",
+    note: "Part-time people's pictures on Sprints: demo SVGs in the prototype, Google photos (none in the seed, so initials) in the new app (differences.md #3).",
+  },
   {
     capture: "create-workspace",
     selector: 'section[aria-label="Signed-in account"] img',

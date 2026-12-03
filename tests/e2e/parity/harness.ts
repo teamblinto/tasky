@@ -376,6 +376,12 @@ const NOTE_ACTIONS = {
   },
 } satisfies Record<string, (page: Page) => Promise<void>>;
 
+/** Settings → Team and roles → Teams. */
+async function settingsTeamsTab(page: Page) {
+  await page.locator(".zt-settings-body").getByRole("tab", { name: /^Teams/ }).click();
+  await page.locator(".zt-settings-body").getByRole("tab", { name: /^Teams/, selected: true }).waitFor();
+}
+
 /** Interactions run identically in both apps before a capture. */
 export const ACTIONS: Record<NonNullable<Capture["action"]>, (page: Page) => Promise<void>> = {
   ...PLACE_ACTIONS,
@@ -390,6 +396,47 @@ export const ACTIONS: Record<NonNullable<Capture["action"]>, (page: Page) => Pro
     await name.press("End");
     await page.keyboard.type(" B");
     await page.locator(".zt-settings-savebar").waitFor();
+  },
+  // Phase 9 D: the workspace tabs' sub-tab, menus and pickers.
+  "settings-teams-tab": async (page) => {
+    await settingsTeamsTab(page);
+    await away(page);
+  },
+  "settings-member-menu": async (page) => {
+    // The first person after the owner's row.
+    await page.locator(".zt-settings-body .zt-member-row").getByRole("button", { name: /^Options for / }).first().click();
+    await page.getByRole("menu", { name: "Member options" }).waitFor();
+    await away(page);
+  },
+  "settings-dept-menu": async (page) => {
+    await page.locator(".zt-settings-body").getByRole("button", { name: "Options for Development" }).click();
+    await page.getByRole("menu", { name: "Department options" }).waitFor();
+    await away(page);
+  },
+  "settings-dept-color": async (page) => {
+    await page.locator(".zt-settings-body").getByRole("button", { name: "Change color" }).first().click();
+    await page.getByRole("dialog", { name: "Department color" }).waitFor();
+    await away(page);
+  },
+  "settings-dept-rename": async (page) => {
+    const name = page.locator(".zt-settings-body").getByRole("textbox", { name: "Department name" }).first();
+    await name.click();
+    await name.press("End");
+    await page.keyboard.type(" Ops");
+    await page.locator(".zt-settings-savebar").waitFor();
+    await away(page);
+  },
+  "settings-team-menu": async (page) => {
+    await settingsTeamsTab(page);
+    await page.locator(".zt-settings-body").getByRole("button", { name: "Options for Studio Team" }).click();
+    await page.getByRole("menu", { name: "Team options" }).waitFor();
+    await away(page);
+  },
+  "settings-team-pick": async (page) => {
+    await settingsTeamsTab(page);
+    await page.locator(".zt-settings-body").getByRole("button", { name: "Add people to Studio Team" }).click();
+    await page.getByRole("dialog", { name: "Add people" }).waitFor();
+    await away(page);
   },
   shortcuts: async (page) => {
     // The keyboard layer attaches in an effect after first paint.

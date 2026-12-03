@@ -1,8 +1,8 @@
 // The Settings page's view values (`sg`, Base:8678-10556 and Model:2792-2847):
 // the tab lists and fallback, Profile, Notifications, Preferences (date and
 // time, sidebar items), Workspaces, and the save bar over the tab's draft.
-// The workspace tabs (General … Team and roles) arrive with package D; until
-// then their bodies are a placeholder.
+// The workspace tabs (General … Team and roles) are workspaceValues.ts';
+// Trash, Imports / Exports and Tasky API stay a placeholder (Phases 13, 15).
 import { formatDate, formatTime } from "@/lib/dateFormat";
 import type { Page, SettingsTab, ShellRoute } from "@/lib/routes";
 import { NAV_KEYS, NOTIF_KEYS, type NotifKey } from "@/lib/settings";
@@ -10,6 +10,7 @@ import type { Store } from "@/lib/store";
 import type { Snapshot } from "@/server/snapshot";
 import type { UiState } from "@/ui/shell/viewModel";
 import { currentOf, editDraft, isDraftTab, saveError, saveMutation, savedOf, showsSaveBar, tabDirty, type DraftTab, type Saved } from "./settingsModel";
+import { seg, sw, workspaceValues } from "./workspaceValues";
 
 type Tab = { id: SettingsTab; label: string; currentStr: "page" | "false"; bg: string; fg: string; weight: number; pick: () => void };
 type Seg = { id: string; label: string; onStr: "true" | "false"; bg: string; shadow: string; weight: number; pick: () => void };
@@ -24,6 +25,14 @@ export type SettingsDeps = {
   createWorkspace: () => void;
   /** Uploads the person's new picture (a 160 px JPEG); its file id, or null. */
   uploadAvatar: (file: File) => Promise<string | null>;
+  /** Uploads the workspace's new logo (a 160 px JPEG); its file id, or null. */
+  uploadLogo: (file: File) => Promise<string | null>;
+  /** The button the open Settings menu came from, and a way to set it. */
+  anchor: HTMLElement | null;
+  setAnchor: (el: HTMLElement) => void;
+  copyText: (text: string) => void;
+  /** The app's address (window.location.origin), and its host. */
+  origin: string;
   host: string;
 };
 
@@ -43,8 +52,6 @@ export function initialsOf(name: string): string {
   return ini;
 }
 
-const seg = (on: boolean) => ({ onStr: (on ? "true" : "false") as "true" | "false", bg: on ? "#FFFFFF" : "transparent", shadow: on ? "0 1px 2px rgba(17, 24, 39, 0.08)" : "none", weight: on ? 600 : 500 });
-const sw = (on: boolean) => ({ onStr: (on ? "true" : "false") as "true" | "false", swBg: on ? "#0091FF" : "#D1D5DB", swJustify: on ? "flex-end" : "flex-start" });
 
 const NOTIF_ROWS: [NotifKey, string, string][] = [
   ["assign", "Assigned to me", "When someone gives you a task."],
@@ -189,7 +196,10 @@ export function settingsValues(server: Snapshot, ui: UiState, deps: SettingsDeps
     deps.store.setUi({ settingsDrafts: next, menu: null });
   };
 
+  const ws = workspaceValues(server, ui, deps, { ini: initialsOf(profile.name), photo });
+
   return {
+    ...ws,
     show,
     tab,
     tabs,
@@ -200,8 +210,14 @@ export function settingsValues(server: Snapshot, ui: UiState, deps: SettingsDeps
     isNotif: tab === "notif",
     isPrefs: tab === "prefs",
     isWorkspaces: tab === "workspaces",
-    /** A tab this phase doesn't build yet (package D's tabs; Trash, Imports and API stay a placeholder in Phase 9). */
-    placeholder: !["profile", "notif", "prefs", "workspaces"].includes(tab),
+    isCompany: tab === "company",
+    isTasks: tab === "tasks",
+    isDepts: tab === "depts",
+    isWork: tab === "work",
+    isSprints: tab === "sprints",
+    isTeam: tab === "team",
+    /** Trash, Imports / Exports and Tasky API: Phases 13 and 15. */
+    placeholder: tab === "trash" || tab === "imports" || tab === "api",
     // Profile.
     av,
     name: profile.name,

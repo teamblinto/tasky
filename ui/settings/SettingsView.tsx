@@ -4,9 +4,11 @@
 // Notifications, Preferences with the Sidebar card, Workspaces) and the
 // floating save bar. Markup and classes are the prototype's; values come
 // from settingsValues.ts. Profile adds a picture upload (differences.md #44).
+// The workspace tabs are WorkspaceTabs.tsx, their menus SettingsMenus.tsx.
 import { Fragment, useEffect, useRef, useState } from "react";
 import { InfoTip } from "@/ui/InfoTip";
 import type { SettingsVals } from "./settingsValues";
+import { CompanyTab, DeptsTab, SprintsTab, TasksTab, TeamTab, WorkTab } from "./WorkspaceTabs";
 
 const NAV_ITEMS: [string, string][] = [
   ["mytasks", "My Tasks"],
@@ -396,7 +398,7 @@ function WorkspacesTab({ sg }: { sg: SettingsVals }) {
   );
 }
 
-export function SettingsView({ sg, signOut, workspaceTabs }: { sg: SettingsVals; signOut: () => void; workspaceTabs?: React.ReactNode }) {
+export function SettingsView({ sg, signOut }: { sg: SettingsVals; signOut: () => void }) {
   if (!sg.show) return null;
   return (
     <main className="zt-page zt-page-settings grow min-h-0 box-border [padding:24px_32px_12px] grid [grid-template-columns:220px_minmax(0,_1fr)] [gap:32px]">
@@ -425,11 +427,17 @@ export function SettingsView({ sg, signOut, workspaceTabs }: { sg: SettingsVals;
         {sg.isPrefs && <PrefsTab sg={sg} />}
         {sg.isNotif && <NotifTab sg={sg} />}
         {sg.isWorkspaces && <WorkspacesTab sg={sg} />}
-        {sg.placeholder && (workspaceTabs ?? (
+        {sg.isTasks && <TasksTab sg={sg} />}
+        {sg.isWork && <WorkTab sg={sg} />}
+        {sg.isCompany && <CompanyTab sg={sg} />}
+        {sg.isDepts && <DeptsTab sg={sg} />}
+        {sg.isTeam && <TeamTab sg={sg} />}
+        {sg.isSprints && <SprintsTab sg={sg} />}
+        {sg.placeholder && (
           <div className="flex grow items-center justify-center font-sans text-sm text-[#6B7280]" role="status" data-stub-page={`settings-${sg.tab}`}>
             This page isn&apos;t available yet.
           </div>
-        ))}
+        )}
         {sg.showSave && <SaveBar sg={sg} />}
       </div>
     </main>

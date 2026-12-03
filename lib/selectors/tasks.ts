@@ -151,7 +151,7 @@ export type Person = [name: string, initials: string, bg: string, fg: string];
 const FORMER: Person = ["Former member", "?", "#F3F4F6", "#6B7280"];
 
 /** A dept colour: a hex is tinted (`tE`); a team colour name is looked up (`hs`). */
-function deptColors(color: string): readonly [string, string, string] {
+export function deptColors(color: string): readonly [string, string, string] {
   if (/^#[0-9a-f]{6}$/i.test(color || "")) {
     const s = parseInt(color.slice(1), 16);
     const rgb = [(s >> 16) & 255, (s >> 8) & 255, s & 255];

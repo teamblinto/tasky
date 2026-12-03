@@ -13,8 +13,8 @@ import {
   type StatusPlaces,
 } from "./tasks.ts";
 
-/** The place whose list is edited: a space, a folder or a project (the prototype's `k`: sp / fd / pj). */
-export type StatusPlace = { type: "space" | "folder" | "project"; id: string };
+/** The place whose list is edited: the workspace (Settings → Tasks, id ""), a space, a folder or a project (the prototype's `k`: gl / sp / fd / pj). */
+export type StatusPlace = { type: "workspace" | "space" | "folder" | "project"; id: string };
 
 /** New statuses' colours, in turn (`wN`). */
 export const NEW_STATUS_COLORS = ["#9CA3AF", "#0091FF", "#F59E0B", "#EF4444", "#22C55E", "#A855F7", "#EC4899", "#14B8A6"] as const;
@@ -22,6 +22,7 @@ export const NEW_STATUS_COLORS = ["#9CA3AF", "#0091FF", "#F59E0B", "#EF4444", "#
 const workspaceList = (p: StatusPlaces) => p.workspaceStatuses ?? DEFAULT_STATUSES;
 
 function lookup(p: StatusPlaces, place: StatusPlace) {
+  if (place.type === "workspace") return { own: workspaceList(p), space: undefined, folder: undefined };
   if (place.type === "space") return { own: p.spaces.find((s) => s.id === place.id)?.statuses ?? null, space: p.spaces.find((s) => s.id === place.id), folder: undefined };
   if (place.type === "folder") {
     const folder = p.folders.find((f) => f.id === place.id);
@@ -34,6 +35,7 @@ function lookup(p: StatusPlaces, place: StatusPlace) {
 
 /** What the place falls back to: the folder's list, the space's, or the workspace's (`DfParent`). */
 export function inheritedStatuses(p: StatusPlaces, place: StatusPlace): Status[] {
+  if (place.type === "workspace") return DEFAULT_STATUSES;
   if (place.type === "space") return workspaceList(p);
   const { space, folder } = lookup(p, place);
   return (place.type === "project" && folder?.statuses) || space?.statuses || workspaceList(p);
@@ -88,7 +90,7 @@ export function statusesToSave(list: readonly Status[], inherit: boolean): Statu
 }
 
 /** The info note (`TN.note`). `name` is the space's, folder's or project's. */
-export function statusEditorNote(type: StatusPlace["type"] | "workspace", name: string): string {
+export function statusEditorNote(type: StatusPlace["type"], name: string): string {
   const first =
     type === "workspace"
       ? "Every space, folder and project uses these statuses, unless it sets its own."
