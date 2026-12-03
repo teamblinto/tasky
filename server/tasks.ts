@@ -63,7 +63,7 @@ export type World = {
   timezone: string;
 };
 
-export async function loadWorld(tx: Tx, ctx: MemberCtx): Promise<World> {
+export async function loadWorld(tx: Tx, ctx: Pick<MemberCtx, "workspaceId">): Promise<World> {
   const data = await loadAccessData(ctx.workspaceId, tx);
   const [ws] = await tx
     .select({ settings: schema.workspaces.settings, statuses: schema.workspaces.statuses, timezone: schema.workspaces.timezone })
@@ -130,7 +130,7 @@ async function projectTree(tx: Tx, ctx: MemberCtx, projectId: string): Promise<R
 }
 
 /** The DB columns for (part of) a store Task. */
-function columns(t: Partial<Task>): Partial<typeof schema.tasks.$inferInsert> {
+export function columns(t: Partial<Task>): Partial<typeof schema.tasks.$inferInsert> {
   const out: Partial<typeof schema.tasks.$inferInsert> = {};
   const nul = (v: string) => (v === "" ? null : v);
   if (t.projectId !== undefined) out.projectId = t.projectId;
@@ -155,7 +155,7 @@ function columns(t: Partial<Task>): Partial<typeof schema.tasks.$inferInsert> {
 }
 
 /** Only the fields that differ. */
-function diff(before: Task, after: Task): Partial<Task> {
+export function diff(before: Task, after: Task): Partial<Task> {
   const out: Record<string, unknown> = {};
   for (const k of Object.keys(after) as (keyof Task)[]) if (JSON.stringify(before[k]) !== JSON.stringify(after[k])) out[k] = after[k];
   return out as Partial<Task>;
@@ -184,8 +184,19 @@ function activityFor(ctx: MemberCtx, before: Task, after: Task, opts: { repeated
   return rows;
 }
 
-async function record(tx: Tx, rows: ActivityRow[]) {
+export async function record(tx: Tx, rows: ActivityRow[]) {
   if (rows.length) await tx.insert(schema.activity).values(rows);
+}
+
+/**
+ * Inserts `copy`, the next time of repeating task `sourceId` (its description,
+ * links, block note and manager estimate go with it), and its "created" line.
+ * Completing a task (task.update) and the `repeats` job (actor null) share it.
+ */
+export async function insertRepeatCopy(tx: Tx, workspaceId: string, sourceId: string, copy: Task, actorId: string | null, at: Date): Promise<void> {
+  const [src] = await tx.select({ descHtml: schema.tasks.descHtml, descText: schema.tasks.descText, links: schema.tasks.links, blockNoteHtml: schema.tasks.blockNoteHtml, pmEstimate: schema.tasks.pmEstimate }).from(schema.tasks).where(eq(schema.tasks.id, sourceId));
+  await tx.insert(schema.tasks).values({ ...(columns(copy) as typeof schema.tasks.$inferInsert), id: copy.id, workspaceId, ...src, createdBy: actorId });
+  await record(tx, [{ id: createId(), workspaceId, taskId: copy.id, actorId, type: "created", from: null, to: { repeat: true }, at }]);
 }
 
 /** The committed rows to hand back (the client merges them, lib/taskMutations.ts mergeTaskResult). */
@@ -329,9 +340,7 @@ const taskUpdate = defineMutation({
     const [parentRow] = after.parent ? await tx.select({ id: schema.tasks.id }).from(schema.tasks).where(and(eq(schema.tasks.id, after.parent), isNull(schema.tasks.deletedAt))) : [];
     const lines = activityFor(ctx, before, after, { repeated, parentLive: !!parentRow, at: now });
     if (copy) {
-      const [src] = await tx.select({ descHtml: schema.tasks.descHtml, descText: schema.tasks.descText, links: schema.tasks.links, blockNoteHtml: schema.tasks.blockNoteHtml, pmEstimate: schema.tasks.pmEstimate }).from(schema.tasks).where(eq(schema.tasks.id, before.id));
-      await tx.insert(schema.tasks).values({ ...(columns(copy) as typeof schema.tasks.$inferInsert), id: copy.id, workspaceId: ctx.workspaceId, ...src, createdBy: ctx.userId });
-      lines.push({ id: createId(), workspaceId: ctx.workspaceId, taskId: copy.id, actorId: ctx.userId, type: "created", from: null, to: { repeat: true }, at: now });
+      await insertRepeatCopy(tx, ctx.workspaceId, before.id, copy, ctx.userId, now);
       emit(ev("task", copy.id, "new"), atProjects(copy.projectId));
     }
     await record(tx, lines);
