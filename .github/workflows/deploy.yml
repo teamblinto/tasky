@@ -4,11 +4,12 @@
 #
 # Everything per environment is in Settings → Environments → <name>:
 #   vars:    DEPLOY_HOST, DEPLOY_USER, DEPLOY_PATH (absolute), APP_HOST
-#            (the public hostname), SEED_ON_DEPLOY ("1": reset the demo seed
-#            workspace on every deploy; never on production)
+#            (the public hostname)
 #   secrets: DEPLOY_SSH_KEY (private key for DEPLOY_USER), DEPLOY_KNOWN_HOSTS
 #            (ssh-keyscan of DEPLOY_HOST), POSTGRES_PASSWORD, S3_SECRET,
-#            BETTER_AUTH_SECRET, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
+#            BETTER_AUTH_SECRET, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET,
+#            CREATOR_EMAILS (comma-separated: who may create a workspace)
+# Deploys keep the data (named volumes) and never seed it.
 # A production deploy is a `production` environment with its own values (and
 # required reviewers), plus a trigger change below.
 # It doesn't wait for CI (ci.yml): a red check doesn't block a test deploy.
@@ -123,9 +124,12 @@ jobs:
       - name: Pull, migrate, start
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          SEED: ${{ vars.SEED_ON_DEPLOY }}
+          CREATORS: ${{ secrets.CREATOR_EMAILS }}
         run: |
-          ssh "$DEPLOY_TARGET" "cd '$DEPLOY_PATH' && GHCR_USER='${{ github.actor }}' SEED='$SEED' bash -s" <<EOF
+          CREATORS=$(printf '%s' "$CREATORS" | tr -d '[:space:]' | tr 'A-Z' 'a-z')
+          # Goes into the script text below, so only email characters are allowed.
+          [[ "$CREATORS" =~ ^[a-z0-9._%+@,-]*$ ]] || { echo "::error::CREATOR_EMAILS has characters an email can't"; exit 1; }
+          ssh "$DEPLOY_TARGET" "cd '$DEPLOY_PATH' && GHCR_USER='${{ github.actor }}' bash -s" <<EOF
           set -euo pipefail
           printf '%s' '$GHCR_TOKEN' | docker login ghcr.io -u "\$GHCR_USER" --password-stdin >/dev/null
           docker compose pull --quiet app
@@ -134,9 +138,9 @@ jobs:
           # Migrations run before the new version takes traffic, never at boot.
           # -T and </dev/null: a run container would otherwise read the rest of this script from stdin.
           docker compose run --rm -T --no-deps app node dist/db/migrate.js </dev/null
-          if [ "\$SEED" = "1" ]; then
-            docker compose run --rm -T --no-deps -e TASKY_ALLOW_SEED=1 app node dist/scripts/db-seed.js fixtures/seed.json --reset </dev/null
-          fi
+          # Only adds: removing an email here doesn't take it off the list.
+          echo "insert into creator_allowlist (email) select distinct e from unnest(string_to_array(:'emails', ',')) e where e <> '' on conflict do nothing;" \
+            | docker compose exec -T db psql -U tasky -d tasky -v ON_ERROR_STOP=1 -q -v "emails=$CREATORS"
           docker compose up -d --wait --remove-orphans app
           docker image prune -f >/dev/null
           docker compose ps
