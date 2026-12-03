@@ -4,7 +4,7 @@
 // labels (lib/trash.js, TrashSection.jsx). The DB-backed checks are in
 // tests/db/trash.test.ts.
 import { describe, expect, it } from "vitest";
-import { daysLeftLabel, deletedLabel, trashDaysLeft, undoKindOf, undoText } from "@/lib/trash";
+import { daysLeftLabel, deletedLabel, trashDaysLeft, undoCountOf, undoKindOf, undoText } from "@/lib/trash";
 import { canManageTrash, type Actor, type PlaceData, type Role, type TrashTarget } from "@/server/policy";
 
 const data: PlaceData = {
@@ -76,6 +76,15 @@ describe("the Undo toast's text (history.js:78-155)", () => {
     expect(undoKindOf("note.delete", { notes: [], removed: ["x"] })).toBeNull(); // an empty note: no Trash, no toast
     expect(undoKindOf("comment.delete", { batch: "b" })).toBe("comment");
     expect(undoKindOf("file.remove", { batch: "b" })).toBe("attachment");
+    // Phase 11: a time entry's delete offers Undo ("Time entry deleted", history.js).
+    expect(undoKindOf("time.delete", { batch: "b", entries: [], removed: ["e1"], timer: null })).toBe("time");
+    expect(undoText([{ kind: "time", count: 1 }])).toBe("Time entry deleted");
+    // A Timesheet cell lowered or cleared: a toast only when it removed entries (the server's batch).
+    expect(undoKindOf("time.setDay", { batch: "b", entries: [], removed: ["e1", "e2"], timer: null })).toBe("time");
+    expect(undoCountOf("time.setDay", { batch: "b", entries: [], removed: ["e1", "e2"], timer: null })).toBe(2);
+    expect(undoText([{ kind: "time", count: 2 }])).toBe("Time entries deleted");
+    expect(undoKindOf("time.setDay", { entries: [{ id: "e3" }], removed: [], timer: null })).toBeNull();
+    expect(undoCountOf("time.delete", { batch: "b", removed: ["e1"] })).toBe(1);
     // A project's or space's delete sends its tasks to Trash without a toast; undo itself never shows one.
     expect(undoKindOf("project.delete", { batch: "b" })).toBeNull();
     expect(undoKindOf("space.delete", { batch: "b" })).toBeNull();

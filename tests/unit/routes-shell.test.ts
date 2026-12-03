@@ -73,3 +73,14 @@ describe("/inbox/{id} before the Inbox is read (Phase 10)", () => {
     expect(pathFromRoute({ page: "inbox", setTab: null, teamId: null, inboxId: "a b" })).toBe("/inbox/a%20b");
   });
 });
+
+describe("/team/{id} (Phase 11)", () => {
+  it("takes the default team and the workspace's own teams, for owners and managers only", () => {
+    const places = { projects: [], spaces: [], teams: ["t1"] };
+    expect(routeFromPath(["team", "t1"], "manager", { places })).toMatchObject({ page: "team", teamId: "t1" });
+    expect(routeFromPath(["team", "default"], "owner", { places })).toMatchObject({ page: "team", teamId: "default" });
+    expect(routeFromPath(["team", "t2"], "owner", { places })).toBeNull();
+    expect(routeFromPath(["team", "t1"], "member", { places })).toBeNull();
+    expect(routeFromPath(["team"], "guest", { places })).toBeNull();
+  });
+});
