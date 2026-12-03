@@ -207,6 +207,8 @@ describe.skipIf(!hasDb)("Phase 16: scheduled jobs", () => {
     });
 
     it.skipIf(!hasS3)("removes the bucket objects of purged files, and of files batch-deleted over 30 days ago", async () => {
+      // The bucket checks request signatures against its own clock: sign with the real one, and hand the job NOW.
+      vi.useRealTimers();
       const old = await trashedTask("Old with file", daysAgo(31));
       const put = async (ownerId: string, deletedAt: Date | null, deletedBatch: string | null) => {
         const id = nid("zf");
@@ -222,7 +224,7 @@ describe.skipIf(!hasDb)("Phase 16: scheduled jobs", () => {
       const recentRemoved = await put(live, daysAgo(3), nid("zb"));
       const kept = await put(live, null, null);
 
-      await runJob(job("trash-purge"));
+      await job("trash-purge").run(WS, TODAY, NOW);
       for (const f of [purged, oldRemoved]) {
         expect(await db().select().from(schema.files).where(eq(schema.files.id, f.id))).toEqual([]);
         expect(await getObject(f.key)).toBeNull();
