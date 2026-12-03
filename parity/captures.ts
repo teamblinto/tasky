@@ -42,6 +42,13 @@ export type Capture = {
 export type CaptureAction =
   // Phase 9: Settings.
   | "settings-edit-name"
+  | "settings-teams-tab"
+  | "settings-member-menu"
+  | "settings-dept-menu"
+  | "settings-dept-color"
+  | "settings-dept-rename"
+  | "settings-team-menu"
+  | "settings-team-pick"
   | "shortcuts"
   | "workspace-switcher"
   | "mobile-drawer"
@@ -104,6 +111,7 @@ export type CaptureAction =
   | "note-project-menu";
 
 const ALL_ROLES: Persona[] = ["owner", "manager", "member", "guest"];
+const STAFF: Persona[] = ["owner", "manager"];
 const ALL_VIEWPORTS: ViewportName[] = ["desktop", "laptop", "phone"];
 /** The shell: the sidebar (desktop and laptop) and the header. Phones have no visible sidebar. */
 const SHELL_REGIONS = [".zt-aside:not([inert])", ".zt-header"];
@@ -363,6 +371,23 @@ function settingsStates(): Capture[] {
     row("settings-workspaces", "workspaces", "default", { roles: ["owner"] }),
     // The save bar: a personal field edited (every role has one).
     row("settings-savebar", "profile", "dirty", { action: "settings-edit-name" }),
+    // Phase 9 D: the workspace tabs, every role. Members and guests can't open
+    // Departments or Sprints: both apps show Profile there (shownTab, B1.3.4).
+    row("settings-general", "general"),
+    row("settings-tasks", "tasks"),
+    row("settings-departments", "departments"),
+    row("settings-work-schedule", "work-schedule"),
+    row("settings-sprints", "sprints"),
+    row("settings-team", "team"),
+    row("settings-team-teams", "team", "teams", { action: "settings-teams-tab" }),
+    // The open states: only the owner and managers get these controls.
+    row("settings-member-menu", "team", "open", { roles: STAFF, action: "settings-member-menu", regions: [CONTENT, '[role="menu"][aria-label="Member options"]'] }),
+    row("settings-dept-menu", "departments", "open", { roles: STAFF, action: "settings-dept-menu", regions: [CONTENT, '[role="menu"][aria-label="Department options"]'] }),
+    row("settings-dept-color", "departments", "open", { roles: STAFF, action: "settings-dept-color", regions: [CONTENT, '[role="dialog"][aria-label="Department color"]'] }),
+    row("settings-team-menu", "team", "open", { roles: STAFF, action: "settings-team-menu", regions: [CONTENT, '[role="menu"][aria-label="Team options"]'] }),
+    row("settings-team-pick", "team", "open", { roles: STAFF, action: "settings-team-pick", regions: [CONTENT, '[role="dialog"][aria-label="Add people"]'] }),
+    // The save bar on a workspace tab: a department renamed.
+    row("settings-savebar-workspace", "departments", "dirty", { roles: STAFF, action: "settings-dept-rename" }),
   ];
 }
 

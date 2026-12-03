@@ -12,7 +12,9 @@
 // prompt for a dirty task name, and the rich-text editor's rules. Phase 7:
 // attach, open and remove a task's file; a comment's image and the viewer.
 // Phase 8: notes (n and the composer, edit, pin, recolour, Copy link and
-// Stop sharing, close-empty).
+// Stop sharing, close-empty). Phase 9: Settings drafts and the leave guard;
+// a workspace tab saved and discarded, a department renamed, a team created
+// and people added to it.
 import { expect, test, type BrowserContext, type Page, type TestInfo } from "@playwright/test";
 import { loadAppFixture, prototypeStorage, type Fixture } from "./fixtures";
 import { freezeClock, PROTOTYPE_ONLY_CSS, seed, seedPrototype, signInApp } from "./harness";
@@ -756,6 +758,81 @@ for (const app of APPS) {
       await expect.poll(() => path(page)).toBe("/noor-studio/dashboard");
       await page.getByRole("button", { name: "Settings", exact: true }).click();
       await expect(page.locator(".zt-settings-body").getByRole("textbox", { name: "Name" })).toHaveValue("Ibrahim Hassan");
+      await context.close();
+    });
+
+    // Phase 9 D: a workspace tab's draft (Work schedule): Discard, then Save, and it stays saved.
+    test("Settings: Work schedule edits, discards, then saves", async ({ browser }, testInfo) => {
+      const { page, context } = await open(app, browser, testInfo, "/noor-studio/settings/work-schedule", "seed", { fresh: true });
+      await shell(page);
+      const body = page.locator(".zt-settings-body");
+      const saturday = body.getByRole("button", { name: "Saturday", exact: true });
+      const bar = page.locator(".zt-settings-savebar");
+      await expect(saturday).toHaveAttribute("aria-pressed", "false");
+      await saturday.click();
+      await expect(saturday).toHaveAttribute("aria-pressed", "true");
+      await expect(bar).toContainText("You have unsaved changes");
+      await bar.getByRole("button", { name: "Discard" }).click();
+      await expect(saturday).toHaveAttribute("aria-pressed", "false");
+      await expect(bar).toHaveCount(0);
+      await saturday.click();
+      await bar.getByRole("button", { name: "Save changes" }).click();
+      await expect(bar).toContainText("Saved");
+      await expect(bar).toHaveCount(0, { timeout: 3000 });
+      await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Dashboard" }).click();
+      await expect.poll(() => path(page)).toBe("/noor-studio/dashboard");
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Work schedule" }).click();
+      await expect(page.locator(".zt-settings-body").getByRole("button", { name: "Saturday", exact: true })).toHaveAttribute("aria-pressed", "true");
+      await context.close();
+    });
+
+    // Phase 9 D: rename a department and save; the old name is gone.
+    test("Settings: rename a department", async ({ browser }, testInfo) => {
+      const { page, context } = await open(app, browser, testInfo, "/noor-studio/settings/departments", "seed", { fresh: true });
+      await shell(page);
+      const names = page.locator(".zt-settings-body").getByRole("textbox", { name: "Department name" });
+      const bar = page.locator(".zt-settings-savebar");
+      await expect(names).toHaveCount(4);
+      const design = names.nth(2);
+      await expect(design).toHaveValue("Design");
+      await design.fill("Product design");
+      await design.press("Enter");
+      await expect(bar).toContainText("You have unsaved changes");
+      await bar.getByRole("button", { name: "Save changes" }).click();
+      await expect(bar).toHaveCount(0, { timeout: 3000 });
+      await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Profile" }).click();
+      await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Departments" }).click();
+      const after = page.locator(".zt-settings-body").getByRole("textbox", { name: "Department name" });
+      await expect(after.nth(2)).toHaveValue("Product design");
+      expect(await after.evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value))).not.toContain("Design");
+      await context.close();
+    });
+
+    // Phase 9 D: Team and roles → Teams: create a team, add someone through the picker, save.
+    test("Settings: create a team and add people to it", async ({ browser }, testInfo) => {
+      const { page, context } = await open(app, browser, testInfo, "/noor-studio/settings/team", "seed", { fresh: true });
+      await shell(page);
+      const body = page.locator(".zt-settings-body");
+      const bar = page.locator(".zt-settings-savebar");
+      await body.getByRole("tab", { name: /^Teams/ }).click();
+      await body.getByRole("textbox", { name: "New team name" }).fill("QA");
+      await body.getByRole("button", { name: "Create team" }).click();
+      // A new team opens, empty.
+      await expect(body.getByText("No one in this team yet.")).toBeVisible();
+      await body.getByRole("button", { name: "Add people to QA" }).click();
+      const picker = page.getByRole("dialog", { name: "Add people" });
+      await picker.getByRole("option", { name: /Yusuf Khan/ }).click();
+      await expect(picker.getByRole("option", { name: /Yusuf Khan/ })).toHaveAttribute("aria-selected", "true");
+      await picker.getByRole("option", { name: /Maryam Ali/ }).click();
+      await page.keyboard.press("Escape");
+      await expect(picker).toBeHidden();
+      await expect(body.getByText("No one in this team yet.")).toHaveCount(0);
+      await expect(body.getByRole("button", { name: "Remove Yusuf Khan from team" })).toBeVisible();
+      await expect(body.getByRole("button", { name: "Remove Maryam Ali from team" })).toBeVisible();
+      await bar.getByRole("button", { name: "Save changes" }).click();
+      await expect(bar).toHaveCount(0, { timeout: 3000 });
+      await expect(body.getByText("QA", { exact: true })).toBeVisible();
       await context.close();
     });
 

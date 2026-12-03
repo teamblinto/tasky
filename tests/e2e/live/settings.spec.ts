@@ -4,15 +4,18 @@
 // server.ts; every change is put back so later specs see the seed.
 //
 // - B: a role change made in one browser changes the other person's UI
-//   without a reload (the Team item comes and goes).
-// - E: removal closes that person's open description socket in under 1 s
-//   (SEC-13), and they are signed out.
+//   without a reload (the Team item comes and goes). Once through the
+//   mutation, once through Settings → Team and roles' role picker (9 D).
+// - E: "Remove from workspace" in MemberMenu closes that person's open
+//   description socket in under 1 s (SEC-13).
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import pg from "pg";
 
 const SLUG = "noor-studio";
 const WS = "noorstudio";
 const MEMBER = "demo-yusuf";
+/** "Website Development": the member can open its description. */
+const TASK = "p8w4n1zr6t";
 
 function database() {
   const url = process.env.E2E_DATABASE_URL || process.env.DATABASE_URL;
@@ -50,6 +53,12 @@ async function saveMember(db: pg.Client): Promise<Saved> {
   return { membership: m.rows[0], access: a.rows };
 }
 async function restoreMember(db: pg.Client, saved: Saved) {
+  // Removal deletes the row (server/members.ts): put it back as it was.
+  const cols = Object.keys(saved.membership);
+  await db.query(
+    `insert into memberships (${cols.map((x) => `"${x}"`).join(", ")}) values (${cols.map((_, i) => `$${i + 1}`).join(", ")}) on conflict do nothing`,
+    cols.map((x) => saved.membership[x]),
+  );
   await db.query("update memberships set role = $3, status = $4 where workspace_id = $1 and user_id = $2", [WS, MEMBER, saved.membership.role, saved.membership.status]);
   await db.query("delete from place_access where workspace_id = $1 and user_id = $2", [WS, MEMBER]);
   for (const row of saved.access) {
@@ -73,6 +82,66 @@ test.describe("settings and members (new app only)", () => {
       await expect(teamItem(member.page)).toBeVisible({ timeout: 2000 });
       await mutate(owner.page, "member.setRole", { email, role: "member" });
       await expect(teamItem(member.page)).toHaveCount(0, { timeout: 2000 });
+    } finally {
+      await restoreMember(db, saved);
+      await db.end();
+      await Promise.all([owner.context.close(), member.context.close()]);
+    }
+  });
+
+  test("a role changed in Settings → Team and roles shows in the other browser without a reload", async ({ browser }, testInfo) => {
+    const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+    const db = database();
+    await db.connect();
+    const saved = await saveMember(db);
+    const owner = await signedIn(browser, APP_URL, "owner", "/settings/team");
+    const member = await signedIn(browser, APP_URL, "member");
+    const row = owner.page.locator(".zt-settings-body .zt-member-row", { hasText: "Yusuf Khan" });
+    const pickRole = async (role: "Manager" | "Member") => {
+      await row.getByRole("button", { name: /^(Manager|Member)$/ }).click();
+      await owner.page.getByRole("listbox", { name: "Role" }).getByRole("option", { name: new RegExp("^" + role) }).click();
+      await expect(row.getByRole("button", { name: role, exact: true })).toBeVisible();
+    };
+    try {
+      await expect(teamItem(member.page)).toHaveCount(0);
+      await pickRole("Manager");
+      await expect(teamItem(member.page)).toBeVisible({ timeout: 2000 });
+      await pickRole("Member");
+      await expect(teamItem(member.page)).toHaveCount(0, { timeout: 2000 });
+    } finally {
+      await restoreMember(db, saved);
+      await db.end();
+      await Promise.all([owner.context.close(), member.context.close()]);
+    }
+  });
+
+  test("Remove from workspace closes the person's collaboration socket in under a second", async ({ browser }, testInfo) => {
+    const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+    const db = database();
+    await db.connect();
+    const saved = await saveMember(db);
+    const owner = await signedIn(browser, APP_URL, "owner", "/settings/team");
+    const member = await signedIn(browser, APP_URL, "member", `/tasks/${TASK}`);
+    try {
+      // The collaboration sockets the member's page opens (/api/collab, ui/editor/collab.ts).
+      const sockets: import("@playwright/test").WebSocket[] = [];
+      member.page.on("websocket", (ws) => sockets.push(ws));
+      await member.page.reload();
+      await expect(member.page.locator("#zt-desc")).toHaveAttribute("data-collab-state", "synced", { timeout: 15_000 });
+      const open = sockets.filter((ws) => !ws.isClosed() && ws.url().includes("/api/collab"));
+      expect(open.length, "the member's open sockets").toBeGreaterThan(0);
+      const closed = Promise.all(open.map((ws) => new Promise<number>((resolve) => ws.on("close", () => resolve(Date.now())))));
+
+      const menu = owner.page.getByRole("menu", { name: "Member options" });
+      await owner.page.locator(".zt-settings-body").getByRole("button", { name: `Options for ${saved.membership.email as string}` }).click();
+      await menu.getByRole("menuitem", { name: /Remove from workspace/ }).click();
+      const removed = owner.page.waitForResponse((r) => r.url().endsWith("/m/member.remove") && r.request().method() === "POST");
+      await menu.getByRole("button", { name: "Remove", exact: true }).click();
+      expect((await removed).status()).toBe(200);
+      const at = Date.now();
+      const closedAt = await Promise.race([closed.then((t) => Math.max(...t)), new Promise<number>((r) => setTimeout(() => r(Number.POSITIVE_INFINITY), 3000))]);
+      expect(closedAt - at, "every socket closed within 1 s of the removal").toBeLessThan(1000);
+      await expect(owner.page.locator(".zt-settings-body .zt-member-row", { hasText: "Yusuf Khan" })).toHaveCount(0);
     } finally {
       await restoreMember(db, saved);
       await db.end();
