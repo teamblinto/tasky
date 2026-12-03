@@ -112,19 +112,21 @@ export type WorkSchedule = {
   breaks?: Record<number, { s?: string; e?: string; duration?: string }>;
 };
 
-const timeToMinutes = (v: unknown) => {
+export const timeToMinutes = (v: unknown) => {
   const [h, m] = String(v || "00:00").split(":").map(Number);
   return h * 60 + m;
 };
-const workdayMinutes = (w: WorkSchedule) => Math.max(0, timeToMinutes(w.workEnd) - timeToMinutes(w.workStart));
+export const workdayMinutes = (w: WorkSchedule) => Math.max(0, timeToMinutes(w.workEnd) - timeToMinutes(w.workStart));
 
-function parseWorkDuration(v: unknown): number | null {
+/** A break or hours-a-day text as minutes (workSchedule.js parseWorkDuration): "" or "0" is 0; null when unreadable. */
+export function parseWorkDuration(v: unknown): number | null {
   const t = String(v ?? "").trim().toLowerCase();
   if (!t || t === "0") return 0;
   return /^(?:\d+(?:\.\d+)?\s*h(?:\s*\d+\s*m)?|\d+\s*m|\d+(?:\.\d+)?)$/.test(t) ? parseDurationMinutes(t) : null;
 }
 
-function breakMinutesFor(w: WorkSchedule, day: number | string | undefined): number {
+/** The break on `day` (a weekday number or an ISO date; undefined: the general break), in minutes. */
+export function breakMinutesFor(w: WorkSchedule, day: number | string | undefined): number {
   const wd = typeof day === "number" ? day : new Date(`${day}T12:00:00Z`).getUTCDay();
   const own = (w.breakDays || []).includes(wd) ? w.breaks?.[wd] : undefined;
   const dur = own ? own.duration : w.breakDuration;

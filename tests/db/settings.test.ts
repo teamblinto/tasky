@@ -1,0 +1,333 @@
+// Phase 9 A against real Postgres and the parity seed: the settings and
+// member mutations through the real mutation route.
+// - SEC-1: every mutation × owner, manager, member, guest and a removed user
+// - SEC-3: no role is defaulted; the owner can't be demoted or removed
+// - SEC-22: an audit row per settings save and member change, with no email
+// - removal clears share lists, sessions and API tokens; demotion to guest
+//   clears share lists and revokes tokens (SEC-21, the token part)
+// - department renames move tasks; logo and avatar must be our own uploads
+// The pure persona tables are tests/unit/settings-policy.test.ts; the socket
+// side of SEC-13 is tests/db/collab.test.ts.
+import { readFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { makeSignature } from "better-auth/crypto";
+import { and, eq, isNull } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { closePool, getDb } from "@/db/client";
+import * as schema from "@/db/schema";
+import { deleteWorkspace, insertRows } from "@/db/seed/db";
+import { SEED_WORKSPACE_ID, seedToRows, type SeedFile } from "@/db/seed/mapping";
+import type { Routed } from "@/server/events";
+
+const hasDb = !!process.env.DATABASE_URL;
+if (!hasDb && process.env.REQUIRE_DB === "1") throw new Error("REQUIRE_DB=1 but DATABASE_URL is not set");
+
+const ORIGIN = "https://tasky.test";
+Object.assign(process.env, {
+  BETTER_AUTH_URL: ORIGIN,
+  BETTER_AUTH_SECRET: "test-only-secret-0123456789abcdef0123456789abcdef",
+  GOOGLE_CLIENT_ID: "fake",
+  GOOGLE_CLIENT_SECRET: "fake",
+});
+
+const { getAuth } = await import("@/server/auth");
+const { setPublisher } = await import("@/server/events");
+const snapshotRoute = await import("@/app/api/w/[ws]/snapshot/route");
+const mutationRoute = await import("@/app/api/w/[ws]/m/[name]/route");
+
+const SLUG = "noor-studio";
+const WS = SEED_WORKSPACE_ID;
+const db = () => getDb();
+const OWNER = "demo-omar";
+const MANAGER = "demo-amina";
+const MEMBER = "demo-yusuf";
+const GUEST = "demo-ibrahim";
+const REMOVED = "demo-zainab"; // a user with no membership here
+const WEBSITE = "r4x8b3nf6a";
+const NEW_EMAIL = "new.person@example.com";
+
+const cookies: Record<string, string> = {};
+async function cookieFor(userId: string): Promise<string> {
+  const ctx = await getAuth().$context;
+  const session = await ctx.internalAdapter.createSession(userId);
+  if (!session) throw new Error(`no session for ${userId}`);
+  return `${ctx.authCookies.sessionToken.name}=${encodeURIComponent(`${session.token}.${await makeSignature(session.token, ctx.secret)}`)}`;
+}
+const params = <T>(p: T) => ({ params: Promise.resolve(p) });
+async function call(who: string, name: string, body: unknown) {
+  const res = await mutationRoute.POST(
+    new Request(`${ORIGIN}/api/w/${SLUG}/m/${name}`, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, cookie: cookies[who] }, body: JSON.stringify(body) }),
+    params({ ws: SLUG, name }),
+  );
+  return { status: res.status, body: (await res.json()) as { ok?: boolean; error?: string } };
+}
+const snapStatus = async (who: string) =>
+  (await snapshotRoute.GET(new Request(`${ORIGIN}/api/w/${SLUG}/snapshot`, { headers: { cookie: cookies[who] } }), params({ ws: SLUG }))).status;
+
+const emails: Record<string, string> = {};
+const settingsRow = async () => (await db().select({ s: schema.workspaces.settings }).from(schema.workspaces).where(eq(schema.workspaces.id, WS)))[0].s as Record<string, unknown>;
+const membership = async (uid: string) =>
+  (await db().select().from(schema.memberships).where(and(eq(schema.memberships.workspaceId, WS), eq(schema.memberships.userId, uid))))[0];
+const audits = (action: string) => db().select().from(schema.auditLog).where(and(eq(schema.auditLog.workspaceId, WS), eq(schema.auditLog.action, action)));
+async function addToken(uid: string) {
+  const token = randomBytes(24).toString("hex");
+  await db()
+    .insert(schema.apiTokens)
+    .values({ id: `tok${randomBytes(4).toString("hex")}`, workspaceId: WS, userId: uid, tokenHash: createHash("sha256").update(token).digest(), last4: token.slice(-4) });
+}
+const liveTokens = async (uid: string) =>
+  (await db().select().from(schema.apiTokens).where(and(eq(schema.apiTokens.userId, uid), eq(schema.apiTokens.workspaceId, WS), isNull(schema.apiTokens.revokedAt)))).length;
+
+type Persona = "owner" | "manager" | "member" | "guest" | "removed";
+const UID: Record<Persona, string> = { owner: OWNER, manager: MANAGER, member: MEMBER, guest: GUEST, removed: REMOVED };
+const STAFF: Persona[] = ["owner", "manager"];
+const EVERYONE: Persona[] = ["owner", "manager", "member", "guest"];
+
+// One valid body per mutation (built after the seed is loaded), and who may send it.
+const ROWS: [label: string, name: string, body: () => Record<string, unknown>, allowed: Persona[]][] = [
+  ["company name", "settings.company", () => ({ company: "Noor Studio Ltd" }), ["owner"]],
+  ["default priority", "settings.tasks", () => ({ defPrio: "High" }), STAFF],
+  ["billable default", "settings.tasks", () => ({ billableDefault: true }), ["owner"]],
+  ["departments", "settings.depts", () => ({ depts: [{ name: "Management", color: "gray", prev: "Management" }] }), STAFF],
+  ["work schedule", "settings.work", () => ({ workStart: "08:00" }), STAFF],
+  ["sprint rules", "settings.sprints", () => ({ sprintDays: 10 }), STAFF],
+  ["teams", "settings.teams", () => ({ defTeamName: "Everyone" }), STAFF],
+  ["own profile", "me.settings", () => ({ title: "Lead" }), EVERYONE],
+  ["own preferences", "me.prefs", () => ({ prefs: { showDone: true } }), EVERYONE],
+  ["invite", "member.invite", () => ({ email: NEW_EMAIL, role: "member" }), STAFF],
+  ["change a member's role", "member.setRole", () => ({ email: emails[MEMBER], role: "guest" }), STAFF],
+  ["remove a guest", "member.remove", () => ({ email: emails[GUEST] }), STAFF],
+];
+
+describe.skipIf(!hasDb)("Phase 9: settings and members", () => {
+  const events: Routed[] = [];
+  async function reseed() {
+    const seed = JSON.parse(readFileSync("fixtures/seed.json", "utf8")) as SeedFile;
+    await deleteWorkspace(db(), WS);
+    await insertRows(db(), seedToRows(seed).rows);
+    await db().insert(schema.user).values({ id: REMOVED, name: "Zainab", email: "zainab@example.com", emailVerified: true }).onConflictDoNothing();
+    await db().delete(schema.session).where(eq(schema.session.userId, REMOVED));
+    for (const uid of Object.values(UID)) cookies[uid] = await cookieFor(uid);
+    for (const m of await db().select().from(schema.memberships).where(eq(schema.memberships.workspaceId, WS))) if (m.userId) emails[m.userId] = m.email;
+    events.length = 0;
+  }
+  beforeAll(() => setPublisher((_ws, evs) => events.push(...evs)));
+  beforeEach(reseed);
+  afterAll(async () => {
+    setPublisher(undefined);
+    await db().delete(schema.user).where(eq(schema.user.id, REMOVED));
+    await closePool();
+  });
+
+  describe("SEC-1: who may send each mutation", () => {
+    for (const [label, name, body, allowed] of ROWS) {
+      it(`${label} (${name}): ${allowed.join(", ")}`, async () => {
+        for (const p of ["removed", "guest", "member", "manager", "owner"] as Persona[]) {
+          await reseed();
+          const before = await settingsRow();
+          const res = await call(UID[p], name, JSON.parse(JSON.stringify(body())));
+          if (allowed.includes(p)) expect(res.status, `${p}: ${JSON.stringify(res.body)}`).toBe(200);
+          else {
+            expect(res.status, p).toBe(403);
+            expect(await settingsRow(), p).toEqual(before);
+            expect(events, p).toEqual([]);
+          }
+        }
+      });
+    }
+    it("one key someone may not change refuses the whole save", async () => {
+      const res = await call(MANAGER, "settings.tasks", { defPrio: "Low", billableDefault: true });
+      expect(res.status).toBe(403);
+      expect((await settingsRow()).defPrio).not.toBe("Low");
+    });
+    it("every mutation rejects an unknown field", async () => {
+      for (const [, name, body] of ROWS) expect((await call(OWNER, name, { ...JSON.parse(JSON.stringify(body())), extra: 1 })).status, name).toBe(400);
+    });
+  });
+
+  describe("SEC-3: roles", () => {
+    it("an invite without a role, or with owner, is refused; nothing is defaulted", async () => {
+      expect((await call(OWNER, "member.invite", { email: NEW_EMAIL })).status).toBe(400);
+      expect((await call(OWNER, "member.invite", { email: NEW_EMAIL, role: "owner" })).status).toBe(400);
+      expect((await call(OWNER, "member.setRole", { email: emails[MEMBER], role: "owner" })).status).toBe(400);
+      expect(await db().select().from(schema.memberships).where(eq(schema.memberships.email, NEW_EMAIL))).toEqual([]);
+      expect((await membership(MEMBER)).role).toBe("member");
+    });
+    it("the owner can't be demoted or removed, by a manager or by themself", async () => {
+      for (const who of [MANAGER, OWNER]) {
+        expect((await call(who, "member.setRole", { email: emails[OWNER], role: "manager" })).status, who).toBe(403);
+        expect((await call(who, "member.remove", { email: emails[OWNER] })).status, who).toBe(403);
+      }
+      expect(await membership(OWNER)).toMatchObject({ role: "owner", status: "active" });
+    });
+    it("an invite saves exactly the role chosen, as an invited row; listing someone twice is a 409", async () => {
+      expect((await call(MANAGER, "member.invite", { email: " New.Person@Example.com ", role: "guest" })).status).toBe(200);
+      const [row] = await db().select().from(schema.memberships).where(eq(schema.memberships.email, NEW_EMAIL));
+      expect(row).toMatchObject({ role: "guest", status: "invited", userId: null, invitedBy: MANAGER });
+      expect(await call(OWNER, "member.invite", { email: NEW_EMAIL.toUpperCase(), role: "member" })).toMatchObject({ status: 409, body: { error: "already_listed" } });
+      expect(await call(OWNER, "member.invite", { email: emails[MEMBER], role: "member" })).toMatchObject({ status: 409 });
+    });
+    it("O5: a manager may change another manager's role and their own", async () => {
+      await db().update(schema.memberships).set({ role: "manager" }).where(and(eq(schema.memberships.workspaceId, WS), eq(schema.memberships.userId, MEMBER)));
+      expect((await call(MANAGER, "member.setRole", { email: emails[MEMBER], role: "member" })).status).toBe(200);
+      expect((await call(MANAGER, "member.setRole", { email: emails[MANAGER], role: "member" })).status).toBe(200);
+      expect((await membership(MANAGER)).role).toBe("member");
+      // …and from then on can't.
+      expect((await call(MANAGER, "member.setRole", { email: emails[MEMBER], role: "guest" })).status).toBe(403);
+    });
+    it("an unknown email is a 404", async () => {
+      expect((await call(OWNER, "member.setRole", { email: "nobody@example.com", role: "member" })).status).toBe(404);
+      expect((await call(OWNER, "member.remove", { email: "nobody@example.com" })).status).toBe(404);
+    });
+  });
+
+  describe("removal and demotion (security.md §4.4, §8.6; SEC-21 token part)", () => {
+    it("removal deletes the membership, share lists, sessions and tokens; the person is refused at once", async () => {
+      await db().insert(schema.placeAccess).values({ workspaceId: WS, placeType: "project", placeId: WEBSITE, userId: MEMBER, kind: "revoke" });
+      await addToken(MEMBER);
+      expect(await snapStatus(MEMBER)).toBe(200);
+      expect((await call(MANAGER, "member.remove", { email: emails[MEMBER] })).status).toBe(200);
+      expect(await membership(MEMBER)).toBeUndefined();
+      expect(await db().select().from(schema.placeAccess).where(and(eq(schema.placeAccess.workspaceId, WS), eq(schema.placeAccess.userId, MEMBER)))).toEqual([]);
+      expect(await liveTokens(MEMBER)).toBe(0);
+      expect(await db().select().from(schema.session).where(eq(schema.session.userId, MEMBER))).toEqual([]);
+      expect(await snapStatus(MEMBER)).toBeGreaterThanOrEqual(401);
+      expect((await call(MEMBER, "me.prefs", { prefs: { showDone: true } })).status).toBeGreaterThanOrEqual(401);
+      expect(events).toEqual(
+        expect.arrayContaining([
+          { event: { type: "member", id: MEMBER, op: "del" }, to: "workspace" },
+          { event: { type: "access", id: MEMBER, op: "upd" }, to: { userId: MEMBER } },
+        ]),
+      );
+      // Their tasks stay (the prototype kept them).
+      expect((await db().select().from(schema.tasks).where(eq(schema.tasks.workspaceId, WS))).length).toBeGreaterThan(0);
+    });
+    it("someone removed can be invited again, and comes back as an invite", async () => {
+      expect((await call(OWNER, "member.remove", { email: emails[GUEST] })).status).toBe(200);
+      expect((await call(OWNER, "member.invite", { email: emails[GUEST], role: "guest" })).status).toBe(200);
+      const [row] = await db().select().from(schema.memberships).where(and(eq(schema.memberships.workspaceId, WS), eq(schema.memberships.email, emails[GUEST])));
+      expect(row).toMatchObject({ status: "invited", userId: null, role: "guest" });
+    });
+    it("removing an invite drops the row", async () => {
+      await call(OWNER, "member.invite", { email: NEW_EMAIL, role: "member" });
+      expect((await call(OWNER, "member.remove", { email: NEW_EMAIL })).status).toBe(200);
+      expect(await db().select().from(schema.memberships).where(eq(schema.memberships.email, NEW_EMAIL))).toEqual([]);
+    });
+    it("demotion to guest clears share lists and revokes tokens, keeps sessions; the snapshot is a guest's", async () => {
+      await addToken(MEMBER);
+      await db().insert(schema.placeAccess).values({ workspaceId: WS, placeType: "project", placeId: WEBSITE, userId: MEMBER, kind: "revoke" });
+      expect((await call(OWNER, "member.setRole", { email: emails[MEMBER], role: "guest" })).status).toBe(200);
+      expect(await liveTokens(MEMBER)).toBe(0);
+      expect(await db().select().from(schema.placeAccess).where(and(eq(schema.placeAccess.workspaceId, WS), eq(schema.placeAccess.userId, MEMBER)))).toEqual([]);
+      const res = await snapshotRoute.GET(new Request(`${ORIGIN}/api/w/${SLUG}/snapshot`, { headers: { cookie: cookies[MEMBER] } }), params({ ws: SLUG }));
+      const s = (await res.json()) as { membership: { role: string }; projects: unknown[] };
+      expect(s.membership.role).toBe("guest");
+      expect(s.projects).toEqual([]);
+      expect(events).toEqual(expect.arrayContaining([{ event: { type: "access", id: MEMBER, op: "upd" }, to: { userId: MEMBER } }]));
+    });
+    it("a change between member and manager clears share lists but keeps tokens", async () => {
+      await addToken(MEMBER);
+      expect((await call(OWNER, "member.setRole", { email: emails[MEMBER], role: "manager" })).status).toBe(200);
+      expect(await liveTokens(MEMBER)).toBe(1);
+    });
+  });
+
+  describe("SEC-22: audit rows, with no email", () => {
+    it("a settings save records who, what and the values changed", async () => {
+      await call(OWNER, "settings.company", { company: "Noor Studio Ltd", coWeb: "" });
+      const [row] = await audits("settings.company");
+      expect(row).toMatchObject({ actorId: OWNER, via: "session", targetType: "workspace", targetId: WS });
+      expect((row.details as { changes: Record<string, { to: unknown }> }).changes.company.to).toBe("Noor Studio Ltd");
+    });
+    it("invite, role change and removal each leave one row naming nobody by email", async () => {
+      await call(OWNER, "member.invite", { email: NEW_EMAIL, role: "member" });
+      await call(MANAGER, "member.setRole", { email: emails[MEMBER], role: "guest" });
+      await call(OWNER, "member.remove", { email: emails[GUEST] });
+      const rows = [...(await audits("member.invite")), ...(await audits("member.role")), ...(await audits("member.remove"))];
+      expect(rows.map((r) => [r.action, r.actorId])).toEqual([
+        ["member.invite", OWNER],
+        ["member.role", MANAGER],
+        ["member.remove", OWNER],
+      ]);
+      expect(rows[1]).toMatchObject({ targetId: MEMBER, details: { from: "member", to: "guest" } });
+      expect(rows[2]).toMatchObject({ targetId: GUEST, details: { role: "guest" } });
+      expect(JSON.stringify(rows)).not.toContain("@");
+      expect(JSON.stringify(events)).not.toContain("@");
+    });
+    it("a refused change writes no row", async () => {
+      await call(MEMBER, "settings.company", { company: "X" });
+      await call(GUEST, "member.invite", { email: NEW_EMAIL, role: "member" });
+      expect(await audits("settings.company")).toEqual([]);
+      expect(await audits("member.invite")).toEqual([]);
+    });
+  });
+
+  describe("section rules", () => {
+    it("Work schedule and Sprint rules are re-checked on the server", async () => {
+      expect((await call(OWNER, "settings.work", { workStart: "18:00", workEnd: "09:00" })).status).toBe(400);
+      expect((await call(OWNER, "settings.sprints", { sprintDays: 0 })).status).toBe(400);
+      expect((await call(OWNER, "settings.sprints", { planMin: 90, planMax: 80 })).status).toBe(400);
+      expect((await call(OWNER, "settings.sprints", { workHours: { "not-a-member": "4h" } })).status).toBe(400);
+      expect((await call(OWNER, "settings.sprints", { workHours: { [MEMBER]: "6h" } })).status).toBe(200);
+    });
+    it("a renamed department moves its tasks and people; a deleted one clears them", async () => {
+      await db().update(schema.tasks).set({ dept: "Design" }).where(eq(schema.tasks.id, "p8w4n1zr6t"));
+      await db().update(schema.tasks).set({ dept: "Marketing" }).where(eq(schema.tasks.id, "emf2k3pveu"));
+      const touched = (await db().select({ id: schema.tasks.id, dept: schema.tasks.dept }).from(schema.tasks).where(eq(schema.tasks.workspaceId, WS)))
+        .filter((t) => t.dept === "Design" || t.dept === "Marketing")
+        .map((t) => t.id)
+        .sort();
+      const res = await call(MANAGER, "settings.depts", {
+        depts: [
+          { name: "Management", color: "gray", prev: "Management" },
+          { name: "Development", color: "blue", prev: "Development" },
+          { name: "Product design", color: "purple", prev: "Design" },
+        ],
+      });
+      expect(res.status).toBe(200);
+      const dept = async (id: string) => (await db().select({ d: schema.tasks.dept }).from(schema.tasks).where(eq(schema.tasks.id, id)))[0].d;
+      expect(await dept("p8w4n1zr6t")).toBe("Product design");
+      expect(await dept("emf2k3pveu")).toBe("");
+      expect((await settingsRow()).depts).toEqual([
+        { name: "Management", color: "gray" },
+        { name: "Development", color: "blue" },
+        { name: "Product design", color: "purple" },
+      ]);
+      expect(events.filter((e) => e.event.type === "task").map((e) => e.event.id).sort()).toEqual(touched);
+    });
+    it("a department can't claim a name that wasn't loaded, or twice", async () => {
+      expect((await call(OWNER, "settings.depts", { depts: [{ name: "X", color: "gray", prev: "Nope" }] })).status).toBe(400);
+      expect(
+        (await call(OWNER, "settings.depts", { depts: [{ name: "X", color: "gray", prev: "Design" }, { name: "Y", color: "gray", prev: "Design" }] })).status,
+      ).toBe(400);
+    });
+    it("teams keep only people on the team list, and ids are unique", async () => {
+      const res = await call(OWNER, "settings.teams", { teams: [{ id: "zzteam0001", name: " ", color: "blue", members: [emails[MEMBER].toUpperCase(), "stranger@example.com"] }] });
+      expect(res.status).toBe(200);
+      expect((await settingsRow()).teams).toEqual([{ id: "zzteam0001", name: "Untitled team", color: "blue", members: [emails[MEMBER]] }]);
+      const dup = { id: "zzteam0001", name: "A", color: "blue", members: [] };
+      expect((await call(OWNER, "settings.teams", { teams: [dup, dup] })).status).toBe(400);
+    });
+    it("a logo or avatar must be a file uploaded as exactly that", async () => {
+      expect((await call(OWNER, "settings.company", { coLogo: "zznofile01" })).status).toBe(400);
+      expect((await call(MEMBER, "me.settings", { avatar: "zznofile01" })).status).toBe(400);
+      expect((await call(OWNER, "settings.company", { coLogo: "" })).status).toBe(200);
+    });
+    it("own settings go to the caller's membership only, and only name, title and picture tell everyone", async () => {
+      expect((await call(GUEST, "me.settings", { title: "Consultant", dateFmt: "dmy", notif: { assign: true, mention: false, like: true, comment: true, due: true, status: false } })).status).toBe(200);
+      expect((await membership(GUEST)).profile).toMatchObject({ title: "Consultant", dateFmt: "dmy", notif: { mention: false } });
+      expect((await membership(MEMBER)).profile).not.toMatchObject({ title: "Consultant" });
+      expect(events).toEqual([{ event: { type: "member", id: GUEST, op: "upd" }, to: "workspace" }]);
+      events.length = 0;
+      await call(GUEST, "me.settings", { time24: true });
+      expect(events).toEqual([{ event: { type: "member", id: GUEST, op: "upd" }, to: { userId: GUEST } }]);
+    });
+    it("preferences merge and emit nothing", async () => {
+      await call(MEMBER, "me.prefs", { prefs: { showDone: true } });
+      await call(MEMBER, "me.prefs", { prefs: { mtView: "board" } });
+      expect((await membership(MEMBER)).prefs).toMatchObject({ showDone: true, mtView: "board" });
+      expect(events).toEqual([]);
+      expect((await call(MEMBER, "me.prefs", { prefs: { notAPref: 1 } })).status).toBe(400);
+    });
+  });
+});
