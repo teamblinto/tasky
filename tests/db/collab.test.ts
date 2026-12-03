@@ -159,7 +159,7 @@ async function call(who: string, name: string, body: unknown) {
     new Request(`${ORIGIN}/api/w/${SLUG}/m/${name}`, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, cookie: cookies[who] }, body: JSON.stringify(body) }),
     { params: Promise.resolve({ ws: SLUG, name }) },
   );
-  return { status: res.status, body: (await res.json()) as { error?: string } };
+  return { status: res.status, body: (await res.json()) as { error?: string; result?: { deleted?: boolean } } };
 }
 
 describe.skipIf(!hasDb)("Phase 8: the collaboration server (S3, SEC-10…15)", () => {
@@ -391,6 +391,70 @@ describe.skipIf(!hasDb)("Phase 8: the collaboration server (S3, SEC-10…15)", (
     const all = JSON.stringify([...b.provider.awareness!.getStates().values()]);
     expect(all).not.toMatch(/@|Impostor|Reader/);
     expect(b.provider.awareness!.getStates().has(reader.doc.clientID)).toBe(false);
+  });
+
+  /** A composer's text as note.create's body (a base64 Y update). */
+  const bodyOf = (text: string) => {
+    const d = new Y.Doc();
+    if (text) type(d, text);
+    return Buffer.from(Y.encodeStateAsUpdate(d)).toString("base64");
+  };
+  const CAMPAIGN = "g7t2k9cm5w";
+  const noteBase = { title: "", color: "#FFFFFF", pinned: false };
+
+  it("SEC-11 (notes): a project note's document follows project access; a created note opens with its text", async () => {
+    expect((await call(OWNER, "note.create", { ...noteBase, id: "zzcampnote", kind: "project", projectId: CAMPAIGN, body: bodyOf("Campaign secret") })).status).toBe(200);
+    // The guest can't open Campaign: refused. The member can.
+    const refused = connect(inst, GUEST, docName(WS, "note", "zzcampnote"));
+    await until(() => refused.denied.length > 0);
+    const member = connect(inst, MEMBER, docName(WS, "note", "zzcampnote"));
+    await member.synced;
+    expect(member.scope).toBe("read-write");
+    expect(bodyText(member.doc)).toContain("Campaign secret");
+    // Website's notes: the guest edits them (O9 is about personal notes only).
+    const guest = connect(inst, GUEST, docName(WS, "note", PROJ_NOTE));
+    await guest.synced;
+    expect(guest.scope).toBe("read-write");
+  });
+
+  it("SEC-13 (notes): deleting a note closes every socket on it in under a second", async () => {
+    const a = connect(inst, MANAGER, docName(WS, "note", PROJ_NOTE));
+    const b = connect(inst, GUEST, docName(WS, "note", PROJ_NOTE));
+    await Promise.all([a.synced, b.synced]);
+    const started = Date.now();
+    expect((await call(MANAGER, "note.delete", { id: PROJ_NOTE })).status).toBe(200);
+    await until(() => a.closes.includes(CLOSE.forbidden) && b.closes.includes(CLOSE.forbidden), 1_000);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect((await noteRow(PROJ_NOTE)).deletedAt).not.toBeNull();
+  });
+
+  it("close-empty (§7.2): deleted only when title and text are empty and nobody else has it open", async () => {
+    expect((await call(OWNER, "note.create", { ...noteBase, id: "zzemptynot", kind: "personal", projectId: "", body: bodyOf("Gone soon") })).status).toBe(200);
+    const mine = connect(inst, OWNER, docName(WS, "note", "zzemptynot"));
+    const other = connect(inst, OWNER, docName(WS, "note", "zzemptynot")); // another tab
+    await Promise.all([mine.synced, other.synced]);
+    // Empty it.
+    const frag = mine.doc.getXmlFragment(DOC_FIELD);
+    mine.doc.transact(() => frag.delete(0, frag.length));
+    await until(() => bodyText(other.doc) === "");
+    // This tab closes; the other tab still has it open: it stays.
+    mine.provider.destroy();
+    const kept = await call(OWNER, "note.closeEmpty", { id: "zzemptynot" });
+    expect(kept.status).toBe(200);
+    expect(kept.body.result?.deleted).toBe(false);
+    expect(await noteRow("zzemptynot")).toBeDefined();
+    // With a title it never goes, even alone.
+    expect((await call(OWNER, "note.update", { id: "zzemptynot", patch: { title: "Keep" } })).status).toBe(200);
+    other.provider.destroy();
+    const titled = await call(OWNER, "note.closeEmpty", { id: "zzemptynot" });
+    expect(titled.body.result?.deleted).toBe(false);
+    // Empty title, nobody connected (the last socket's close is waited for): deleted outright.
+    expect((await call(OWNER, "note.update", { id: "zzemptynot", patch: { title: "" } })).status).toBe(200);
+    const gone = await call(OWNER, "note.closeEmpty", { id: "zzemptynot" });
+    expect(gone.body.result?.deleted).toBe(true);
+    expect(await noteRow("zzemptynot")).toBeUndefined();
+    // Someone else's note: refused as missing (its id isn't confirmed).
+    expect((await call(MEMBER, "note.closeEmpty", { id: OWN_NOTE })).status).toBe(404);
   });
 
   it("S3: shutdown (SIGTERM) stores every loaded document before closing, so nothing is lost", async () => {

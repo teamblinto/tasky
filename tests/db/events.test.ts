@@ -7,6 +7,7 @@ import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { makeSignature } from "better-auth/crypto";
 import { eq } from "drizzle-orm";
+import * as Y from "yjs";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { closePool, getDb } from "@/db/client";
 import * as schema from "@/db/schema";
@@ -192,6 +193,37 @@ describe.skipIf(!hasDb)("SEC-16: /api/events", () => {
     for (const id of ["zzhidden01", CAMPAIGN_TASK]) expect(guest.raw, `leaked ${id}`).not.toContain(id);
     expect(guest.events.filter((e) => e.id === WEBSITE_TASK)).toEqual([{ type: "task", id: WEBSITE_TASK, op: "upd", tab: "ownr" }]);
     await until(owner, (e) => e.id === "zzhidden01" && e.op === "del");
+    for (const e of [...guest.events, ...owner.events]) expect(Object.keys(e).sort()).toEqual(["id", "op", "tab", "type"]);
+    guest.ac.abort();
+    owner.ac.abort();
+  });
+
+  it("note events reach only people who can read the note: a guest never hears of one they can't", async () => {
+    const guest = await open(GUEST);
+    const owner = await open(OWNER);
+    const empty = Buffer.from(Y.encodeStateAsUpdate(new Y.Doc())).toString("base64");
+    const note = { title: "Secret note", color: "#FFFFFF", pinned: false, body: empty };
+    // Not the guest's to read: the owner's personal notes, a note in Campaign.
+    await call("note.create", { ...note, id: "zzpersnote", kind: "personal", projectId: "" });
+    await call("note.update", { id: "xdj0paku4t", patch: { title: "Renamed" } });
+    await call("note.create", { ...note, id: "zzcampnote", kind: "project", projectId: CAMPAIGN });
+    await call("note.update", { id: "zzcampnote", patch: { pinned: true } });
+    await call("note.delete", { id: "zzcampnote" });
+    await call("note.delete", { id: "zzpersnote" });
+    // Website's project notes: the guest hears of them.
+    await call("note.update", { id: "n4w8k2pt6c", patch: { pinned: false } });
+    await until(guest, (e) => e.id === "n4w8k2pt6c");
+    for (const id of ["zzpersnote", "xdj0paku4t", "zzcampnote"]) expect(guest.raw, `leaked ${id}`).not.toContain(id);
+    await until(owner, (e) => e.id === "zzcampnote" && e.op === "del");
+    // Shared by link (O9: guests may read it): its changes reach everyone, until it is unshared.
+    await call("note.share", { id: "xdj0paku4t", shared: true });
+    await until(guest, (e) => e.id === "xdj0paku4t");
+    await call("note.share", { id: "xdj0paku4t", shared: false });
+    await until(guest, (e) => e.id === "xdj0paku4t" && guest.events.filter((x) => x.id === "xdj0paku4t").length === 2);
+    const seen = guest.events.length;
+    await call("note.update", { id: "xdj0paku4t", patch: { title: "Private again" } });
+    await sentinel(guest, 3);
+    expect(guest.events.slice(seen)).toEqual([]);
     for (const e of [...guest.events, ...owner.events]) expect(Object.keys(e).sort()).toEqual(["id", "op", "tab", "type"]);
     guest.ac.abort();
     owner.ac.abort();

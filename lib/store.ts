@@ -17,6 +17,11 @@ export type Mutation<S> = {
    * fresh id. Used once when the server answers 409 id_conflict.
    */
   regenerate?: () => Mutation<S>;
+  /**
+   * A refusal rolls it back and is not kept for Retry: the caller shows its
+   * own error and keeps what was typed (the note composer, Copy link).
+   */
+  dropOnFail?: boolean;
 };
 
 type Pending<S> = Mutation<S> & { clientMutationId: string };
@@ -133,7 +138,7 @@ export class Store<S, U> {
       return this.flush(again, false);
     }
     // Rolled back from the view until Retry; Discard drops it.
-    this.failed.push(entry);
+    if (!entry.dropOnFail) this.failed.push(entry);
     this.changed();
     return false;
   }

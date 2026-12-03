@@ -120,6 +120,15 @@ export function collabBinding(name: string, kind: "note" | "description"): Colla
     onAuthenticationFailed: () => stop("forbidden", ""),
   });
 
+  const destroy = () => {
+    if (open.get(name) !== binding) return;
+    open.delete(name);
+    dead = true;
+    clearTimeout(timer);
+    provider?.destroy();
+    doc.destroy();
+    emitAll();
+  };
   const binding: CollabBinding = {
     name,
     doc,
@@ -141,12 +150,21 @@ export function collabBinding(name: string, kind: "note" | "description"): Colla
         // keep the same binding.
         queueMicrotask(() => {
           if (--refs > 0 || open.get(name) !== binding) return;
-          open.delete(name);
-          dead = true;
-          clearTimeout(timer);
-          provider?.destroy();
-          doc.destroy();
-          emitAll();
+          // Changes the server hasn't acknowledged (offline): the document
+          // stays open in the background until they arrive, so closing an
+          // editor never loses them (§7.7: Close closes at once). The guard
+          // and beforeunload still see it meanwhile.
+          if (!dead && provider?.hasUnsyncedChanges) {
+            const off = binding.subscribe(() => {
+              if (refs > 0 || open.get(name) !== binding) return off();
+              if (dead || !provider?.hasUnsyncedChanges) {
+                off();
+                destroy();
+              }
+            });
+            return;
+          }
+          destroy();
         });
       };
     },
@@ -179,6 +197,20 @@ export function collabUnsynced(name?: string): boolean {
   return false;
 }
 
+/**
+ * The unsaved-changes guard's document condition (architecture.md §7.7b,
+ * O7): changes the server hasn't acknowledged while the socket isn't
+ * connected (offline or reconnecting). While connected, an edit is already
+ * on its way (sent within ~50 ms) and leaving loses nothing, so it doesn't ask.
+ */
+export const docAtRisk = (b: { unsynced: boolean; state: CollabState }) => b.unsynced && b.state !== "synced";
+
+/** Whether any document open in this tab is at risk (the guard and `beforeunload`). */
+export function collabAtRisk(): boolean {
+  for (const b of open.values()) if (docAtRisk({ unsynced: b.unsynced(), state: b.state() })) return true;
+  return false;
+}
+
 /** Resolves true once nothing is unsynced (or `name` isn't), false after `ms`. */
 export function waitCollabSynced(ms = 10_000, name?: string): Promise<boolean> {
   if (!collabUnsynced(name)) return Promise.resolve(true);
@@ -191,6 +223,50 @@ export function waitCollabSynced(ms = 10_000, name?: string): Promise<boolean> {
       clearTimeout(end);
       listeners.delete(check);
       resolve(ok);
+    }
+    listeners.add(check);
+  });
+}
+
+/** Whether a fragment holds no text and no image (an empty paragraph counts as empty). */
+function fragmentEmpty(node: Y.XmlFragment | Y.XmlElement): boolean {
+  for (const child of node.toArray()) {
+    if (child instanceof Y.XmlText) {
+      if (child.toString().replace(/<[^>]*>/g, "").trim()) return false;
+    } else if (child instanceof Y.XmlElement) {
+      if (child.nodeName === "image" || child.nodeName === "img") return false;
+      if (!fragmentEmpty(child)) return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Whether the document open in this tab holds nothing (close-empty, §7.2);
+ * null when it isn't open or hasn't synced (this tab can't tell).
+ */
+export function collabDocEmpty(name: string): boolean | null {
+  const b = open.get(name);
+  if (!b || b.state() !== "synced") return null;
+  return fragmentEmpty(b.doc.getXmlFragment(COLLAB_FIELD));
+}
+
+/**
+ * Resolves once this tab no longer holds `name` open (its editor unmounted
+ * and the provider is destroyed), or after `ms`. The server then counts the
+ * connections left without this tab's.
+ */
+export function collabClosed(name: string, ms = 2_000): Promise<void> {
+  if (!open.has(name)) return Promise.resolve();
+  return new Promise((resolve) => {
+    const end = setTimeout(done, ms);
+    const check = () => {
+      if (!open.has(name)) done();
+    };
+    function done() {
+      clearTimeout(end);
+      listeners.delete(check);
+      resolve();
     }
     listeners.add(check);
   });

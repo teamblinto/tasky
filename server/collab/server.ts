@@ -35,22 +35,11 @@ import { appOrigin } from "../mutation.ts";
 import { docAccess, loadAccessData, type DocAccess, type DocTarget, type PlaceData, type Role } from "../policy.ts";
 import { parseDocName, type DocRef } from "../../lib/docNames.ts";
 import { setRevoker, type RevokeSpec } from "./revoke.ts";
+import { setDocBridge } from "./docs.ts";
+import { LIMITS } from "./limits.ts";
 import { deriveFromYDoc, dropUnsafeImages, htmlToYUpdate } from "./richdoc.ts";
 
-export const LIMITS = {
-  /** WebSocket frame (crossws/ws maxPayload). */
-  maxPayload: 1024 * 1024,
-  /** Encoded document state (O10). */
-  maxDoc: 2 * 1024 * 1024,
-  /** Awareness update per message. */
-  maxAwareness: 2 * 1024,
-  /** Token bucket per document connection. */
-  burst: 60,
-  perSecond: 20,
-  socketsPerUser: 10,
-  docsPerUser: 20,
-  recheckMs: 5 * 60_000,
-};
+export { LIMITS };
 
 /** Close codes the client acts on (ui/editor/collab.ts). */
 export const CLOSE = { forbidden: 4403, tooLarge: 4413, rate: 4429, restart: 1012 } as const;
@@ -498,6 +487,24 @@ export async function createCollab(options: CollabOptions = {}): Promise<Collab>
       ),
     );
   setRevoker(revokeFn);
+  setDocBridge({
+    async flush(documentName) {
+      const document = hocuspocus.documents.get(documentName);
+      if (!document) return;
+      // Our own store, now: the debounced one may still be waiting (2–10 s).
+      const run = store(document, documentName, undefined);
+      inflight.add(run);
+      try {
+        await run;
+      } finally {
+        inflight.delete(run);
+      }
+    },
+    live(documentName) {
+      const document = hocuspocus.documents.get(documentName);
+      return document ? { connections: document.getConnectionsCount(), html: deriveFromYDoc(document).html } : null;
+    },
+  });
 
   const timer = setInterval(() => void recheck([...entries.values()]).catch(() => undefined), LIMITS.recheckMs);
   timer.unref();
@@ -531,6 +538,7 @@ export async function createCollab(options: CollabOptions = {}): Promise<Collab>
       ws.closeAll(CLOSE.restart, "restart");
       await idle();
       setRevoker(undefined);
+      setDocBridge(undefined);
     },
   };
 }

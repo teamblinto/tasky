@@ -9,6 +9,10 @@ const PROTOTYPE_URL = `http://127.0.0.1:${process.env.PROTOTYPE_PORT || 3200}`;
 // host (the create-workspace link field) render text of the same width.
 const APP_URL = `http://127.0.0.1:${process.env.APP_PORT || 3020}`;
 const PROD_URL = `http://127.0.0.1:${process.env.PROD_PORT || 3300}`;
+// The test app runs on E2E_DATABASE_URL (parity/app-server.mjs); the workers'
+// fixture resets (db/client.ts reads DATABASE_URL) must reach the same
+// database, or every reset after the first test lands in another one.
+if (process.env.E2E_DATABASE_URL) process.env.DATABASE_URL = process.env.E2E_DATABASE_URL;
 
 export default defineConfig({
   testDir: "./tests/e2e",

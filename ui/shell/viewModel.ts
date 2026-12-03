@@ -31,6 +31,26 @@ export type TaskMenu =
   /** A comment's ⋯ menu (CommentMenu, TMB:633-760): by comment id, with its index for the link. */
   | { type: "cmenu"; taskId: string; cid: string; ix: number; left: number; top: number; copied?: boolean };
 
+/**
+ * A note menu or popover (the prototype's `menu` types kcolor / kproj /
+ * nmenu on the Notes page, pncolor / pnmenu on a project's Notes tab):
+ * `target` is a note id or "__c", the open composer.
+ */
+export type NoteMenu = {
+  type: "kcolor" | "kproj" | "nmenu" | "pncolor" | "pnmenu";
+  target: string;
+  left?: number;
+  top?: number | null;
+  bottom?: number | null;
+  copied?: boolean;
+};
+
+/** A note composer (the prototype's `keep._c` / `pnc`): local until it closes. */
+export type NoteDraft = { id: string; title: string; body: string; color: string; colorChanged: boolean; pinned: boolean; projectId: string };
+
+/** Someone else's shared note being read (SharedNoteDialog): no socket, refetched on its events. */
+export type SharedNoteState = { id: string; owner: string; loading: boolean; error: string; note: { title: string; body: string } | null };
+
 /** The subtask quick-add's fields (the prototype's `tasks._new`, `ms()`). */
 export type SubNew = { priority: string; assignee: string; due: string; time: string; start: string; startTime: string };
 
@@ -124,7 +144,7 @@ export type UiState = Omit<TaskUi, "page" | "projectId" | "mtView"> & {
   /** The Share dialog. */
   projectShare: ProjectShare | null;
   /** One app menu at a time (the prototype's `menu`). */
-  menu: string | SpMenu | TaskMenu | null;
+  menu: string | SpMenu | TaskMenu | NoteMenu | null;
   searchOpen: boolean;
   searchQuery: string;
   shortcutsOpen: boolean;
@@ -161,6 +181,21 @@ export type UiState = Omit<TaskUi, "page" | "projectId" | "mtView"> & {
   cNext: Record<string, string>;
   /** A comment being edited inline. */
   cmEdit: { taskId: string; cid: string; text: string } | null;
+  /** The Notes page's composer, and a project Notes tab's (with its project). */
+  kc: NoteDraft | null;
+  pnc: (NoteDraft & { pid: string }) | null;
+  /** The composer's note was refused: shown in the reopened composer. */
+  noteError: string;
+  /** The note open in the editor (/notes/{id}, /projects/{p}/notes/{id}). */
+  noteId: string | null;
+  /** Note title drafts by note id (drafts.js kind "note" / "pnote"), and the last commit's error. */
+  noteDrafts: Record<string, TextDraft>;
+  noteDraftError: string;
+  /** Copy link: in progress, and its error. */
+  noteSharing: boolean;
+  noteLinkError: string | null;
+  /** Someone else's shared note (/notes/{id}?owner={uid}). */
+  sharedNote: SharedNoteState | null;
 };
 
 export const NAV_PAGES = ["mytasks", "managing", "notes", "timesheet", "workload", "sprints", "team", "settings", "trash"] as const;

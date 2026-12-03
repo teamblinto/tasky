@@ -75,6 +75,15 @@ export const MASKS: Mask[] = [
       note: "The @mention list's photos: demo SVGs in the prototype, Google photos in the new app (differences.md #3).",
     },
   ]),
+  // Phase 8: a project note's author avatar (cards and the editor).
+  ...["project-notes", "note-dialog", "note-menu"].map(
+    (capture): Mask => ({
+      capture,
+      selector: '[style*="/avatars/"]',
+      reason: "avatar-url",
+      note: "A project note's author avatar shows the seed's demo SVG in the prototype; the new app doesn't serve them (Google photos in production) (differences.md #3).",
+    }),
+  ),
   {
     capture: "share-dialog",
     // Each person's picture: the prototype's demo SVG <img>, the new app's initial (no Google photo in the seed).

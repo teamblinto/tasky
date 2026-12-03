@@ -90,7 +90,16 @@ export type CaptureAction =
   // Phase 7: files.
   | "files-details"
   | "files-activity"
-  | "files-lightbox";
+  | "files-lightbox"
+  // Phase 8: notes.
+  | "note-open"
+  | "note-composer"
+  | "note-format-toolbar"
+  | "note-slash-menu"
+  | "note-link-card"
+  | "note-menu"
+  | "note-color"
+  | "note-project-menu";
 
 const ALL_ROLES: Persona[] = ["owner", "manager", "member", "guest"];
 const ALL_VIEWPORTS: ViewportName[] = ["desktop", "laptop", "phone"];
@@ -306,7 +315,7 @@ export const CAPTURES: Capture[] = [
   },
   {
     // The shell around the project page; its task list is the Phase 5
-    // `project-tasks` rows, its Notes tab Phase 8 (differences.md #10).
+    // `project-tasks` rows, its Notes tab the Phase 8 `project-notes` rows.
     id: "project-page",
     phase: 3,
     route: { prototype: `/noor-studio/projects/${WEBSITE}`, app: `/noor-studio/projects/${WEBSITE}` },
@@ -321,7 +330,60 @@ export const CAPTURES: Capture[] = [
   ...taskStates(),
   ...detailStates(),
   ...fileStates(),
+  ...noteStates(),
 ];
+
+/**
+ * Phase 8: notes on the seed. Each persona has two personal notes ("Launch
+ * checklist" tagged Website, "Ideas for our next sprint"); Website has two
+ * project notes ("Launch plan", pinned, and "Brand guidelines"). They
+ * compare the content area, and the dialog, menu or popup open over it.
+ * Notes are opened by clicking (a personal note's id differs per persona);
+ * the owner's also by its link. The editing states (slash menu, link card)
+ * use the composer, so no capture changes a stored note.
+ */
+function noteStates(): Capture[] {
+  const OWN_NOTE = "xdj0paku4t"; // the owner's "Launch checklist"
+  const LAUNCH_PLAN = "n4w8k2pt6c";
+  const EDIT = '[role="dialog"][aria-label="Edit note"]';
+  const row = (id: string, path: string, state: string, extra: Partial<Capture> = {}): Capture => ({
+    id,
+    phase: 8,
+    route: { prototype: `/noor-studio${path}`, app: `/noor-studio${path}` },
+    roles: ALL_ROLES,
+    viewports: ALL_VIEWPORTS,
+    state,
+    fixture: "seed",
+    waitForText: "Your workspace",
+    regions: [CONTENT],
+    ...extra,
+  });
+  const projectNotes = `/projects/${WEBSITE}/notes`;
+  return [
+    row("notes", "/notes", "default"),
+    row("notes", "/notes", "empty", { fixture: "empty" }),
+    row("notes", "/notes", "composer", { action: "note-composer" }),
+    row("project-notes", projectNotes, "default"),
+    // Campaign has no notes (the guest can't open it).
+    row("project-notes", "/projects/g7t2k9cm5w/notes", "empty", { roles: ["owner", "manager", "member"] }),
+    row("project-notes", projectNotes, "composer", { action: "note-composer" }),
+    // The editor: a personal note opened from its card, the owner's by its link, a project note by its link.
+    row("note-dialog", "/notes", "personal", { action: "note-open", regions: [EDIT] }),
+    row("note-dialog", `/notes/${OWN_NOTE}`, "link", { roles: ["owner"], regions: [EDIT] }),
+    row("note-dialog", `${projectNotes}/${LAUNCH_PLAN}`, "project", { regions: [EDIT] }),
+    // Someone else's note by link (the seed's aren't shared): "This note isn't shared."; the owner's own opens it.
+    row("shared-note", `/notes/${OWN_NOTE}?owner=demo-omar`, "unshared", { roles: ["manager", "member", "guest"], regions: ['[role="dialog"][aria-label="Shared note"]'] }),
+    // The editor's popups.
+    row("note-editor", "/notes", "format-toolbar", { action: "note-format-toolbar", regions: [EDIT, ".zt-fbar"] }),
+    row("note-editor", "/notes", "slash-menu", { action: "note-slash-menu", regions: [".zt-note-composer", ".zt-slash"] }),
+    row("note-editor", "/notes", "link-card", { action: "note-link-card", regions: [".zt-note-composer", ".zt-lcard"] }),
+    // The card menus.
+    row("note-menu", "/notes", "more", { action: "note-menu", regions: [CONTENT, '[role="menu"][aria-label="Note options"]'] }),
+    row("note-menu", "/notes", "color", { action: "note-color", regions: [CONTENT, '[role="dialog"][aria-label="Note color"]'] }),
+    row("note-menu", "/notes", "project", { action: "note-project-menu", regions: [CONTENT, '[role="menu"][aria-label="Add to project"]'] }),
+    row("note-menu", projectNotes, "project-more", { action: "note-menu", regions: [CONTENT, '[role="menu"][aria-label="Note options"]'] }),
+  ];
+}
 
 /**
  * Phase 7: files, on the "files" fixture (fixtures/files.ts): Website

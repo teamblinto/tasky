@@ -2,7 +2,7 @@
 // pathFromState for every page, settings tab, role and the team page.
 import { describe, expect, it } from "vitest";
 import * as proto from "@prototype/lib/routes.js";
-import { pathFromRoute, routeFromPath, type ShellRole } from "@/lib/routes";
+import { pathFromRoute, routeFromPath, sharedNoteFromUrl, type ShellRole } from "@/lib/routes";
 
 const ROLES: ShellRole[] = ["owner", "manager", "member", "guest"];
 const PATHS = [
@@ -12,10 +12,18 @@ const PATHS = [
   ["projects"], ["projects", "p1"], ["projects", "p1", "notes"], ["projects", "p1", "board"], ["projects", "p1", "notes", "a", "b"], ["projects", "nope"],
   ["spaces"], ["spaces", "s1"], ["spaces", "nope"], ["spaces", "s1", "x"],
   ["tasks"], ["tasks", "t1"], ["tasks", "nope"], ["tasks", "t1", "x"], ["tasks", "d1"], ["tasks", "constructor"],
+  // Notes (Phase 8): a personal note, a project note, and each in the wrong place.
+  ["notes", "n1"], ["notes", "nope"], ["notes", "n1", "x"], ["notes", "q1"],
+  ["projects", "p1", "notes", "q1"], ["projects", "p1", "notes", "n1"], ["projects", "p1", "notes", "nope"], ["projects", "p1", "notes", "q1", "x"],
 ];
 // t1 is a task; d1 a draft (drafts never reach the new app's snapshot, security.md F12).
-const state = { spaces: [{ id: "s1", name: "S", projects: [{ id: "p1", name: "P" }] }], tasks: { t1: { name: "T", project: "P" }, d1: { name: "D", project: "P", draft: true } }, notes: [], pnotes: [], set: { teams: [] } };
-const places = { projects: ["p1"], spaces: ["s1"], tasks: { t1: true } };
+const state = { spaces: [{ id: "s1", name: "S", projects: [{ id: "p1", name: "P" }] }], tasks: { t1: { name: "T", project: "P" }, d1: { name: "D", project: "P", draft: true } }, notes: [], pnotes: [{ id: "n1" }], projNotes: { p1: [{ id: "q1" }] }, set: { teams: [] } };
+const places = {
+  projects: ["p1"],
+  spaces: ["s1"],
+  tasks: { t1: true },
+  notes: { n1: { kind: "personal" as const, projectId: null }, q1: { kind: "project" as const, projectId: "p1" } },
+};
 
 describe("routeFromPath / pathFromRoute", () => {
   for (const role of ROLES) {
@@ -34,9 +42,22 @@ describe("routeFromPath / pathFromRoute", () => {
           if (mine.page === "project") expect(mine.projectId, label).toBe(state.spaces[0].projects.find((p) => p.name === theirs.projName)?.id);
           if (mine.page === "space") expect(mine.spaceId, label).toBe(theirs.spaceId);
           expect(mine.detailId ?? null, label).toBe(theirs.detailId ?? null);
+          expect(mine.noteId ?? null, label).toBe(theirs.noteEdit ?? theirs.pnEdit ?? null);
           expect(pathFromRoute(mine), label).toBe(proto.pathFromState({ ...state, ...theirs }));
         }
       });
     }
   }
+});
+
+describe("sharedNoteFromUrl", () => {
+  it("someone else's note with ?owner= only", () => {
+    expect(sharedNoteFromUrl(["notes", "n1"], "?owner=u2", "u1")).toEqual({ id: "n1", owner: "u2" });
+    expect(sharedNoteFromUrl(["notes", "n1"], "?owner=u1", "u1")).toBeNull(); // one's own: the normal route
+    expect(sharedNoteFromUrl(["notes", "n1"], "", "u1")).toBeNull();
+    expect(sharedNoteFromUrl(["notes"], "?owner=u2", "u1")).toBeNull();
+    expect(sharedNoteFromUrl(["notes", "n1", "x"], "?owner=u2", "u1")).toBeNull();
+    expect(sharedNoteFromUrl(["projects", "n1"], "?owner=u2", "u1")).toBeNull();
+    expect(sharedNoteFromUrl(["notes", "%E0%A4%A"], "?owner=u2", "u1")).toEqual({ id: "%E0%A4%A", owner: "u2" });
+  });
 });

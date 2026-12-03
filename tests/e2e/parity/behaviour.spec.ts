@@ -11,6 +11,8 @@
 // (write, reply, like, edit, delete), the #comment- link, the unsaved
 // prompt for a dirty task name, and the rich-text editor's rules. Phase 7:
 // attach, open and remove a task's file; a comment's image and the viewer.
+// Phase 8: notes (n and the composer, edit, pin, recolour, Copy link and
+// Stop sharing, close-empty).
 import { expect, test, type BrowserContext, type Page, type TestInfo } from "@playwright/test";
 import { loadAppFixture, prototypeStorage, type Fixture } from "./fixtures";
 import { freezeClock, PROTOTYPE_ONLY_CSS, seed, seedPrototype, signInApp } from "./harness";
@@ -751,6 +753,99 @@ for (const app of APPS) {
       });
       await expect(editor.locator("strong", { hasText: "bold" })).toHaveCount(1);
       await expect(editor.locator("code", { hasText: "code" })).toHaveCount(1);
+      await context.close();
+    });
+
+    // ---- Phase 8: notes -------------------------------------------------------
+    test("notes: n opens the composer; a note is created, edited, pinned and recoloured", async ({ browser }, testInfo) => {
+      const { page, context } = await open(app, browser, testInfo, "/noor-studio/dashboard", "seed", { fresh: true });
+      await shell(page);
+      // n: the Notes page with its composer, the text field focused.
+      await page.locator("body").press("n");
+      await expect(page).toHaveURL(/\/noor-studio\/notes$/);
+      const composer = page.locator('[data-rte="note-composer"]');
+      await expect(composer).toBeFocused();
+      await page.keyboard.type("Groceries for the offsite");
+      await page.getByRole("textbox", { name: "Title" }).fill("Offsite");
+      await page.locator(".zt-note-composer").getByRole("button", { name: "Close", exact: true }).click();
+      await expect(composer).toHaveCount(0);
+      const card = page.locator(".zt-kcard", { hasText: "Offsite" });
+      await expect(card).toHaveCount(1);
+      await expect(card).toContainText("Groceries for the offsite");
+      // Newest first.
+      await expect(page.locator(".zt-kcard").first()).toContainText("Offsite");
+      // Edit: the title (saved on blur) and the text.
+      await card.click();
+      const dialog = page.getByRole("dialog", { name: "Edit note" });
+      await expect(dialog).toBeVisible();
+      const editor = dialog.locator('[data-rte="note-editor"]');
+      await page.waitForFunction(() => {
+        const el = document.querySelector('[data-rte="note-editor"]');
+        return !!el && (!el.hasAttribute("data-collab-state") || el.getAttribute("data-collab-state") === "synced");
+      });
+      const title = dialog.getByRole("textbox", { name: "Title" });
+      await title.fill("Offsite plan");
+      await editor.click();
+      await page.keyboard.press("Control+End");
+      await page.keyboard.type(" and snacks");
+      await expect(dialog.getByText(/^Edited /)).toBeVisible();
+      await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      await expect(dialog).toHaveCount(0);
+      const edited = page.locator(".zt-kcard", { hasText: "Offsite plan" });
+      await expect(edited).toContainText("and snacks");
+      // Pin: a Pinned section with it, then Others.
+      await edited.hover();
+      await edited.getByRole("button", { name: "Pin note" }).click();
+      await expect(page.getByText("Pinned", { exact: true })).toBeVisible();
+      await expect(page.getByText("Others", { exact: true })).toBeVisible();
+      await expect(page.locator(".zt-kcard").first()).toContainText("Offsite plan");
+      await expect(edited.getByRole("button", { name: "Unpin note" })).toHaveCount(1);
+      // Recolour.
+      await edited.hover();
+      await edited.getByRole("button", { name: "Change note color" }).click();
+      const colors = page.getByRole("dialog", { name: "Note color" });
+      await colors.getByRole("button", { name: "Mint" }).click();
+      await expect(colors).toHaveCount(0);
+      await expect(edited).toHaveCSS("background-color", "rgb(226, 246, 211)");
+      await context.close();
+    });
+
+    test("notes: Copy link shares a personal note, Stop sharing undoes it; closing an emptied note deletes it", async ({ browser }, testInfo) => {
+      const { page, context } = await open(app, browser, testInfo, "/noor-studio/notes", "seed", { fresh: true });
+      await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+      await shell(page);
+      const card = page.locator(".zt-kcard", { hasText: "Ideas for our next sprint" });
+      const id = (await card.getAttribute("id"))!.replace("zt-note-", "");
+      await card.hover();
+      await card.getByRole("button", { name: "Note options" }).click();
+      const menu = page.getByRole("menu", { name: "Note options" });
+      await menu.getByRole("menuitem", { name: "Copy link" }).click();
+      await expect(menu.getByRole("menuitem", { name: "Link copied" })).toBeVisible();
+      const link = new URL(await page.evaluate(() => navigator.clipboard.readText()));
+      expect(link.pathname).toBe(`/noor-studio/notes/${id}`);
+      expect(link.searchParams.get("owner")).toBe("demo-omar");
+      await expect(menu).toHaveCount(0);
+      await expect(card.getByRole("img", { name: "Shared: anyone in the workspace with the link can view" })).toHaveCount(1);
+      // Stop sharing.
+      await card.hover();
+      await card.getByRole("button", { name: "Note options" }).click();
+      await page.getByRole("menu", { name: "Note options" }).getByRole("menuitem", { name: "Stop sharing" }).click();
+      await expect(card.getByRole("img", { name: "Shared: anyone in the workspace with the link can view" })).toHaveCount(0);
+      // Emptied and closed: gone.
+      await card.click();
+      const dialog = page.getByRole("dialog", { name: "Edit note" });
+      await page.waitForFunction(() => {
+        const el = document.querySelector('[data-rte="note-editor"]');
+        return !!el && (!el.hasAttribute("data-collab-state") || el.getAttribute("data-collab-state") === "synced");
+      });
+      await dialog.getByRole("textbox", { name: "Title" }).fill("");
+      await dialog.locator('[data-rte="note-editor"]').click();
+      await page.keyboard.press("Control+a");
+      await page.keyboard.press("Delete");
+      await dialog.getByRole("button", { name: "Close", exact: true }).click();
+      await expect(dialog).toHaveCount(0);
+      await expect(page.locator(`#zt-note-${id}`)).toHaveCount(0);
+      await expect(page.locator(".zt-kcard")).toHaveCount(1);
       await context.close();
     });
   });
