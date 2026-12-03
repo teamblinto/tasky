@@ -473,11 +473,17 @@ describe.skipIf(!hasDb)("Phase 8: the collaboration server (S3, SEC-10…15)", (
     other.provider.destroy();
     const titled = await call(OWNER, "note.closeEmpty", { id: "zzemptynot" });
     expect(titled.body.result?.deleted).toBe(false);
+    // An image put in earlier and since removed from the text: its file row is still live.
+    await db().insert(schema.files).values({ id: "zzemptyfil", workspaceId: WS, key: `ws/${WS}/zzemptyfil`, name: "a.png", size: 1, mime: "image/png", ownerType: "note", ownerId: "zzemptynot", inline: true });
     // Empty title, nobody connected (the last socket's close is waited for): deleted outright.
     expect((await call(OWNER, "note.update", { id: "zzemptynot", patch: { title: "" } })).status).toBe(200);
     const gone = await call(OWNER, "note.closeEmpty", { id: "zzemptynot" });
     expect(gone.body.result?.deleted).toBe(true);
     expect(await noteRow("zzemptynot")).toBeUndefined();
+    // Its files go with it: marked deleted with no batch, so trash-purge removes the bucket objects.
+    const [file] = await db().select().from(schema.files).where(eq(schema.files.id, "zzemptyfil"));
+    expect(file.deletedAt).not.toBeNull();
+    expect(file.deletedBatch).toBeNull();
     // Someone else's note: refused as missing (its id isn't confirmed).
     expect((await call(MEMBER, "note.closeEmpty", { id: OWN_NOTE })).status).toBe(404);
   });
