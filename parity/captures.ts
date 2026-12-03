@@ -154,7 +154,11 @@ export type CaptureAction =
   | "toast-subtask"
   | "toast-comment"
   | "toast-link"
-  | "toast-note";
+  | "toast-note"
+  // Phase 14: the header search.
+  | "search-results"
+  | "search-empty"
+  | "search-note";
 
 const ALL_ROLES: Persona[] = ["owner", "manager", "member", "guest"];
 const STAFF: Persona[] = ["owner", "manager"];
@@ -392,6 +396,7 @@ export const CAPTURES: Capture[] = [
   ...sprintStates(),
   ...trashStates(),
   ...timeStates(),
+  ...searchStates(),
 ];
 
 /**
@@ -740,4 +745,26 @@ function trashStates(): Capture[] {
     toast("toast-link", `/tasks/${LINKED}`),
     toast("toast-note", "/notes"),
   ];
+}
+
+/**
+ * Phase 14: the header search's results popover over the Dashboard, with
+ * results (tasks and notes), no results, and a project note's snippet.
+ * Every role can open Website, so each sees rows; the header is captured
+ * with it (the field, its clear button and the highlighted row).
+ */
+function searchStates(): Capture[] {
+  const row = (action: CaptureAction): Capture => ({
+    id: "search",
+    phase: 14,
+    route: { prototype: "/noor-studio", app: "/noor-studio" },
+    roles: ALL_ROLES,
+    viewports: ALL_VIEWPORTS,
+    state: action.replace("search-", ""),
+    fixture: "seed",
+    waitForText: "Your workspace",
+    regions: [".zt-header", "#global-search-results"],
+    action,
+  });
+  return [row("search-results"), row("search-empty"), row("search-note")];
 }
