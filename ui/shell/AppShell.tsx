@@ -32,6 +32,7 @@ import { TaskDetailView } from "@/ui/tasks/TaskDetailView";
 import { SettingsMenus } from "@/ui/settings/SettingsMenus";
 import { SettingsView } from "@/ui/settings/SettingsView";
 import { InboxView } from "@/ui/inbox/InboxView";
+import { AllSprintsView } from "@/ui/sprints/AllSprintsView";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 import type { Shell } from "./types";
@@ -98,6 +99,8 @@ export function AppShell({ v: base, page }: { v: Omit<Shell, "mobileNav">; page:
                 <SettingsView sg={v.sg} signOut={v.signOut} />
               ) : v.ib.pgInbox ? (
                 <InboxView v={{ ...v.ib, cf: v.cf }} />
+              ) : v.asp.show ? (
+                <AllSprintsView asp={v.asp} />
               ) : (
                 !v.pgDash && <StubPage page={page} />
               )}

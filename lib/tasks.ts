@@ -29,6 +29,8 @@ export type Task = {
   outcome: boolean | null;
   /** The day it was completed. */
   completedAt: string;
+  /** The manager's own estimate ("2h"; managerTime.js), read by sprint load (Phase 12). */
+  pmEstimate?: string;
 };
 
 export type Repeat = Record<string, unknown>;
@@ -257,6 +259,7 @@ export type TaskRow = {
   outOfSprint: string | null;
   outcome: boolean | null;
   completedAt: string | null;
+  pmEstimate?: string | null;
 };
 
 export function taskFromRow(r: TaskRow): Task {
@@ -280,5 +283,6 @@ export function taskFromRow(r: TaskRow): Task {
     outOfSprint: r.outOfSprint ?? "",
     outcome: r.outcome,
     completedAt: r.completedAt ?? "",
+    ...(r.pmEstimate ? { pmEstimate: r.pmEstimate } : {}),
   };
 }

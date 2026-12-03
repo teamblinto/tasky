@@ -23,6 +23,7 @@ import { flashComment, type DraftSource } from "@/ui/tasks/detailValues";
 import { textDrafts } from "@/ui/tasks/textDrafts";
 import { sedDirty } from "@/ui/places/statusEditorValues";
 import { todayIso } from "@/lib/dates";
+import { sprintValues } from "@/ui/sprints/sprintValues";
 import { useModalFocus } from "@/ui/hooks/useModalFocus";
 import { ImageLightbox } from "@/ui/ImageLightbox";
 import { PopoverClamp } from "@/ui/PopoverClamp";
@@ -728,11 +729,14 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     threadOf: tasks.threadOf,
     today: todayIso(),
   });
+  // eslint-disable-next-line react-hooks/refs -- openTask reads its refs only from event handlers, never while rendering
+  const asp = useMemo(() => sprintValues(view.server, ui.page, { mutate: (m) => void store.mutate(m), openTask, today: todayIso() }), [view.server, ui.page, store, openTask]);
 
   const v: Omit<Shell, "mobileNav"> = {
     ...base,
     sg,
     ib,
+    asp,
     ...places,
     ...tasks,
     pjv,
