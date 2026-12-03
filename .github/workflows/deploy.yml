@@ -1,0 +1,152 @@
+# Build the image and deploy it to a Docker host (deploy/docker-compose.yml
+# behind the host's shared Traefik). Every push to main deploys to the `test`
+# environment; "Run workflow" can pick another environment.
+#
+# Everything per environment is in Settings → Environments → <name>:
+#   vars:    DEPLOY_HOST, DEPLOY_USER, DEPLOY_PATH (absolute), APP_HOST
+#            (the public hostname), SEED_ON_DEPLOY ("1": reset the demo seed
+#            workspace on every deploy; never on production)
+#   secrets: DEPLOY_SSH_KEY (private key for DEPLOY_USER), DEPLOY_KNOWN_HOSTS
+#            (ssh-keyscan of DEPLOY_HOST), POSTGRES_PASSWORD, S3_SECRET,
+#            BETTER_AUTH_SECRET, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
+# A production deploy is a `production` environment with its own values (and
+# required reviewers), plus a trigger change below.
+# It doesn't wait for CI (ci.yml): a red check doesn't block a test deploy.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: GitHub environment to deploy to
+        default: test
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+
+jobs:
+  build:
+    name: Build and push image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ env.IMAGE }}:sha-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3
+      - uses: docker/login-action@74a5d142397b4f367a81961eba4e8cd7edddf772 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE }}:sha-${{ github.sha }}
+            ${{ env.IMAGE }}:main
+          # Layer cache across runs (the pnpm install layer rarely changes).
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    name: Deploy (${{ inputs.environment || 'test' }})
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: ${{ inputs.environment || 'test' }}
+      url: https://${{ vars.APP_HOST }}
+    # One deploy at a time per environment; a newer push waits, never cancels one mid-way.
+    concurrency:
+      group: deploy-${{ inputs.environment || 'test' }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: read
+    env:
+      APP_IMAGE: ${{ needs.build.outputs.image }}
+      DEPLOY_TARGET: ${{ vars.DEPLOY_USER }}@${{ vars.DEPLOY_HOST }}
+      DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: SSH key
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'Host *\n  IdentityFile ~/.ssh/id_deploy\n  StrictHostKeyChecking yes\n' > ~/.ssh/config
+
+      - name: Write .env
+        env:
+          APP_HOST: ${{ vars.APP_HOST }}
+          TASKY_ENV: ${{ inputs.environment == 'production' && 'production' || 'preview' }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+          S3_SECRET: ${{ secrets.S3_SECRET }}
+          BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+        run: |
+          umask 077
+          {
+            echo "COMPOSE_PROJECT=tasky-${{ inputs.environment || 'test' }}"
+            for k in APP_IMAGE APP_HOST TASKY_ENV POSTGRES_PASSWORD S3_SECRET BETTER_AUTH_SECRET GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET; do
+              printf '%s=%s\n' "$k" "${!k}"
+            done
+          } > deploy.env
+
+      - name: Copy files
+        run: |
+          ssh "$DEPLOY_TARGET" "mkdir -p '$DEPLOY_PATH' && chmod 700 '$DEPLOY_PATH'"
+          scp deploy/docker-compose.yml "$DEPLOY_TARGET:$DEPLOY_PATH/docker-compose.yml"
+          scp deploy.env "$DEPLOY_TARGET:$DEPLOY_PATH/.env"
+          rm deploy.env
+
+      - name: Pull, migrate, start
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SEED: ${{ vars.SEED_ON_DEPLOY }}
+        run: |
+          ssh "$DEPLOY_TARGET" "cd '$DEPLOY_PATH' && GHCR_USER='${{ github.actor }}' SEED='$SEED' bash -s" <<EOF
+          set -euo pipefail
+          printf '%s' '$GHCR_TOKEN' | docker login ghcr.io -u "\$GHCR_USER" --password-stdin >/dev/null
+          docker compose pull --quiet app
+          docker logout ghcr.io >/dev/null
+          docker compose up -d --wait db minio
+          # Migrations run before the new version takes traffic, never at boot.
+          docker compose run --rm --no-deps app node dist/db/migrate.js
+          if [ "\$SEED" = "1" ]; then
+            docker compose run --rm --no-deps -e TASKY_ALLOW_SEED=1 app node dist/scripts/db-seed.js fixtures/seed.json --reset
+          fi
+          docker compose up -d --wait --remove-orphans app
+          docker image prune -f >/dev/null
+          docker compose ps
+          EOF
+
+      - name: Check the public URL
+        run: |
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "https://${{ vars.APP_HOST }}/healthz" || true)
+            [ "$code" = 200 ] && { echo "https://${{ vars.APP_HOST }} is up"; exit 0; }
+            sleep 5
+          done
+          echo "::error::https://${{ vars.APP_HOST }}/healthz answered $code"
+          exit 1
