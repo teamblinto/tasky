@@ -163,7 +163,7 @@ export function openLog(d: TimeDeps, id: string, el: HTMLElement | null, date?: 
 }
 
 /** Opens the time entry editor on your own entry (openTimeEntry, TM:481-517); a dirty one open asks first. */
-function openEntry(d: TimeDeps, entry: TimeEntry, ask: (go: () => void) => void) {
+export function openEntry(d: TimeDeps, entry: TimeEntry, ask: (go: () => void) => void) {
   const s = d.getServer();
   if (entry.who !== s.me.id || !canTimeTask(s, entry.taskId)) return;
   const go = () => setTime(d, { logEdit: entryDraft(entry, localIso(new Date())) });

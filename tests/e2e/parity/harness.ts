@@ -485,6 +485,109 @@ const SPRINT_ACTIONS = {
   },
 } satisfies Record<string, (page: Page) => Promise<void>>;
 
+// ---- Phase 11: Timesheet, Workload, Team ----------------------------------------
+const main = (page: Page) => page.locator("main");
+/** Previous / Next week `times` times: "This week" then shows (it does off the current week). */
+async function weekNav(page: Page, label: "Previous week" | "Next week", times = 1) {
+  for (let i = 0; i < times; i++) await main(page).getByRole("button", { name: label, exact: true }).click();
+  await main(page).getByRole("button", { name: "This week", exact: true }).waitFor();
+  await away(page);
+}
+/** A toolbar switch ("Hide weekends", "Hide completed") flipped to `on`. */
+async function flip(page: Page, name: string, on: boolean) {
+  await main(page).getByRole("switch", { name, exact: true }).click();
+  await main(page).locator(`[role="switch"][aria-checked="${on}"]`, { hasText: name }).waitFor();
+  await away(page);
+}
+/** The week range button (no label of its own: its text is the range) opens WorkWeekPopover. */
+async function weekPicker(page: Page) {
+  await main(page).locator('.zt-week-controls [aria-haspopup="dialog"]').click();
+  await page.getByRole("dialog", { name: "Pick a week" }).waitFor();
+  await away(page);
+}
+async function teamTab(page: Page, name: string) {
+  const tabs = page.getByRole("tablist", { name: "Team views" });
+  await tabs.getByRole("tab", { name, exact: true }).click();
+  await tabs.getByRole("tab", { name, exact: true, selected: true }).waitFor();
+  await away(page);
+}
+/** A TimeReport segmented control (`role=group`), and the option it shows picked. */
+async function segment(page: Page, group: string, option: string) {
+  const g = main(page).getByRole("group", { name: group, exact: true });
+  await g.getByRole("button", { name: option, exact: true }).click();
+  await g.locator('button[aria-pressed="true"]', { hasText: new RegExp(`^\\s*${option}\\s*$`) }).waitFor();
+  await away(page);
+}
+async function report(page: Page) {
+  await teamTab(page, "Report");
+  await main(page).getByText("Total logged").waitFor();
+}
+const TIME_ACTIONS = {
+  "week-prev": (page: Page) => weekNav(page, "Previous week"),
+  "week-next": (page: Page) => weekNav(page, "Next week"),
+  // Weeks with nothing logged (seed time ends on Dec 1).
+  "week-far": async (page: Page) => {
+    await weekNav(page, "Next week", 4);
+    await main(page).getByText("No time logged this week").waitFor();
+  },
+  "week-picker": weekPicker,
+  // On by default (B2 §0.7): turned off, the days off show.
+  "week-weekends": (page: Page) => flip(page, "Hide weekends", false),
+  "ts-entries": async (page: Page) => {
+    await main(page).getByRole("button", { name: "Time entries", exact: true }).click();
+    await main(page).locator('button[aria-pressed="true"]', { hasText: "Time entries" }).waitFor();
+    await away(page);
+  },
+  // The first day cell ("2h 15m logged on Mon Nov 30" / "Log time on Tue Dec 1"; not its "Open time log for …" clock).
+  "ts-cell-edit": async (page: Page) => {
+    await main(page).getByRole("button", { name: /^(Log time|[\dhms ]+ logged) on / }).first().click();
+    await main(page).getByPlaceholder("1h 30m").waitFor();
+    await away(page);
+  },
+  "ts-add-task": async (page: Page) => {
+    await main(page).getByRole("button", { name: "Add task", exact: true }).click();
+    await page.getByRole("menu", { name: "Choose a task" }).waitFor();
+    await away(page);
+  },
+  // Off by default (completed tasks show).
+  "wl-hide-completed": (page: Page) => flip(page, "Hide completed", true),
+  "team-workload": (page: Page) => teamTab(page, "Workload"),
+  "team-workload-prev": async (page: Page) => {
+    await teamTab(page, "Workload");
+    await weekNav(page, "Previous week");
+  },
+  "team-timesheet": (page: Page) => teamTab(page, "Timesheet"),
+  "team-timesheet-weekends": async (page: Page) => {
+    await teamTab(page, "Timesheet");
+    await flip(page, "Hide weekends", false);
+  },
+  "team-compare": (page: Page) => teamTab(page, "Logged vs Estimate"),
+  "team-week-picker": async (page: Page) => {
+    await teamTab(page, "Workload");
+    await weekPicker(page);
+  },
+  "team-report": report,
+  "report-month": async (page: Page) => {
+    await report(page);
+    await segment(page, "Period", "Month");
+  },
+  "report-project": async (page: Page) => {
+    await report(page);
+    await segment(page, "Group by", "Project");
+  },
+  "report-billable": async (page: Page) => {
+    await report(page);
+    await segment(page, "Billable", "Billable");
+  },
+  // The first person row with tasks ("Show Omar Farooq tasks").
+  "report-expand": async (page: Page) => {
+    await report(page);
+    await main(page).getByRole("button", { name: /^Show .+ tasks$/ }).first().click();
+    await main(page).getByRole("button", { name: /^Hide .+ tasks$/ }).first().waitFor();
+    await away(page);
+  },
+} satisfies Record<string, (page: Page) => Promise<void>>;
+
 /** Interactions run identically in both apps before a capture. */
 export const ACTIONS: Record<NonNullable<Capture["action"]>, (page: Page) => Promise<void>> = {
   ...PLACE_ACTIONS,
@@ -509,6 +612,7 @@ export const ACTIONS: Record<NonNullable<Capture["action"]>, (page: Page) => Pro
   },
   ...SPRINT_ACTIONS,
   ...TRASH_ACTIONS,
+  ...TIME_ACTIONS,
   // Phase 9: a Profile field edited, so the save bar shows.
   "settings-edit-name": async (page) => {
     const name = page.locator(".zt-settings-body").getByRole("textbox", { name: "Name" });

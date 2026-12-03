@@ -15,6 +15,15 @@ import type { Status, StatusGroup } from "@/lib/tasks";
 import type { StatusPlace } from "@/lib/statusEditor";
 import { inboxCount, type InboxTab } from "@/lib/inbox";
 import type { TimeMenu, TimeUi } from "@/ui/time/timeValues";
+import type { TimeViewsUi } from "@/lib/selectors/timeViews";
+
+/**
+ * The time views' popovers: the week picker (`tswk`, keyed by the page's week
+ * offset) and the Timesheet's "Add task" picker (`tspick`), B2 §0.6, §1.9.
+ */
+export type TimeViewMenu =
+  | { type: "tswk"; key: "tsWeek" | "wlWeek" | "tpWeek"; left: number; top: number }
+  | { type: "tspick"; left: number; top?: number; bottom?: number; maxH: number };
 
 /** The task screens' open menu (the prototype's `menu` types for them). */
 export type TaskMenu =
@@ -186,7 +195,7 @@ export type UiState = Omit<TaskUi, "page" | "projectId" | "mtView"> & {
   /** The Share dialog. */
   projectShare: ProjectShare | null;
   /** One app menu at a time (the prototype's `menu`). */
-  menu: string | SpMenu | TaskMenu | NoteMenu | SettingsMenu | TimeMenu | null;
+  menu: string | SpMenu | TaskMenu | NoteMenu | SettingsMenu | TimeMenu | TimeViewMenu | null;
   searchOpen: boolean;
   searchQuery: string;
   shortcutsOpen: boolean;
@@ -246,6 +255,8 @@ export type UiState = Omit<TaskUi, "page" | "projectId" | "mtView"> & {
   ibTab: InboxTab;
   /** The timer and Log time (ui/time/timeValues.ts). */
   time: TimeUi;
+  /** Timesheet, Workload, Team and the Time report (lib/selectors/timeViews.ts). */
+  tv: TimeViewsUi;
 };
 
 export const NAV_PAGES = ["mytasks", "managing", "notes", "timesheet", "workload", "sprints", "team", "settings", "trash"] as const;

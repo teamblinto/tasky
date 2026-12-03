@@ -10,6 +10,10 @@ import type { SettingsVals } from "@/ui/settings/settingsValues";
 import type { InboxVals } from "@/ui/inbox/inboxValues";
 import type { SprintVals } from "@/ui/sprints/sprintValues";
 import type { TimeVals } from "@/ui/time/timeValues";
+import type { TimesheetVals } from "@/ui/time/timesheetValues";
+import type { WorkloadVals } from "@/ui/time/workloadValues";
+import type { WorkWeekVals } from "@/ui/time/workWeekValues";
+import type { TeamVals } from "@/ui/time/teamValues";
 
 export type MobileNav = { active: boolean; open: boolean; openNavigation: () => void; close: () => void };
 
@@ -36,6 +40,11 @@ export type Shell = ShellValues & PlaceValues & TaskValues & TimeVals & {
   ib: InboxVals;
   /** Sprints (Phase 12). */
   asp: SprintVals;
+  /** Timesheet, Workload, the week picker and the Team page (Phase 11). */
+  ts: TimesheetVals;
+  wl: WorkloadVals;
+  wp: WorkWeekVals;
+  tp: TeamVals;
   /** Opens a page (through the unsaved-changes check). */
   go: (page: Page | "trash") => void;
   goSettings: (event: React.MouseEvent) => void;

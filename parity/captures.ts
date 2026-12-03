@@ -42,6 +42,27 @@ export type Capture = {
 };
 
 export type CaptureAction =
+  // Phase 11: the time views (the week controls are the same on each page).
+  | "week-prev"
+  | "week-next"
+  | "week-far"
+  | "week-picker"
+  | "week-weekends"
+  | "ts-entries"
+  | "ts-cell-edit"
+  | "ts-add-task"
+  | "wl-hide-completed"
+  | "team-workload"
+  | "team-workload-prev"
+  | "team-timesheet"
+  | "team-timesheet-weekends"
+  | "team-compare"
+  | "team-week-picker"
+  | "team-report"
+  | "report-month"
+  | "report-project"
+  | "report-billable"
+  | "report-expand"
   // Phase 12: sprints.
   | "sprints-team"
   | "sprints-overview"
@@ -370,7 +391,73 @@ export const CAPTURES: Capture[] = [
   ...inboxStates(),
   ...sprintStates(),
   ...trashStates(),
+  ...timeStates(),
 ];
+
+/**
+ * Phase 11: Timesheet, Workload and Team on the seed (the frozen week of Mon
+ * Nov 30: every persona has time logged that Monday). Timesheet and Workload
+ * × every role; Team is owner/manager only, members and guests get the
+ * dashboard in its place (routes.js:300-306), captured as `team-access`.
+ * The seed has two teams (the default one and Studio Team), so /team is the
+ * list. Actions that change a saved preference (Timesheet view, the
+ * switches, the report's Period / Billable / Group by) are `mutates`.
+ */
+function timeStates(): Capture[] {
+  const STUDIO_TEAM = "a8m3w7zk2c";
+  const PICK_WEEK = [CONTENT, '[role="dialog"][aria-label="Pick a week"]'];
+  const row = (id: string, path: string, state: string, extra: Partial<Capture> = {}): Capture => ({
+    id,
+    phase: 11,
+    route: { prototype: `/noor-studio${path}`, app: `/noor-studio${path}` },
+    roles: ALL_ROLES,
+    viewports: ALL_VIEWPORTS,
+    state,
+    fixture: "seed",
+    waitForText: "Your workspace",
+    regions: [CONTENT],
+    ...extra,
+  });
+  const ts = (state: string, extra: Partial<Capture> = {}) => row("timesheet", "/timesheet", state, { waitForText: "Task / Location", ...extra });
+  const wl = (state: string, extra: Partial<Capture> = {}) => row("workload", "/workload", state, { waitForText: "Planned", ...extra });
+  const team = (state: string, extra: Partial<Capture> = {}) => row("team", "/team/default", state, { roles: STAFF, waitForText: "Priorities", ...extra });
+  return [
+    ts("default"),
+    ts("entries", { action: "ts-entries", mutates: true }),
+    ts("previous-week", { action: "week-prev" }),
+    ts("next-week", { action: "week-next" }),
+    ts("weekends-shown", { action: "week-weekends", mutates: true }),
+    ts("cell-edit", { action: "ts-cell-edit" }),
+    ts("add-task", { action: "ts-add-task", regions: [CONTENT, '[role="menu"][aria-label="Choose a task"]'] }),
+    ts("empty-week", { action: "week-far" }),
+    ts("week-picker", { action: "week-picker", regions: PICK_WEEK }),
+
+    wl("default"),
+    wl("previous-week", { action: "week-prev" }),
+    wl("next-week", { action: "week-next" }),
+    wl("weekends-shown", { action: "week-weekends", mutates: true }),
+    wl("hide-completed", { action: "wl-hide-completed", mutates: true }),
+    wl("week-picker", { action: "week-picker", regions: PICK_WEEK }),
+
+    row("team-list", "/team", "default", { roles: STAFF, waitForText: "Studio Team" }),
+    row("team", `/team/${STUDIO_TEAM}`, "custom-priorities", { roles: STAFF, waitForText: "Priorities" }),
+    team("priorities"),
+    team("workload", { action: "team-workload" }),
+    team("workload-previous-week", { action: "team-workload-prev" }),
+    team("timesheet", { action: "team-timesheet" }),
+    team("timesheet-weekends-shown", { action: "team-timesheet-weekends", mutates: true }),
+    team("compare", { action: "team-compare" }),
+    team("week-picker", { action: "team-week-picker", regions: PICK_WEEK }),
+    team("report-week", { action: "team-report" }),
+    team("report-month", { action: "report-month", mutates: true }),
+    team("report-by-project", { action: "report-project", mutates: true }),
+    team("report-billable", { action: "report-billable", mutates: true }),
+    team("report-expanded", { action: "report-expand" }),
+    // Members and guests: the dashboard in its place.
+    row("team-access", "/team", "dashboard", { roles: ["member", "guest"] }),
+    row("team-access", "/team/default", "dashboard-detail", { roles: ["member", "guest"] }),
+  ];
+}
 
 /**
  * Phase 12: Sidebar → Sprints on the seed (Sprint 2 active, Sprint 3

@@ -27,6 +27,7 @@ import { noteRoutes, topPosition, view as noteView } from "./notes.ts";
 import { canComment, canManageTrash, canTask, HttpError, loadAccessData, type MemberCtx, type PlaceData } from "./policy.ts";
 import { loadTasks } from "./snapshot.ts";
 import { loadTaskDetail } from "./taskDetail.ts";
+import { entryOf } from "./time.ts";
 
 type Emit = (event: AppEvent, to: Route) => void;
 type TrashRow = typeof schema.trash.$inferSelect;
@@ -38,7 +39,7 @@ const actor = (ctx: MemberCtx) => ({ role: ctx.role, userId: ctx.userId });
 const liveProject = (data: PlaceData, id: string | null) => !!id && data.projects.some((p) => p.id === id);
 
 /** What the restorers gather for the caller's store. */
-type Out = { taskIds: Set<string>; noteIds: Set<string>; detailIds: Set<string>; priorityOrder: string[] | null };
+type Out = { taskIds: Set<string>; noteIds: Set<string>; detailIds: Set<string>; entryIds: Set<string>; priorityOrder: string[] | null };
 type Ctx = { tx: Tx; ctx: MemberCtx; data: PlaceData; emit: Emit; out: Out };
 
 // ---------------------------------------------------------------------------
@@ -164,8 +165,9 @@ export const RESTORERS: Record<"trash" | "comment" | "file" | "time", Restorer> 
       const t = await openTask(c, r.taskId);
       if (!t) throw new HttpError(404, "not_found");
       await c.tx.update(schema.timeEntries).set({ deletedAt: null, deletedBatch: null }).where(eq(schema.timeEntries.id, r.id));
-      c.emit({ type: "task", id: t.id, op: "upd" }, atProject(t.projectId));
-      c.out.detailIds.add(t.id);
+      // `time` as time.ts's own writes: other tabs re-read the snapshot's time slice (lib/live.ts).
+      c.emit({ type: "time", id: t.id, op: "upd" }, atProject(t.projectId));
+      c.out.entryIds.add(r.id);
     }
     return rows.length;
   },
@@ -179,7 +181,8 @@ async function result(c: Ctx): Promise<RestoreResult> {
   const notes = out.noteIds.size ? (await tx.select().from(schema.notes).where(inArray(schema.notes.id, [...out.noteIds]))).map((n) => noteView(n, data, ctx)) : [];
   const details: DetailResult[] = [];
   for (const id of out.detailIds) details.push({ taskId: id, detail: await loadTaskDetail(tx, ctx, id) });
-  return { tasks, notes, details, priorityOrder: out.priorityOrder };
+  const entries = out.entryIds.size ? (await tx.select().from(schema.timeEntries).where(inArray(schema.timeEntries.id, [...out.entryIds]))).map(entryOf) : [];
+  return { tasks, notes, details, entries, priorityOrder: out.priorityOrder };
 }
 
 const start = async (tx: Tx, ctx: MemberCtx, emit: Emit): Promise<Ctx> => ({
@@ -187,7 +190,7 @@ const start = async (tx: Tx, ctx: MemberCtx, emit: Emit): Promise<Ctx> => ({
   ctx,
   emit,
   data: await loadAccessData(ctx.workspaceId, tx),
-  out: { taskIds: new Set(), noteIds: new Set(), detailIds: new Set(), priorityOrder: null },
+  out: { taskIds: new Set(), noteIds: new Set(), detailIds: new Set(), entryIds: new Set(), priorityOrder: null },
 });
 
 /**

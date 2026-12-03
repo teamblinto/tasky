@@ -72,6 +72,12 @@ export type Snapshot = {
   /** Time entries on the tasks above (every author's: Log time, Team) and their managers' estimates (Phase 11). */
   time: TimeSlice;
   /**
+   * Team → Priorities (B2 §3.5): every active person's Priority List (their
+   * order minus what they removed, only tasks in `tasks`), by person id.
+   * Owners and managers only: {} for members and guests.
+   */
+  teamPriorities?: Record<string, string[]>;
+  /**
    * Client only, never sent in the snapshot: task details read when a task
    * opens (GET /api/w/:ws/tasks/:id), kept by task id (lib/taskDetail.ts).
    */
@@ -368,5 +374,14 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?
     sprints,
     sprintTime: sprintTimeFor(stored, people.map((p) => p.id)),
     time: opts.tasks === false ? { entries: {}, pmEstimates: {} } : await loadTime(db, ctx.workspaceId, Object.keys(tasks)),
+    teamPriorities: limited
+      ? {}
+      : Object.fromEntries(
+          members.map((r) => {
+            const removed = (r.m.prefs as { removed?: unknown } | null)?.removed;
+            const gone = new Set(Array.isArray(removed) ? removed : []);
+            return [r.u.id, r.m.priorityOrder.filter((id) => id in tasks && !gone.has(id))] as const;
+          }),
+        ),
   };
 }

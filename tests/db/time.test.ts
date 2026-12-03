@@ -189,6 +189,31 @@ describe.skipIf(!hasDb)("Phase 11: time entries and the timer", () => {
       expect((await snapshotOf(OWNER)).time.entries["log-omar-1"]).toBeUndefined();
       expect(events.map((e) => e.event)).toEqual([{ type: "time", id: DEV, op: "del" }]);
     });
+    it("Undo puts it back for its author only, and returns it for the store (Phase 11 C)", async () => {
+      const batchId = (await call(OWNER, "time.delete", { id: "log-omar-1" })).body.result!.batch!;
+      events.length = 0;
+      expect((await call(MANAGER, "undo", { batchId })).status).toBe(403);
+      const undo = await call(OWNER, "undo", { batchId });
+      expect(undo.status).toBe(200);
+      const result = undo.body.result as unknown as { entries: { id: string; who: string }[] };
+      expect(result.entries.map((e) => [e.id, e.who])).toEqual([["log-omar-1", OWNER]]);
+      expect((await entry("log-omar-1")).deletedAt).toBeNull();
+      expect((await snapshotOf(OWNER)).time.entries["log-omar-1"]).toBeDefined();
+      expect(events.map((e) => e.event)).toEqual([{ type: "time", id: DEV, op: "upd" }]);
+      expect((await call(OWNER, "undo", { batchId })).status).toBe(404);
+    });
+  });
+
+  describe("Team → Priorities data (B2 §3.5; security.md §5 Team page)", () => {
+    it("owners and managers get each person's Priority List over tasks they can open; members and guests get none", async () => {
+      for (const uid of [OWNER, MANAGER]) {
+        const s = await snapshotOf(uid);
+        const lists = s.teamPriorities ?? {};
+        expect(Object.keys(lists).length, uid).toBeGreaterThan(1);
+        for (const ids of Object.values(lists)) for (const id of ids) expect(s.tasks[id], `${uid} ${id}`).toBeDefined();
+      }
+      for (const uid of [MEMBER, GUEST]) expect((await snapshotOf(uid)).teamPriorities, uid).toEqual({});
+    });
   });
 
   describe("time.setDay: a Timesheet cell (B2 §1.6)", () => {

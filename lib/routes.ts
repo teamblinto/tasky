@@ -236,6 +236,8 @@ export type RoutePlaces = {
   notes?: Readonly<Record<string, { kind: "personal" | "project"; projectId: string | null }>>;
   /** This person's notification ids once the Inbox is read (it isn't in the snapshot: until then any id is taken, and checked on load). */
   inbox?: readonly string[];
+  /** Custom team ids (Settings → Team → Teams); "default" is always a team. Omitted: only "default". */
+  teams?: readonly string[];
 };
 
 /** Members and guests can't open manager-only pages (permissions.js isLimitedRole). */
@@ -303,8 +305,8 @@ export function routeFromPath(
       return second && places.spaces.includes(second) ? route({ spaceId: second }) : null;
     case "team":
       if (isLimited(role)) return null;
-      // "default" is the team everyone is in; named teams come with Settings → Team.
-      if (second && second !== "default") return null;
+      // "default" is the team everyone is in; others are Settings → Team → Teams' (routes.js:300-306).
+      if (second && second !== "default" && !places.teams?.includes(second)) return null;
       return route({ teamId: second || null });
     case "settings": {
       const key = second || "profile";
