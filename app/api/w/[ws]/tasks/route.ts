@@ -4,7 +4,8 @@
 // reach, or never visible), so the client drops it. A hidden task's fields
 // are never returned (security.md §6.5). Read-only (SEC-9).
 import { z } from "zod";
-import { HttpError, requireMember, visibleProjectIds } from "@/server/policy";
+import { HttpError, visibleProjectIds } from "@/server/policy";
+import { requireReader } from "@/server/apiTokens";
 import { loadTasks } from "@/server/snapshot";
 
 const query = z.object({ ids: z.string().max(64 * 500).transform((s) => [...new Set(s.split(",").filter(Boolean))]).pipe(z.array(z.string().min(1).max(64)).min(1).max(500)) }).strict();
@@ -12,7 +13,7 @@ const query = z.object({ ids: z.string().max(64 * 500).transform((s) => [...new 
 export async function GET(request: Request, ctx: RouteContext<"/api/w/[ws]/tasks">): Promise<Response> {
   const { ws } = await ctx.params;
   try {
-    const member = await requireMember(request.headers, ws);
+    const member = await requireReader(request, ws);
     const parsed = query.safeParse(Object.fromEntries(new URL(request.url).searchParams));
     if (!parsed.success) throw new HttpError(400, "invalid");
     const ids = parsed.data.ids;
