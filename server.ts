@@ -4,6 +4,7 @@ import { closePool, getPool } from "./db/client.ts";
 import { createCollab } from "./server/collab/server.ts";
 import { setPublisher } from "./server/events.ts";
 import { handleHealth, waitForDatabase } from "./server/health.ts";
+import { startJobs, stopJobs } from "./server/jobs/runner.ts";
 import { logLine, logRequests, pathOnly } from "./server/log.ts";
 import { endAllStreams, handleEvents, publishToBus } from "./server/sse.ts";
 
@@ -77,6 +78,7 @@ async function shutdown(signal: string): Promise<void> {
   // re-snapshot. Every loaded document is stored, then its sockets close
   // with 1012 and clients resync with the next instance (architecture.md §7.9).
   endAllStreams();
+  await stopJobs();
   await collab.shutdown().catch((error: unknown) => logLine({ level: "error", msg: "collab shutdown failed", name: (error as Error)?.name ?? "Error" }));
   await new Promise<void>((resolve) => {
     server.close(() => resolve());
@@ -92,5 +94,6 @@ process.on("SIGINT", () => void shutdown("SIGINT"));
 await app.prepare();
 server.listen(port, hostname, () => {
   logLine({ level: "info", msg: "listening", port, dev });
+  startJobs();
 });
 void waitForDatabase(pool, (code) => logLine({ level: "warn", msg: "database not reachable yet", code }));
