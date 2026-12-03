@@ -18,7 +18,7 @@ import { HocuspocusProvider } from "@hocuspocus/provider";
 import { makeSignature } from "better-auth/crypto";
 import { eq } from "drizzle-orm";
 import * as Y from "yjs";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { closePool, getDb } from "@/db/client";
 import * as schema from "@/db/schema";
 import { deleteWorkspace, insertRows } from "@/db/seed/db";
@@ -39,7 +39,7 @@ Object.assign(process.env, {
 
 const { getAuth } = await import("@/server/auth");
 const { setPublisher } = await import("@/server/events");
-const { createCollab, CLOSE } = await import("@/server/collab/server");
+const { createCollab, CLOSE, LIMITS } = await import("@/server/collab/server");
 const { docName } = await import("@/lib/docNames");
 const { deriveFromUpdate, DOC_FIELD } = await import("@/server/collab/richdoc");
 const mutationRoute = await import("@/app/api/w/[ws]/m/[name]/route");
@@ -190,6 +190,25 @@ describe.skipIf(!hasDb)("Phase 8: the collaboration server (S3, SEC-10…15)", (
     expect(await upgradeStatus(inst, { origin: ORIGIN })).toBe(401);
     expect(await upgradeStatus(inst, { origin: ORIGIN, cookie: "better-auth.session_token=forged" })).toBe(401);
     expect(await upgradeStatus(inst, { origin: ORIGIN, cookie: cookies[OWNER] })).toBe(101);
+  });
+
+  it("§6.3: connects per user are rate limited (30 at once, then 1 a second)", async () => {
+    // The clock holds still so the bucket doesn't refill; each socket closes before the next (the 10-socket cap is separate).
+    const now = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      for (let i = 0; i < LIMITS.connectBurst; i++) {
+        expect(await upgradeStatus(inst, { origin: ORIGIN, cookie: cookies[OWNER] }), `connect ${i + 1}`).toBe(101);
+        await wait(10);
+      }
+      expect(await upgradeStatus(inst, { origin: ORIGIN, cookie: cookies[OWNER] })).toBe(429);
+      // Someone else isn't affected.
+      expect(await upgradeStatus(inst, { origin: ORIGIN, cookie: cookies[MANAGER] })).toBe(101);
+      clock.mockReturnValue(now + 2_000);
+      expect(await upgradeStatus(inst, { origin: ORIGIN, cookie: cookies[OWNER] })).toBe(101);
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("loads a row's first state from its stored HTML and writes state, HTML and text in one store", async () => {
