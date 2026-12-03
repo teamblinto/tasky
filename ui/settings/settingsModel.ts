@@ -66,6 +66,8 @@ export function savedOf(server: Pick<Snapshot, "membership" | "me" | "wsSettings
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+/** A department row as saved: a draft's rows also carry the name each had when the page loaded (`prev`). */
+const plainDepts = (v: unknown) => (Array.isArray(v) ? v.map((d: { name: string; color: string }) => ({ name: d.name, color: d.color })) : v);
 const copy = <T>(v: T): T => (v === undefined ? v : (JSON.parse(JSON.stringify(v)) as T));
 
 /**
@@ -77,7 +79,7 @@ export function editDraft(drafts: SettingsDrafts, tab: DraftTab, patch: Record<s
   const next = { ...(drafts[tab] ?? {}) };
   for (const [key, value] of Object.entries(patch)) {
     if (!canEditKey(role, tab, key)) continue;
-    if (same(value, (saved as Record<string, unknown>)[key])) delete next[key];
+    if (same(key === "depts" ? plainDepts(value) : value, (saved as Record<string, unknown>)[key])) delete next[key];
     else next[key] = copy(value);
   }
   const out = { ...drafts };
@@ -126,7 +128,7 @@ function applyPersonal(patch: Record<string, unknown>) {
 /** Workspace keys into the snapshot's settings, and the task screens' copy of them. */
 function applyWorkspace(patch: Record<string, unknown>) {
   return (s: Snapshot): Snapshot => {
-    const ws = { ...s.wsSettings, ...patch } as WsSettings;
+    const ws = { ...s.wsSettings, ...patch, ...(patch.depts ? { depts: plainDepts(patch.depts) } : {}) } as WsSettings;
     return {
       ...s,
       wsSettings: ws,
@@ -144,10 +146,29 @@ function applyWorkspace(patch: Record<string, unknown>) {
 
 /**
  * The store mutation that saves `tab`'s draft (saveSettings, Model:284-331).
- * `args` builds a section's own arguments where they differ from the draft
- * (Departments, Teams: package D).
+ * A Departments draft's rows carry `prev`, which `settings.depts` takes as is.
  */
-export function saveMutation(tab: DraftTab, draft: Record<string, unknown>, args: (tab: DraftTab, draft: Record<string, unknown>) => Record<string, unknown> = (_t, d) => d): Mutation<Snapshot> {
+export function saveMutation(tab: DraftTab, draft: Record<string, unknown>): Mutation<Snapshot> {
   if (PERSONAL.has(tab)) return { name: "me.settings", args: draft, apply: applyPersonal(draft) };
-  return { name: MUTATION[tab]!, args: args(tab, draft), apply: applyWorkspace(draft) };
+  return { name: MUTATION[tab]!, args: draft, apply: applyWorkspace(draft) };
+}
+
+/**
+ * Settings → Team and roles: invite, change a role, remove. They act at once
+ * (parity/differences.md #42), not through the save bar.
+ */
+export function memberMutation(name: "member.invite" | "member.setRole" | "member.remove", args: { email: string; role?: "manager" | "member" | "guest" }): Mutation<Snapshot> {
+  const email = args.email.trim().toLowerCase();
+  const is = (e?: string) => (e ?? "").toLowerCase() === email;
+  const apply = (s: Snapshot): Snapshot => {
+    if (name === "member.invite") {
+      if (s.invites.some((i) => is(i.email)) || s.people.some((p) => is(p.email))) return s;
+      return { ...s, invites: [...s.invites, { email, role: args.role!, name: "", title: "", dept: "", invitedBy: s.me.id }] };
+    }
+    if (name === "member.setRole") {
+      return { ...s, people: s.people.map((p) => (is(p.email) ? { ...p, role: args.role! } : p)), invites: s.invites.map((i) => (is(i.email) ? { ...i, role: args.role! } : i)) };
+    }
+    return { ...s, people: s.people.filter((p) => !is(p.email)), invites: s.invites.filter((i) => !is(i.email)) };
+  };
+  return { name, args: name === "member.remove" ? { email } : { email, role: args.role }, apply };
 }

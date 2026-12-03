@@ -34,7 +34,7 @@ import { SyncNotice } from "./SyncNotice";
 import type { Shell } from "./types";
 import { UnsavedChangesDialog, type LeaveRequest } from "./UnsavedChangesDialog";
 import { uploadFile, type FileDeps } from "@/ui/files";
-import { PAGE_TITLES, shellValues, type UiState } from "./viewModel";
+import { PAGE_TITLES, SG_UI, shellValues, type UiState } from "./viewModel";
 import { noteValues, type NoteDeps } from "@/ui/notes/notesValues";
 import { htmlToDocUpdate } from "@/ui/editor/compose";
 import { collabAtRisk, collabClosed, collabDocEmpty, collabUnsynced, waitCollabSynced } from "@/ui/editor/collab";
@@ -191,6 +191,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       noteSharing: false,
       noteLinkError: null,
       settingsDrafts: {},
+      sgUi: SG_UI,
     };
     // Someone else's shared note: over the Notes page (TaskyDemo.jsx openSharedNote).
     const shared = sharedNoteFromUrl(splitWorkspacePath(pathname).segments, typeof window === "undefined" ? "" : window.location.search, snapshot.me.id);
@@ -679,6 +680,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   );
 
   // ---- Settings (Phase 9) -----------------------------------------------
+  const [sgAnchor, setSgAnchor] = useState<HTMLElement | null>(null);
   const sg = useMemo(
     () =>
       // eslint-disable-next-line react-hooks/refs -- as placeValues: confirmLeave's leaveRef is read only from event handlers, never while rendering
@@ -691,9 +693,17 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
           const jpeg = await squareJpeg(file);
           return jpeg ? uploadFile(slug, tab, { ownerType: "avatar", ownerId: store.getView().server.me.id }, jpeg, "avatar.jpg") : null;
         },
+        uploadLogo: async (file) => {
+          const jpeg = await squareJpeg(file);
+          return jpeg ? uploadFile(slug, tab, { ownerType: "logo", ownerId: store.getView().server.workspace.id }, jpeg, "logo.jpg") : null;
+        },
+        anchor: sgAnchor,
+        setAnchor: setSgAnchor,
+        copyText: (text) => void navigator.clipboard?.writeText(text).catch(() => {}),
+        origin: typeof window === "undefined" ? "" : window.location.origin,
         host: typeof window === "undefined" ? "" : window.location.host,
       }),
-    [view.server, ui, store, openPage, confirmLeave, router, slug, tab],
+    [view.server, ui, store, openPage, confirmLeave, router, slug, tab, sgAnchor],
   );
 
   const v: Omit<Shell, "mobileNav"> = {

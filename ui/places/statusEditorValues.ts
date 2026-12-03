@@ -63,7 +63,9 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
   const places = statusPlaces(s);
   const place = at.place;
   const name =
-    place.type === "space"
+    place.type === "workspace"
+      ? ""
+      : place.type === "space"
       ? (s.spaces.find((x) => x.id === place.id)?.name ?? "")
       : place.type === "folder"
         ? (s.folders.find((x) => x.id === place.id)?.name ?? "")
@@ -137,8 +139,9 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
     isProject: place.type === "project",
     custom: at.custom,
     title: "Task statuses",
-    canInherit: true,
-    inheritLabel: inheritLabel(place.type, place.type === "project" && projectInFolder(places, place.id)),
+    // The workspace list (Settings → Tasks) has nothing to fall back to.
+    canInherit: place.type !== "workspace",
+    inheritLabel: place.type === "workspace" ? "" : inheritLabel(place.type, place.type === "project" && projectInFolder(places, place.id)),
     note: statusEditorNote(place.type, name),
     // One section per category, in list order.
     groups: STATUS_GROUPS.map((g) => {

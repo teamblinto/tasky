@@ -29,6 +29,7 @@ import { TaskMenu } from "@/ui/tasks/TaskMenu";
 import { CommentMenu } from "@/ui/tasks/CommentMenu";
 import { ConvertTaskDialog } from "@/ui/tasks/ConvertTaskDialog";
 import { TaskDetailView } from "@/ui/tasks/TaskDetailView";
+import { SettingsMenus } from "@/ui/settings/SettingsMenus";
 import { SettingsView } from "@/ui/settings/SettingsView";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
@@ -126,6 +127,7 @@ export function AppShell({ v: base, page }: { v: Omit<Shell, "mobileNav">; page:
         {v.fl.open && <FilterPanel v={v} />}
         {v.fp.open && <FilterPopover v={v} />}
         {v.dp.open && <DatePickerPopover v={{ ...v, dp: v.dp }} />}
+        <SettingsMenus sg={v.sg} closeMenus={v.closeMenus} stop={v.stop} />
       </div>
     </div>
   );

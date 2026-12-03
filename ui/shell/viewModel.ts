@@ -47,6 +47,44 @@ export type NoteMenu = {
   copied?: boolean;
 };
 
+/**
+ * A Settings menu or popover (the prototype's `menu` types memmenu,
+ * rolepick, dmenu, dcolor, teammenu, teampick and sgtime). A member is named
+ * by their row key (email, or user id in a guest's list); a department by
+ * its row; a team by id ("default": the default team).
+ */
+export type SettingsMenu =
+  | { type: "memmenu"; key: string; confirm?: boolean; sent?: boolean }
+  | { type: "rolepick"; key: string }
+  | { type: "dmenu"; ix: number; confirm?: boolean }
+  | { type: "dcolor"; tgt: "dept"; ix: number | "new" }
+  | { type: "dcolor"; tgt: "team"; id: string }
+  | { type: "teammenu"; id: string; confirm?: boolean }
+  | { type: "teampick"; id: string }
+  | { type: "sgtime"; key: "workStart" | "workEnd" };
+
+/** The Settings page's own UI state (the prototype's sg* keys): never saved, never a draft. */
+export type SgUi = {
+  /** Team and roles sub-tab. */
+  tmTab: "members" | "teams";
+  /** The invite row: email, role, and its error. */
+  tmNew: string;
+  tmRole: "manager" | "member" | "guest";
+  tmErr: string;
+  /** Departments' add row: name and picked colour ("" = the next in turn). */
+  newDept: string;
+  newDeptCol: string;
+  /** Teams: the create row, the expanded team, the team being renamed, and the people picker's search. */
+  newTeam: string;
+  teamOpen: string | null;
+  teamEdit: string | null;
+  pkQ: string;
+  /** Work schedule: the "Different break on" panel opened with no day picked yet. */
+  brShow: boolean;
+};
+
+export const SG_UI: SgUi = { tmTab: "members", tmNew: "", tmRole: "member", tmErr: "", newDept: "", newDeptCol: "", newTeam: "", teamOpen: null, teamEdit: null, pkQ: "", brShow: false };
+
 /** A note composer (the prototype's `keep._c` / `pnc`): local until it closes. */
 export type NoteDraft = { id: string; title: string; body: string; color: string; colorChanged: boolean; pinned: boolean; projectId: string };
 
@@ -146,7 +184,7 @@ export type UiState = Omit<TaskUi, "page" | "projectId" | "mtView"> & {
   /** The Share dialog. */
   projectShare: ProjectShare | null;
   /** One app menu at a time (the prototype's `menu`). */
-  menu: string | SpMenu | TaskMenu | NoteMenu | null;
+  menu: string | SpMenu | TaskMenu | NoteMenu | SettingsMenu | null;
   searchOpen: boolean;
   searchQuery: string;
   shortcutsOpen: boolean;
@@ -200,6 +238,7 @@ export type UiState = Omit<TaskUi, "page" | "projectId" | "mtView"> & {
   sharedNote: SharedNoteState | null;
   /** Settings: each tab's unsaved changes (ui/settings/settingsModel.ts). */
   settingsDrafts: SettingsDrafts;
+  sgUi: SgUi;
 };
 
 export const NAV_PAGES = ["mytasks", "managing", "notes", "timesheet", "workload", "sprints", "team", "settings", "trash"] as const;
