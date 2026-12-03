@@ -75,7 +75,7 @@ const STAFF: Persona[] = ["owner", "manager"];
 // One valid body per mutation, and who may send it (security.md §5, sprint rows).
 const ROWS: [label: string, name: string, body: () => Record<string, unknown>, allowed: Persona[]][] = [
   ["create", "sprint.create", () => ({ id: NEW_ID, name: "Sprint 9", goal: "", start: "2027-01-04", end: "2027-01-15" }), STAFF],
-  ["edit", "sprint.update", () => ({ id: PLANNED, name: "Sprint 3b" }), STAFF],
+  ["edit", "sprint.update", () => ({ id: PLANNED, name: "Sprint 3b", start: "2026-12-14", end: "2026-12-25" }), STAFF],
   ["delete", "sprint.delete", () => ({ id: PLANNED }), STAFF],
   ["complete", "sprint.complete", () => ({ id: ACTIVE, moveTo: "", newId: NEW_ID }), STAFF],
 ];
@@ -128,7 +128,8 @@ describe.skipIf(!hasDb)("Phase 12: sprints", () => {
   });
 
   it("two starts at once: one wins, the other is refused", async () => {
-    await call(OWNER, "sprint.complete", { id: ACTIVE, moveTo: "", newId: NEW_ID });
+    // "new" makes NEW_ID, so two planned sprints race to start.
+    await call(OWNER, "sprint.complete", { id: ACTIVE, moveTo: "new", newId: NEW_ID });
     const [a, b] = await Promise.all([call(OWNER, "sprint.start", { id: PLANNED }), call(MANAGER, "sprint.start", { id: NEW_ID })]);
     expect([a.status, b.status].sort()).toEqual([200, 409]);
     expect((await db().select().from(schema.sprints).where(and(eq(schema.sprints.workspaceId, WS), eq(schema.sprints.status, "active")))).length).toBe(1);

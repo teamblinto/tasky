@@ -59,8 +59,10 @@ describe("load formulas", () => {
   it("plannedLevel by the whole percentage", () => {
     const limits = { min: 70, max: 100 };
     expect(plannedLevel(limits, 100, 100)).toBe("");
-    expect(plannedLevel(limits, 101, 100)).toBe("");
-    expect(plannedLevel(limits, 102, 100)).toBe("over");
+    // 100.4% shows as 100% (sprintRules.js:46 rounds); 100.6% shows as 101%.
+    expect(plannedLevel(limits, 1004, 1000)).toBe("");
+    expect(plannedLevel(limits, 1006, 1000)).toBe("over");
+    expect(plannedLevel(limits, 101, 100)).toBe("over");
     expect(plannedLevel(limits, 69, 100)).toBe("under");
     expect(plannedLevel(limits, 30, 0)).toBe("over");
     expect(plannedLevel(limits, 0, 0)).toBe("");
