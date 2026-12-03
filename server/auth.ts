@@ -19,6 +19,7 @@ import { drizzleAdapter } from "@better-auth/drizzle-adapter";
 import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
+import { logLine } from "./log.ts";
 
 const DAY = 60 * 60 * 24;
 
@@ -145,7 +146,9 @@ export function createAuth(env: NodeJS.ProcessEnv = process.env) {
       ipAddress: { ipAddressHeaders: ["x-forwarded-for"] },
     },
     telemetry: { enabled: false },
-    logger: { disabled: env.NODE_ENV === "test" },
+    // Through our log line: the message only (scrubbed there), never its extra arguments,
+    // which can be OAuth responses, tokens or user rows (security.md §8.12).
+    logger: { disabled: env.NODE_ENV === "test", log: (level, message) => logLine({ level, msg: "auth", detail: String(message).slice(0, 300) }) },
   });
 }
 
