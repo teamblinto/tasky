@@ -55,6 +55,8 @@ import { workWeekValues } from "@/ui/time/workWeekValues";
 import { teamValues } from "@/ui/time/teamValues";
 import type { TimeViewDeps } from "@/ui/time/viewDeps";
 import { timeViewsFromPrefs } from "@/lib/selectors/timeViews";
+import { SearchDialog } from "@/ui/search/SearchDialog";
+import { searchValues } from "@/ui/search/searchValues";
 
 const ROLE_LABELS = { owner: "Owner", manager: "Manager", member: "Member", guest: "Guest" } as const;
 
@@ -176,6 +178,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       menu: null,
       searchOpen: false,
       searchQuery: "",
+      searchIndex: 0,
       shortcutsOpen: false,
       ct: null,
       ctTried: false,
@@ -762,6 +765,15 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     return { ts: timesheetValues(view.server, ui, deps), wl: workloadValues(view.server, ui, deps), wp: workWeekValues(view.server, ui, deps), tp: teamValues(view.server, ui, deps) };
   }, [view.server, ui, store, openTask, base.datePrefs, unsavedApi]);
 
+  // eslint-disable-next-line react-hooks/refs -- openPage and openTask read refs (confirmLeave's leaveRef) only when called from event handlers, never while rendering
+  const search = searchValues(view.server, ui, {
+    getServer: () => store.getView().server,
+    getUi: () => store.getView().ui,
+    setUi: (patch) => store.setUi(patch),
+    openPage: (route) => openPage(route),
+    openTask,
+    focusInput: focusSearch,
+  });
   const v: Omit<Shell, "mobileNav"> = {
     ...base,
     ...time,
@@ -777,25 +789,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     myEmail: view.server.me.email,
     roleLabel: ROLE_LABELS[role],
     unsaved: unsavedApi,
-    search: {
-      open: false, // results arrive with Phase 14
-      query: ui.searchQuery,
-      activeId: undefined,
-      setQuery: (event) => store.setUi({ searchQuery: event.target.value, searchOpen: true }),
-      focus: () => store.setUi({ searchOpen: true, menu: null }),
-      clear: (event) => {
-        event.preventDefault();
-        store.setUi({ searchQuery: "" });
-        focusSearch();
-      },
-      close: () => store.setUi({ searchOpen: false, searchQuery: "" }),
-      key: (event) => {
-        if (event.key !== "Escape") return;
-        event.preventDefault();
-        store.setUi({ searchOpen: false });
-        event.currentTarget.blur();
-      },
-    },
+    search,
     go,
     goSettings: (event: MouseEvent) => {
       event.preventDefault();
@@ -842,7 +836,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         event.preventDefault();
         if (!searchCovered()) {
           focusSearch();
-          store.setUi({ searchOpen: true, menu: null });
+          store.setUi({ searchOpen: true, searchIndex: 0, menu: null });
         }
         return;
       }
@@ -936,7 +930,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         } else if (k === "/" && !searchCovered()) {
           event.preventDefault();
           focusSearch();
-          store.setUi({ searchOpen: true, menu: null });
+          store.setUi({ searchOpen: true, searchIndex: 0, menu: null });
         }
         return;
       }
@@ -955,7 +949,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       else if (k === "/") {
         event.preventDefault();
         focusSearch();
-        store.setUi({ searchOpen: true, menu: null });
+        store.setUi({ searchOpen: true, searchIndex: 0, menu: null });
       } else if (k === "c") {
         if (shell.canCreateTask) {
           // Not typed into the dialog's name field, which takes focus at once.
@@ -1064,6 +1058,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       <ImageLightbox />
       <ErrorBoundary pending={view.sync.pending}>
         <AppShell v={v} page={ui.page === "settings" && ui.setTab === "trash" ? "settings" : ui.page} />
+        <SearchDialog s={search} collapsed={ui.collapsed} />
         <ShortcutsDialog open={ui.shortcutsOpen} onClose={() => store.setUi({ shortcutsOpen: false })} canCreate={!!base.canCreateTask} />
         <PopoverClamp />
       </ErrorBoundary>
