@@ -10,18 +10,31 @@ import { asStatusList, taskFromRow, type SprintLite, type Status, type Task } fr
 import type { TaskDetail } from "../lib/taskDetail.ts";
 import type { WorkSchedule } from "../lib/estimates.ts";
 import type { NoteView } from "../lib/notes.ts";
+import { fileUrl, normalizeEmail, personalOf, wsSettingsOf, type WsSettings } from "../lib/settings.ts";
 import { canAccessProject, canSeePlace, loadAccessData, type AccessRow, type MemberCtx, type Role } from "./policy.ts";
 
+/** An active person. `name`, `title` and `image` are their own Profile settings over the account's. */
 export type PersonView = { id: string; name: string; image: string | null; role: Role; email?: string; title?: string; dept?: string };
+/** Someone invited who hasn't signed in yet (Settings → Team). Never sent to guests. */
+export type InviteView = { email: string; role: Role; name: string; title: string; dept: string; invitedBy: string | null };
 
 export type Snapshot = {
   me: { id: string; name: string; email: string; image: string | null };
   membership: { role: Role; title: string; dept: string; profile: unknown; prefs: unknown; priorityOrder: string[]; timer: unknown };
-  workspace: { id: string; slug: string; name: string; company: string; statuses: Status[] | null };
+  workspace: { id: string; slug: string; name: string; company: string; statuses: Status[] | null; ownerId: string; logo: string };
   /** The workspace settings task screens read (Settings → Tasks, departments). */
   settings: { defPrio: string; depts: { name: string; color: string }[]; subtaskLevels: number | null; work: WorkSchedule };
+  /**
+   * Every workspace setting (Settings, feature-inventory B3), scoped: members
+   * and guests get only their own sprint hours; a guest's teams list only the
+   * people in `people`, by id (no emails, security.md F2). Others' teams list
+   * people by email (invites included).
+   */
+  wsSettings: WsSettings;
+  /** Pending invites (Settings → Team). Empty for guests. */
+  invites: InviteView[];
   /** The caller's own workspaces, for the workspace switcher; and whether they may create one. */
-  myWorkspaces: { slug: string; name: string }[];
+  myWorkspaces: { slug: string; name: string; role: Role; logo: string }[];
   canCreateWorkspace: boolean;
   people: PersonView[];
   spaces: { id: string; name: string; position: number; statuses: Status[] | null }[];
@@ -248,18 +261,44 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?
         r.u.id === ctx.userId ||
         places.some((p) => visible.has(p.id) && canAccessProject(r.m.role, r.u.id, p, access)),
     )
-    .map((r) =>
-      ctx.role === "guest"
-        ? { id: r.u.id, name: r.u.name, image: r.u.image, role: r.m.role }
-        : { id: r.u.id, name: r.u.name, image: r.u.image, role: r.m.role, email: r.m.email, title: r.m.title, dept: r.m.dept },
-    );
+    .map((r) => {
+      const own = personalOf(r.m.profile, { name: r.u.name, title: r.m.title });
+      const image = own.avatar ? fileUrl(own.avatar) : r.u.image;
+      return ctx.role === "guest"
+        ? { id: r.u.id, name: own.name, image, role: r.m.role }
+        : { id: r.u.id, name: own.name, image, role: r.m.role, email: r.m.email, title: own.title, dept: r.m.dept };
+    });
 
   const projectMembers: Snapshot["projectMembers"] = Object.fromEntries(
     projects.map((p) => [p.id, people.filter((person) => canAccessProject(person.role, person.id, placeOf.get(p.id)!, access)).map((person) => person.id)]),
   );
 
+  const stored = wsSettingsOf(ws.settings);
+  const limited = ctx.role === "member" || ctx.role === "guest";
+  const own = (m: Record<string, string>) => (ctx.userId in m ? { [ctx.userId]: m[ctx.userId] } : {});
+  const idOfEmail = new Map(members.filter((r) => people.some((p) => p.id === r.u.id)).map((r) => [normalizeEmail(r.m.email), r.u.id]));
+  const wsSettings: WsSettings = {
+    ...stored,
+    workHours: limited ? own(stored.workHours) : stored.workHours,
+    fullHours: limited ? own(stored.fullHours) : stored.fullHours,
+    teams:
+      ctx.role === "guest"
+        ? stored.teams.map((t) => ({ ...t, members: t.members.map((e) => idOfEmail.get(normalizeEmail(e))).filter((id): id is string => !!id) }))
+        : stored.teams,
+  };
+  const invites: InviteView[] =
+    ctx.role === "guest"
+      ? []
+      : (
+          await db
+            .select()
+            .from(schema.memberships)
+            .where(and(eq(schema.memberships.workspaceId, ctx.workspaceId), eq(schema.memberships.status, "invited")))
+            .orderBy(asc(schema.memberships.seq))
+        ).map((m) => ({ email: m.email, role: m.role, name: personalOf(m.profile).name, title: m.title, dept: m.dept, invitedBy: m.invitedBy }));
+
   const mineAll = await db
-    .select({ slug: schema.workspaces.slug, name: schema.workspaces.name, settings: schema.workspaces.settings })
+    .select({ slug: schema.workspaces.slug, name: schema.workspaces.name, settings: schema.workspaces.settings, role: schema.memberships.role })
     .from(schema.memberships)
     .innerJoin(schema.workspaces, eq(schema.workspaces.id, schema.memberships.workspaceId))
     .where(and(eq(schema.memberships.userId, ctx.userId), eq(schema.memberships.status, "active")))
@@ -283,8 +322,9 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?
       .where(eq(schema.sprints.workspaceId, ctx.workspaceId))
       .orderBy(asc(schema.sprints.createdAt))
   ).map((r) => ({ id: r.id, name: r.name, status: r.status, start: r.start ?? "", end: r.end ?? "" }));
+  const minePersonal = personalOf(mine.m.profile, { name: mine.u.name, title: mine.m.title });
   return {
-    me: { id: mine.u.id, name: mine.u.name, email: mine.u.email, image: mine.u.image },
+    me: { id: mine.u.id, name: minePersonal.name, email: mine.u.email, image: minePersonal.avatar ? fileUrl(minePersonal.avatar) : mine.u.image },
     membership: {
       role: ctx.role,
       title: mine.m.title,
@@ -294,9 +334,19 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?
       priorityOrder: mine.m.priorityOrder,
       timer: mine.m.timer,
     },
-    workspace: { id: ws.id, slug: ws.slug, name: ws.name, company: typeof settings.company === "string" ? settings.company : "", statuses: asStatusList(ws.statuses) },
+    workspace: {
+      id: ws.id,
+      slug: ws.slug,
+      name: ws.name,
+      company: typeof settings.company === "string" ? settings.company : "",
+      statuses: asStatusList(ws.statuses),
+      ownerId: ws.ownerId,
+      logo: fileUrl(stored.coLogo),
+    },
     settings: taskSettings(ws.settings),
-    myWorkspaces: mineAll.map((w) => ({ slug: w.slug, name: companyOf(w.settings) || w.name })),
+    wsSettings,
+    invites,
+    myWorkspaces: mineAll.map((w) => ({ slug: w.slug, name: companyOf(w.settings) || w.name, role: w.role, logo: fileUrl(wsSettingsOf(w.settings).coLogo) })),
     canCreateWorkspace: !!creator,
     people,
     spaces,

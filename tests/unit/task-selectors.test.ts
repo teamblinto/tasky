@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { DASH_FILTERS, DEFAULT_TASK_UI, dueFilterPasses, filterActive, LIST_FILTERS, nestTaskSelection, selectDashboard, taskStats } from "@/lib/selectors/tasks";
 import type { Task } from "@/lib/tasks";
 import type { Snapshot } from "@/server/snapshot";
+import { wsSettingsOf } from "@/lib/settings";
 
 const t = (id: string, over: Partial<Task> = {}): Task => ({
   id, projectId: "p1", parent: "", name: id, status: "todo", priority: "Normal", assignee: "me", pm: "me", dept: "", due: "", start: "",
@@ -15,7 +16,9 @@ const t = (id: string, over: Partial<Task> = {}): Task => ({
 const empty = (role: "guest" | "member"): Snapshot => ({
   me: { id: "me", name: "Me", email: "", image: null },
   membership: { role, title: "", dept: "", profile: {}, prefs: {}, priorityOrder: [], timer: null },
-  workspace: { id: "w", slug: "w", name: "W", company: "W", statuses: null },
+  workspace: { id: "w", slug: "w", name: "W", company: "W", statuses: null, ownerId: "owner", logo: "" },
+    wsSettings: wsSettingsOf({}),
+    invites: [],
   settings: { defPrio: "Normal", depts: [], subtaskLevels: 3, work: {} },
   myWorkspaces: [], canCreateWorkspace: false, people: [], spaces: [], folders: [], projects: [], placeAccess: [], favorites: [], projectStats: {}, projectMembers: {}, tasks: {}, sprints: [], notes: {},
 });

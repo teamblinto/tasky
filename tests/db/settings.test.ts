@@ -262,6 +262,61 @@ describe.skipIf(!hasDb)("Phase 9: settings and members", () => {
     });
   });
 
+  describe("the snapshot's settings and team list (Phase 9 B; security.md F2, SEC-2)", () => {
+    type Snap = {
+      wsSettings: { workHours: Record<string, string>; fullHours: Record<string, string>; teams: { members: string[] }[] };
+      invites: { email: string }[];
+      people: { id: string; name: string; title?: string; email?: string }[];
+      membership: { prefs: Record<string, unknown> };
+      me: { name: string };
+    };
+    const snapOf = async (who: string) =>
+      (await (await snapshotRoute.GET(new Request(`${ORIGIN}/api/w/${SLUG}/snapshot`, { headers: { cookie: cookies[who] } }), params({ ws: SLUG }))).json()) as Snap;
+    beforeEach(async () => {
+      await call(OWNER, "member.invite", { email: NEW_EMAIL, role: "member" });
+      await call(OWNER, "settings.sprints", { workHours: { [GUEST]: "4h", [MEMBER]: "6h" }, fullHours: { [MANAGER]: "7h" } });
+    });
+    it("a guest gets no email anywhere, no invites, only their own hours, and teams by visible person id", async () => {
+      const s = await snapOf(GUEST);
+      // Their own email (the profile control) is theirs; nobody else's is sent.
+      const text = JSON.stringify(s).toLowerCase();
+      for (const [uid, email] of Object.entries(emails)) if (uid !== GUEST) expect(text.includes(email.toLowerCase()), uid).toBe(false);
+      expect(text.includes(NEW_EMAIL)).toBe(false);
+      expect(s.invites).toEqual([]);
+      expect(s.wsSettings.workHours).toEqual({ [GUEST]: "4h" });
+      expect(s.wsSettings.fullHours).toEqual({});
+      const ids = new Set(s.people.map((p) => p.id));
+      for (const t of s.wsSettings.teams) for (const m of t.members) expect(ids.has(m), m).toBe(true);
+      expect(s.wsSettings.teams[0].members.length).toBeGreaterThan(0);
+    });
+    it("a member sees the team list with emails and invites, but only their own hours", async () => {
+      const s = await snapOf(MEMBER);
+      expect(s.invites.map((i) => i.email)).toEqual([NEW_EMAIL]);
+      expect(s.wsSettings.workHours).toEqual({ [MEMBER]: "6h" });
+      expect(s.wsSettings.fullHours).toEqual({});
+      expect(s.people.find((p) => p.id === OWNER)?.email).toBe(emails[OWNER]);
+    });
+    it("owners and managers get every person's hours", async () => {
+      for (const who of [OWNER, MANAGER]) {
+        const s = await snapOf(who);
+        expect(s.wsSettings.workHours).toMatchObject({ [GUEST]: "4h", [MEMBER]: "6h" });
+        expect(s.wsSettings.fullHours).toEqual({ [MANAGER]: "7h" });
+      }
+    });
+    it("someone's Profile name and title are what others see; preferences come back on the next load", async () => {
+      await call(MEMBER, "me.settings", { name: "Yusuf K.", title: "Lead developer" });
+      await call(MEMBER, "me.prefs", { prefs: { collapsed: true, closed: { x: true } } });
+      const guest = await snapOf(GUEST);
+      const owner = await snapOf(OWNER);
+      expect(owner.people.find((p) => p.id === MEMBER)).toMatchObject({ name: "Yusuf K.", title: "Lead developer" });
+      // A guest gets a name and picture only (security.md F2).
+      expect(guest.people.find((p) => p.id === MEMBER)).toEqual({ id: MEMBER, name: "Yusuf K.", image: expect.anything(), role: "member" });
+      const mine = await snapOf(MEMBER);
+      expect(mine.me.name).toBe("Yusuf K.");
+      expect(mine.membership.prefs).toMatchObject({ collapsed: true, closed: { x: true } });
+    });
+  });
+
   describe("section rules", () => {
     it("Work schedule and Sprint rules are re-checked on the server", async () => {
       expect((await call(OWNER, "settings.work", { workStart: "18:00", workEnd: "09:00" })).status).toBe(400);

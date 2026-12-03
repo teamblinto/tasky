@@ -187,7 +187,7 @@ describe.skipIf(!hasDb)("policy, mutation wrapper and snapshot", () => {
   describe("snapshot scope (security.md F2)", () => {
     const snap = async (uid: string) => {
       const res = await snapshotRoute.GET(new Request(`${ORIGIN}/api/w/${SLUG}/snapshot`, { headers: { cookie: cookies[uid] } }), params({ ws: SLUG }));
-      return (await res.json()) as { me: { email: string }; people: Record<string, unknown>[]; projects: { id: string }[]; membership: { role: string } };
+      return (await res.json()) as { me: { email: string }; people: Record<string, unknown>[]; projects: { id: string }[]; membership: { role: string }; wsSettings: Record<string, unknown> };
     };
 
     it("a guest's snapshot holds no one else's email and only shared projects", async () => {
@@ -196,7 +196,8 @@ describe.skipIf(!hasDb)("policy, mutation wrapper and snapshot", () => {
       expect(guest.membership.role).toBe("guest");
       expect(guest.projects.length).toBeGreaterThan(0);
       expect(guest.projects.length).toBeLessThan(owner.projects.length);
-      const text = JSON.stringify({ ...guest, me: undefined });
+      // The company's contact address (Settings → General, view-only for guests) is the workspace's, not a person's.
+      const text = JSON.stringify({ ...guest, me: undefined, wsSettings: { ...guest.wsSettings, coEmail: undefined } });
       expect(text).not.toMatch(/@example\.com/);
       for (const p of guest.people) expect(Object.keys(p).sort()).toEqual(["id", "image", "name", "role"]);
       expect(guest.people.length).toBeLessThanOrEqual(owner.people.length);

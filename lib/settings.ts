@@ -225,7 +225,7 @@ export const MEMBER_ROLES = ["manager", "member", "guest"] as const;
 const memberRole = z.enum(MEMBER_ROLES);
 const ref = z.string().min(1).max(64);
 
-/** UI choices saved per person (PER_ACCOUNT_KEYS, mockData.js:222-283; the sidebar's layout), differences.md #14. */
+/** UI choices saved per person (PER_ACCOUNT_KEYS, mockData.js:222-283; the sidebar's layout): ui/shell/prefsSync.ts. */
 export const PREF_KEYS = [
   "collapsed",
   "favSecOpen",
@@ -356,3 +356,46 @@ export function deptRemap(before: Dept[], after: { name: string; prev: string | 
   for (const d of before) if (!kept.has(d.name)) map.set(d.name, "");
   return map;
 }
+
+/** A person's own settings as the app reads them (Profile, Notifications, Preferences). */
+export type PersonalSettings = {
+  name: string;
+  title: string;
+  notif: Record<NotifKey | "digest", boolean>;
+  dateFmt: "text" | "mdy" | "dmy" | "ymd";
+  time24: boolean;
+  navHidden: string[];
+  /** The avatar's file id, or "". */
+  avatar: string;
+};
+
+/**
+ * Reads PERSONAL_SETTING_KEYS from a membership's profile: the top-level
+ * keys `me.settings` writes, then the imported `profile.settings` (the seed's
+ * owner kept theirs there), then the defaults (Base:285-287: never the
+ * workspace's value). `fallback` gives the name and title from the user and
+ * membership rows, and the prefs an older hidden-sidebar list is read from.
+ */
+export function personalOf(profile: unknown, fallback: { name?: string; title?: string; prefs?: unknown } = {}): PersonalSettings {
+  const p = (profile && typeof profile === "object" ? profile : {}) as Record<string, unknown>;
+  const legacy = (p.settings && typeof p.settings === "object" ? p.settings : {}) as Record<string, unknown>;
+  const get = (k: string) => (p[k] !== undefined ? p[k] : legacy[k]);
+  const notifRaw = (get("notif") && typeof get("notif") === "object" ? get("notif") : {}) as Record<string, unknown>;
+  const notif = { ...DEFAULT_NOTIF };
+  for (const k of Object.keys(notif) as (keyof typeof notif)[]) if (typeof notifRaw[k] === "boolean") notif[k] = notifRaw[k] as boolean;
+  const fmt = get("dateFmt");
+  // The sidebar's hidden items were account state before Settings saved them (accountStates.navHidden).
+  const nav = get("navHidden") ?? (fallback.prefs as { navHidden?: unknown } | null | undefined)?.navHidden;
+  return {
+    name: str(p.name).trim() || fallback.name || "",
+    title: str(p.title).trim() || fallback.title || "",
+    notif,
+    dateFmt: fmt === "mdy" || fmt === "dmy" || fmt === "ymd" ? fmt : fmt === "nmdy" ? "mdy" : fmt === "ndmy" ? "dmy" : "text",
+    time24: get("time24") === true,
+    navHidden: Array.isArray(nav) ? nav.filter((k): k is string => typeof k === "string" && (NAV_KEYS as readonly string[]).includes(k)) : [],
+    avatar: str(get("avatar")),
+  };
+}
+
+/** A stored file's URL (logo, avatar); "" for none. */
+export const fileUrl = (id: string) => (id ? `/api/files/${encodeURIComponent(id)}` : "");

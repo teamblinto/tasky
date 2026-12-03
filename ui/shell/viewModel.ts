@@ -6,6 +6,7 @@
 import type { PendingFile } from "@/ui/files";
 import type { Page, SettingsTab, ShellRole } from "@/lib/routes";
 import type { Snapshot } from "@/server/snapshot";
+import { personalOf } from "@/lib/settings";
 import type { TaskUi } from "@/lib/selectors/tasks";
 import type { ProjectShare, SpMenu, SpRen, Spx } from "@/ui/places/placeValues";
 import type { RepeatDraft } from "@/lib/repeat";
@@ -160,7 +161,7 @@ export type UiState = Omit<TaskUi, "page" | "projectId" | "mtView"> & {
   sed: SedState | null;
   /** The task open in the detail panel (/tasks/{id}). */
   detailId: string | null;
-  /** Activity hidden in the detail (per person in the prototype; for the session here, differences.md #14). */
+  /** Activity hidden in the detail (saved per person, ui/shell/prefsSync.ts). */
   actHidden: boolean;
   /** The detail's Subtasks section collapsed. */
   subsClosed: boolean;
@@ -215,17 +216,14 @@ export const PAGE_TITLES: Partial<Record<Page, string>> = {
   settings: "Settings",
 };
 
-type Profile = { name?: unknown; title?: unknown; settings?: { dateFmt?: unknown; time24?: unknown; avatar?: unknown; googlePhoto?: unknown } };
-const str = (v: unknown) => (typeof v === "string" ? v : "");
 
 export function shellValues(snapshot: Snapshot, ui: UiState) {
   const role: ShellRole = snapshot.membership.role;
   const limited = role === "member" || role === "guest";
-  const profile = (snapshot.membership.profile ?? {}) as Profile;
-  const prefs = (snapshot.membership.prefs ?? {}) as { navHidden?: unknown };
+  const own = personalOf(snapshot.membership.profile, { name: snapshot.me.name, title: snapshot.membership.title, prefs: snapshot.membership.prefs });
   const company = snapshot.workspace.company.trim();
-  const myName = str(profile.name).trim() || snapshot.me.name;
-  const myPhoto = str(profile.settings?.avatar) || snapshot.me.image || "";
+  const myName = own.name;
+  const myPhoto = snapshot.me.image || "";
   let myIni =
     (myName || "Me")
       .trim()
@@ -244,7 +242,7 @@ export function shellValues(snapshot: Snapshot, ui: UiState) {
     }),
   ) as Record<NavPage, NavItem>;
   const noSharedProjects = role === "guest" && snapshot.projects.length === 0;
-  const navHidden = Array.isArray(prefs.navHidden) ? (prefs.navHidden as string[]) : [];
+  const navHidden = own.navHidden;
   return {
     role,
     coName: company || "Set agency name",
@@ -254,15 +252,15 @@ export function shellValues(snapshot: Snapshot, ui: UiState) {
       .join("")
       .slice(0, 2)
       .toUpperCase(),
-    coPhoto: "",
-    coHasPhoto: false,
+    coPhoto: snapshot.workspace.logo,
+    coHasPhoto: !!snapshot.workspace.logo,
     myName,
-    myTitle: str(profile.title).trim() || "No job title",
+    myTitle: own.title || "No job title",
     myPhoto,
     myHasPhoto: !!myPhoto,
     myNoPhoto: !myPhoto,
     myIni,
-    datePrefs: { dateFmt: str(profile.settings?.dateFmt) || null, time24: !!profile.settings?.time24 },
+    datePrefs: { dateFmt: own.dateFmt, time24: own.time24 },
     collapsed,
     expandedSidebar: !collapsed,
     collapsedCls: collapsed ? "zt-collapsed" : "",
