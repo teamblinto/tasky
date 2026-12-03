@@ -214,6 +214,10 @@ export type SmOpen = {
   isSub: boolean;
   toParent: () => void;
   canDel: boolean;
+  /** Follow / Unfollow task: the detail's ⋯ only (Phase 10, ui/inbox/follow.ts). */
+  canFollow: boolean;
+  followLabel: string;
+  toggleFollow: (e?: MouseEvent) => void;
   remove: () => void;
 };
 

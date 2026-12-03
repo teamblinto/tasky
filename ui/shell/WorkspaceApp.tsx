@@ -44,6 +44,8 @@ import { layoutFromPrefs, sendPrefs, startPrefsSync } from "./prefsSync";
 import { anyDirty, DRAFT_TABS, currentOf, saveError, saveMutation, savedOf } from "@/ui/settings/settingsModel";
 import { settingsValues } from "@/ui/settings/settingsValues";
 import { squareJpeg } from "@/ui/settings/squareImage";
+import { inboxValues } from "@/ui/inbox/inboxValues";
+import { useInbox } from "@/ui/inbox/useInbox";
 
 const ROLE_LABELS = { owner: "Owner", manager: "Manager", member: "Member", guest: "Guest" } as const;
 
@@ -85,6 +87,7 @@ const routeOf = (ui: UiState, tasks: Snapshot["tasks"]): ShellRoute => ({
   projectNotes: ui.projectNotes,
   detailId: ui.detailId && tasks[ui.detailId] ? ui.detailId : null,
   noteId: ui.noteId,
+  inboxId: ui.inboxId,
 });
 /** What closing or switching the task clears (TMB:3981-4000; TM:2567-2575). */
 const TASK_RESET: Partial<UiState> = { menu: null, subAdding: false, subDraft: "", renameId: null, renameDraft: null, lk: null, lkEdit: null, cmEdit: null };
@@ -98,6 +101,7 @@ const fullRoute = (route: Partial<ShellRoute>): Partial<UiState> => ({
   projectNotes: !!route.projectNotes,
   detailId: route.detailId ?? null,
   noteId: route.noteId ?? null,
+  inboxId: route.inboxId ?? null,
   // Another page closes someone else's shared note (TaskyModel.js:938-942).
   sharedNote: null,
 });
@@ -112,7 +116,7 @@ const dropHiddenTasks = (s: Snapshot): Snapshot => {
   const live = new Set(s.projects.map((p) => p.id));
   return Object.values(s.tasks).every((t) => live.has(t.projectId)) ? s : { ...s, tasks: Object.fromEntries(Object.entries(s.tasks).filter(([, t]) => live.has(t.projectId))) };
 };
-const placesOf = (s: Snapshot) => ({ projects: s.projects.map((p) => p.id), spaces: s.spaces.map((x) => x.id), tasks: s.tasks, notes: s.notes });
+const placesOf = (s: Snapshot) => ({ projects: s.projects.map((p) => p.id), spaces: s.spaces.map((x) => x.id), tasks: s.tasks, notes: s.notes, inbox: s.inbox?.map((n) => n.id) });
 /** Refetched notes in (GET ?only=notes): all of this person's, so gone ones drop out. */
 const mergeNotes = (s: Snapshot, notes: Record<string, NoteView>): Snapshot => ({ ...s, notes });
 /** A shared note's read (GET /api/w/:ws/notes/:id?owner=): the dialog's state. */
@@ -143,7 +147,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       places: placesOf(snapshot),
     }) ?? { page: "dashboard" as Page, setTab: null, teamId: null };
     const ui: UiState = {
-      ...(fullRoute(route) as Pick<UiState, "page" | "setTab" | "teamId" | "projectId" | "spaceId" | "projectNotes" | "detailId" | "noteId" | "sharedNote">),
+      ...(fullRoute(route) as Pick<UiState, "page" | "setTab" | "teamId" | "projectId" | "spaceId" | "projectNotes" | "detailId" | "noteId" | "inboxId" | "sharedNote">),
       projectTabs: route.projectId ? { ...layout.projectTabs, [route.projectId]: route.projectNotes ? "notes" : "tasks" } : layout.projectTabs,
       ...taskUiFromPrefs(snapshot.membership.prefs),
       mtDraft: "",
@@ -192,6 +196,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       noteLinkError: null,
       settingsDrafts: {},
       sgUi: SG_UI,
+      ibTab: "all",
     };
     // Someone else's shared note: over the Notes page (TaskyDemo.jsx openSharedNote).
     const shared = sharedNoteFromUrl(splitWorkspacePath(pathname).segments, typeof window === "undefined" ? "" : window.location.search, snapshot.me.id);
@@ -249,6 +254,8 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     [slug, store],
   );
 
+  const loadInbox = useInbox(store, slug, view.server, ui, loadDetail);
+
   // ---- Live updates (architecture.md §6) ------------------------------
   useEffect(() => {
     const base = `/api/w/${encodeURIComponent(slug)}/snapshot`;
@@ -256,6 +263,9 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       tab,
       busy: () => document.body.classList.contains("zt-sorting") || isTypingTarget(document.activeElement),
       refetch: async (what) => {
+        // The Inbox isn't in the snapshot: read it on its own events and with every full snapshot.
+        if (what === "inbox" || what === "snapshot") void loadInbox();
+        if (what === "inbox") return;
         if (typeof what === "object" && "details" in what) {
           // Only details this tab holds (an open task): the rest load when opened.
           const held = what.details.filter((id) => store.getView().server.details?.[id]);
@@ -319,7 +329,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       clearTimeout(retry);
       live.stop();
     };
-  }, [slug, store, tab, loadDetail]);
+  }, [slug, store, tab, loadDetail, loadInbox]);
 
   // Opening the workspace: "/" comes back to it next time (a POST, never a GET side effect).
   // Bookkeeping only: a failure here never shows the SyncNotice.
@@ -706,9 +716,23 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     [view.server, ui, store, openPage, confirmLeave, router, slug, tab, sgAnchor],
   );
 
+  // ---- Inbox (Phase 10) ---------------------------------------------------
+  // eslint-disable-next-line react-hooks/refs -- as placeValues: confirmLeave's leaveRef is read only from event handlers, never while rendering
+  const ib = inboxValues(view.server, ui, {
+    getUi: () => store.getView().ui,
+    setUi: (patch) => store.setUi(patch),
+    getServer: () => store.getView().server,
+    mutate: (m) => void store.mutate(m),
+    open: (route) => openPage(route),
+    openTask,
+    threadOf: tasks.threadOf,
+    today: todayIso(),
+  });
+
   const v: Omit<Shell, "mobileNav"> = {
     ...base,
     sg,
+    ib,
     ...places,
     ...tasks,
     pjv,

@@ -14,7 +14,7 @@
 // Phase 8: notes (n and the composer, edit, pin, recolour, Copy link and
 // Stop sharing, close-empty). Phase 9: Settings drafts and the leave guard;
 // a workspace tab saved and discarded, a department renamed, a team created
-// and people added to it.
+// and people added to it. Phase 10: the Inbox (mark read, clear, reply).
 import { expect, test, type BrowserContext, type Page, type TestInfo } from "@playwright/test";
 import { loadAppFixture, prototypeStorage, type Fixture } from "./fixtures";
 import { freezeClock, PROTOTYPE_ONLY_CSS, seed, seedPrototype, signInApp } from "./harness";
@@ -983,6 +983,74 @@ for (const app of APPS) {
       await expect(dialog).toHaveCount(0);
       await expect(page.locator(`#zt-note-${id}`)).toHaveCount(0);
       await expect(page.locator(".zt-kcard")).toHaveCount(1);
+      await context.close();
+    });
+
+    // Phase 10: the Inbox. The owner's newest notification is Amina's comment on Website Development.
+    const inboxBadge = (page: Page) => page.locator(".zt-aside .zt-nav", { hasText: "Inbox" }).locator("span.zt-label:not(.grow)");
+    const inboxRow = (page: Page) => page.locator('[data-nav-row="inbox-v2k7q4mh9b"]');
+    const inboxTab = (page: Page, name: RegExp) => page.getByRole("tablist", { name: "Inbox view" }).getByRole("tab", { name });
+
+    test("inbox: mark read and unread from the row and the conversation; the badge follows", async ({ browser }, testInfo) => {
+      const { page, context } = await open(app, browser, testInfo, "/noor-studio/inbox", "seed", { fresh: true });
+      await shell(page);
+      const before = Number(await inboxBadge(page).textContent());
+      const row = inboxRow(page);
+      await row.hover();
+      await row.getByRole("button", { name: "Mark as read" }).click();
+      await expect(inboxBadge(page)).toHaveText(String(before - 1));
+      await expect(row.getByRole("button", { name: "Mark as unread" })).toHaveCount(1);
+      await inboxTab(page, /Unread/).click();
+      await expect(inboxRow(page)).toHaveCount(0);
+      await inboxTab(page, /All/).click();
+      // Opening a note reads it; Mark as unread goes back to the list, unread again.
+      await row.hover();
+      await row.getByRole("button", { name: "Mark as unread" }).click();
+      await expect(inboxBadge(page)).toHaveText(String(before));
+      await row.click();
+      await expect(page).toHaveURL(/\/noor-studio\/inbox\/v2k7q4mh9b$/);
+      await expect(inboxBadge(page)).toHaveText(String(before - 1));
+      await page.getByRole("button", { name: "Mark as unread" }).click();
+      await expect(page).toHaveURL(/\/noor-studio\/inbox$/);
+      await expect(inboxBadge(page)).toHaveText(String(before));
+      await context.close();
+    });
+
+    test("inbox: clear moves a note to Cleared, Unclear brings it back", async ({ browser }, testInfo) => {
+      const { page, context } = await open(app, browser, testInfo, "/noor-studio/inbox", "seed", { fresh: true });
+      await shell(page);
+      const before = Number(await inboxBadge(page).textContent());
+      const row = inboxRow(page);
+      await row.hover();
+      await row.getByRole("button", { name: "Clear", exact: true }).click();
+      await expect(row).toHaveCount(0);
+      // A cleared note isn't counted.
+      await expect(inboxBadge(page)).toHaveText(String(before - 1));
+      await inboxTab(page, /Cleared/).click();
+      await expect(row).toHaveCount(1);
+      await row.hover();
+      await row.getByRole("button", { name: "Unclear" }).click();
+      await expect(row).toHaveCount(0);
+      await inboxTab(page, /All/).click();
+      await expect(row).toHaveCount(1);
+      await expect(inboxBadge(page)).toHaveText(String(before));
+      await context.close();
+    });
+
+    test("inbox: reply from the conversation; the message shows in the thread and on the task", async ({ browser }, testInfo) => {
+      const { page, context } = await open(app, browser, testInfo, "/noor-studio/inbox", "seed", { fresh: true });
+      await shell(page);
+      await inboxRow(page).click();
+      const composer = page.locator('[data-rte="ib-reply"]');
+      await composer.click();
+      await page.keyboard.type("Checked on a phone, looks good");
+      await page.keyboard.press("Enter");
+      await expect(page.locator(".zt-inbox-composer")).not.toContainText("Checked on a phone");
+      await expect(page.getByText("Checked on a phone, looks good")).toBeVisible();
+      // The same comment on the task.
+      await page.getByRole("button", { name: "Back to Inbox" }).click();
+      await page.goto(new URL(page.url()).origin + `/noor-studio/tasks/${DEV}`);
+      await expect(detailPanel(page).getByText("Checked on a phone, looks good")).toBeVisible();
       await context.close();
     });
   });

@@ -125,3 +125,20 @@ describe("liveQueue", () => {
     expect(calls).toEqual([{ details: ["a"] }]);
   });
 });
+
+describe("liveQueue: inbox events (Phase 10)", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("an inbox event re-reads the Inbox only; with a full snapshot in the burst, the snapshot covers it", async () => {
+    const { calls, live } = setup();
+    live.push(ev("inbox"));
+    live.push(ev("inbox"));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(calls).toEqual(["inbox"]);
+    live.push(ev("inbox"));
+    live.push(ev("access"));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(calls).toEqual(["inbox", "snapshot"]);
+  });
+});

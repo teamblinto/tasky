@@ -389,6 +389,21 @@ export const ACTIONS: Record<NonNullable<Capture["action"]>, (page: Page) => Pro
   ...DETAIL_ACTIONS,
   ...FILE_ACTIONS,
   ...NOTE_ACTIONS,
+  // Phase 10: the Inbox.
+  "inbox-open": async (page) => {
+    await page.locator('[data-nav-row^="inbox-"]').first().click();
+    await page.getByRole("button", { name: "Back to Inbox" }).waitFor();
+    await settle(page);
+    await away(page);
+  },
+  "inbox-tab-unread": async (page) => {
+    await page.getByRole("tablist", { name: "Inbox view" }).getByRole("tab", { name: /Unread/ }).click();
+    await settle(page);
+  },
+  "inbox-tab-cleared": async (page) => {
+    await page.getByRole("tablist", { name: "Inbox view" }).getByRole("tab", { name: /Cleared/ }).click();
+    await settle(page);
+  },
   // Phase 9: a Profile field edited, so the save bar shows.
   "settings-edit-name": async (page) => {
     const name = page.locator(".zt-settings-body").getByRole("textbox", { name: "Name" });

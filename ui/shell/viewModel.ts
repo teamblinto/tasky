@@ -13,6 +13,7 @@ import type { ProjectShare, SpMenu, SpRen, Spx } from "@/ui/places/placeValues";
 import type { RepeatDraft } from "@/lib/repeat";
 import type { Status, StatusGroup } from "@/lib/tasks";
 import type { StatusPlace } from "@/lib/statusEditor";
+import { inboxCount, type InboxTab } from "@/lib/inbox";
 
 /** The task screens' open menu (the prototype's `menu` types for them). */
 export type TaskMenu =
@@ -239,6 +240,9 @@ export type UiState = Omit<TaskUi, "page" | "projectId" | "mtView"> & {
   /** Settings: each tab's unsaved changes (ui/settings/settingsModel.ts). */
   settingsDrafts: SettingsDrafts;
   sgUi: SgUi;
+  /** The Inbox conversation open (/inbox/{id}), and the list's tab (Phase 10). */
+  inboxId: string | null;
+  ibTab: InboxTab;
 };
 
 export const NAV_PAGES = ["mytasks", "managing", "notes", "timesheet", "workload", "sprints", "team", "settings", "trash"] as const;
@@ -318,9 +322,8 @@ export function shellValues(snapshot: Snapshot, ui: UiState) {
     inboxBg: ui.page === "inbox" ? "#F1F3F5" : "transparent",
     inboxFg: ui.page === "inbox" ? "#111827" : "#374151",
     inboxW: 500,
-    // The inbox arrives with Phase 10; nothing is unread until then.
-    inboxCount: 0,
-    hasInboxCount: false,
+    inboxCount: inboxCount(snapshot),
+    hasInboxCount: inboxCount(snapshot) > 0,
     showTeamNav: !limited,
     canNewSpace: !limited,
     favOpen: ui.favSecOpen,

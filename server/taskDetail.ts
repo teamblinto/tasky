@@ -77,6 +77,11 @@ export async function loadTaskDetail(db: Db = getDb(), ctx: MemberCtx, taskId: s
     .select({ id: schema.tasks.id, desc: sql<boolean>`${schema.tasks.descHtml} <> ''`, links: sql<boolean>`jsonb_array_length(${schema.tasks.links}) > 0` })
     .from(schema.tasks)
     .where(and(eq(schema.tasks.parentId, t.id), isNull(schema.tasks.deletedAt)));
+  const followers = await db
+    .select({ userId: schema.taskFollowers.userId })
+    .from(schema.taskFollowers)
+    .where(eq(schema.taskFollowers.taskId, t.id))
+    .orderBy(asc(schema.taskFollowers.createdAt));
 
   return {
     id: t.id,
@@ -100,5 +105,6 @@ export async function loadTaskDetail(db: Db = getDb(), ctx: MemberCtx, taskId: s
     attachments: attachments.map(fileOut),
     activity: activity.map((a) => ({ id: a.id, actor: a.actorId ?? "", type: a.type, from: a.from, to: a.to, sub: a.subId ?? "", at: ms(a.at) })),
     subFlags: Object.fromEntries(kids.map((k) => [k.id, { desc: !!k.desc, links: !!k.links }])),
+    followers: followers.map((f) => f.userId),
   };
 }

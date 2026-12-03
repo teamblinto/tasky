@@ -108,7 +108,11 @@ export type CaptureAction =
   | "note-link-card"
   | "note-menu"
   | "note-color"
-  | "note-project-menu";
+  | "note-project-menu"
+  // Phase 10: the Inbox.
+  | "inbox-open"
+  | "inbox-tab-unread"
+  | "inbox-tab-cleared";
 
 const ALL_ROLES: Persona[] = ["owner", "manager", "member", "guest"];
 const STAFF: Persona[] = ["owner", "manager"];
@@ -172,7 +176,7 @@ function placeStates(): Capture[] {
 /**
  * Phase 5: the task screens on the seed. They compare the content area (and
  * the panel or dialog when one is open): the sidebar and header are Phase
- * 2-3 rows, and the sidebar's Inbox badge is Phase 10's (differences.md #4).
+ * 2-3 rows, and the sidebar's Inbox badge is Phase 10's.
  */
 const CONTENT = ".zt-app-content";
 function taskStates(): Capture[] {
@@ -342,7 +346,41 @@ export const CAPTURES: Capture[] = [
   ...fileStates(),
   ...noteStates(),
   ...settingsStates(),
+  ...inboxStates(),
 ];
+
+/**
+ * Phase 10: the Inbox on the seed. Every persona has notifications (each
+ * its own ids), so the conversation is opened by clicking the first row;
+ * the owner's also by its link. The three empty states are the three tabs
+ * on the empty fixture.
+ */
+function inboxStates(): Capture[] {
+  const OWN_NOTE = "v2k7q4mh9b"; // the owner's newest: Amina's comment on Website Development
+  const row = (id: string, path: string, state: string, extra: Partial<Capture> = {}): Capture => ({
+    id,
+    phase: 10,
+    route: { prototype: `/noor-studio${path}`, app: `/noor-studio${path}` },
+    roles: ALL_ROLES,
+    viewports: ALL_VIEWPORTS,
+    state,
+    fixture: "seed",
+    waitForText: "Your workspace",
+    regions: [CONTENT],
+    ...extra,
+  });
+  return [
+    row("inbox", "/inbox", "default"),
+    row("inbox", "/inbox", "unread", { action: "inbox-tab-unread" }),
+    row("inbox", "/inbox", "cleared", { action: "inbox-tab-cleared" }),
+    row("inbox-conversation", "/inbox", "open", { action: "inbox-open" }),
+    row("inbox-conversation", `/inbox/${OWN_NOTE}`, "link", { roles: ["owner"] }),
+    // The three empty states.
+    row("inbox", "/inbox", "empty-all", { fixture: "empty" }),
+    row("inbox", "/inbox", "empty-unread", { fixture: "empty", action: "inbox-tab-unread" }),
+    row("inbox", "/inbox", "empty-cleared", { fixture: "empty", action: "inbox-tab-cleared" }),
+  ];
+}
 
 /**
  * Phase 9: Settings on the seed, every in-scope tab × role × viewport. A

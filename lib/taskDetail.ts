@@ -55,6 +55,8 @@ export type TaskDetail = {
   activity: DetailActivity[];
   /** Per child task: whether it has a description or links (the subtask rows' small icons). */
   subFlags: Record<string, { desc: boolean; links: boolean }>;
+  /** Who follows the task (task_followers, Phase 10), oldest first. */
+  followers: string[];
 };
 
 /** At most 200 history lines per task (history.js MAX_TASK_ACTIVITY). */
