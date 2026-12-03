@@ -76,6 +76,7 @@ function snap(tasks: Task[], over: Partial<Snapshot> = {}): Snapshot {
     tasks: Object.fromEntries(tasks.map((t) => [t.id, t])),
     sprints: [],
     notes: {},
+    time: { entries: {}, pmEstimates: {} },
     ...over,
   };
 }

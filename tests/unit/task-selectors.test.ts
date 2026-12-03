@@ -20,7 +20,7 @@ const empty = (role: "guest" | "member"): Snapshot => ({
     wsSettings: wsSettingsOf({}),
     invites: [],
   settings: { defPrio: "Normal", depts: [], subtaskLevels: 3, work: {} },
-  myWorkspaces: [], canCreateWorkspace: false, people: [], spaces: [], folders: [], projects: [], placeAccess: [], favorites: [], projectStats: {}, projectMembers: {}, tasks: {}, sprints: [], notes: {},
+  myWorkspaces: [], canCreateWorkspace: false, people: [], spaces: [], folders: [], projects: [], placeAccess: [], favorites: [], projectStats: {}, projectMembers: {}, tasks: {}, sprints: [], notes: {}, time: { entries: {}, pmEstimates: {} },
 });
 
 describe("task selectors", () => {

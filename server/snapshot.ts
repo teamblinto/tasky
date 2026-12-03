@@ -10,6 +10,8 @@ import { asStatusList, taskFromRow, type SprintLite, type Status, type Task } fr
 import type { TaskDetail } from "../lib/taskDetail.ts";
 import type { WorkSchedule } from "../lib/estimates.ts";
 import type { NoteView } from "../lib/notes.ts";
+import type { TimeSlice } from "../lib/timeEntries.ts";
+import { loadTime } from "./time.ts";
 import { fileUrl, normalizeEmail, personalOf, wsSettingsOf, type WsSettings } from "../lib/settings.ts";
 import { canAccessProject, canSeePlace, loadAccessData, type AccessRow, type MemberCtx, type Role } from "./policy.ts";
 
@@ -62,6 +64,8 @@ export type Snapshot = {
   notes: Record<string, NoteView>;
   /** The workspace's sprints (read by everyone; no done stats, security.md F21). */
   sprints: (SprintLite & { name: string })[];
+  /** Time entries on the tasks above (every author's: Log time, Team) and their managers' estimates (Phase 11). */
+  time: TimeSlice;
   /**
    * Client only, never sent in the snapshot: task details read when a task
    * opens (GET /api/w/:ws/tasks/:id), kept by task id (lib/taskDetail.ts).
@@ -360,5 +364,6 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?
     tasks,
     notes,
     sprints,
+    time: opts.tasks === false ? { entries: {}, pmEstimates: {} } : await loadTime(db, ctx.workspaceId, Object.keys(tasks)),
   };
 }

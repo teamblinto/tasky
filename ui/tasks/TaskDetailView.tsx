@@ -19,6 +19,7 @@ import { TaskPlanningFields } from "./TaskPlanningFields";
 import { TaskTimerControls } from "./TimerControls";
 import { shortCrumb, type CfVals, type DetailDeps, type DtVals } from "./detailValues";
 import type { DateFormatPrefs } from "@/lib/dateFormat";
+import type { TimeVals } from "@/ui/time/timeValues";
 
 type DtFeedEvent = NonNullable<DtVals["feed"][number]["event"]>;
 export type DetailViewVals = {
@@ -27,6 +28,7 @@ export type DetailViewVals = {
   stop: (event: MouseEvent) => void;
   datePrefs: DateFormatPrefs;
   unsaved: DetailDeps["unsaved"];
+  timer: TimeVals["timer"];
 };
 
 // Small line icons for the history lines in Activity.

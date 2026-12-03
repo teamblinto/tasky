@@ -10,6 +10,7 @@ import type { Snapshot } from "../server/snapshot.ts";
 import { todayIso } from "./dates.ts";
 import { ID_PATTERN } from "./ids.ts";
 import { nextOccurrence } from "./repeat.ts";
+import { syncTaskEstimate } from "./estimates.ts";
 import type { Mutation } from "./store.ts";
 import {
   canNestUnder,
@@ -203,7 +204,7 @@ export function applyTaskPatch(s: S, a: TaskArgs<"task.update">, today = todayIs
   let after: Task = { ...before, ...(a.patch as Partial<Task>) };
   // An unknown status is undone (a board drop on My Tasks), TM:1335-1343.
   if (a.patch.status !== undefined && !projectStatuses(statusPlaces(s), before.projectId).some((x) => x.id === a.patch.status)) after.status = before.status;
-  after = withOutOfSprint(after, before, s.sprints);
+  after = syncTaskEstimate(withOutOfSprint(after, before, s.sprints), before);
   const changed = before.status !== "done" && after.status === "done" ? complete(s, before, after, a.copyId, today) : { [a.id]: after };
   return withTasks(s, { ...s.tasks, ...changed });
 }

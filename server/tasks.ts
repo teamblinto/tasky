@@ -11,6 +11,7 @@ import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import * as schema from "../db/schema.ts";
 import { createId } from "../lib/ids.ts";
 import { nextOccurrence } from "../lib/repeat.ts";
+import { syncTaskEstimate } from "../lib/estimates.ts";
 import { richTextToPlain, safeUrl, sanitizeRichHtml } from "../lib/richText.ts";
 import { TASK_SCHEMAS, validStatusList, type TaskResult } from "../lib/taskMutations.ts";
 import {
@@ -299,7 +300,7 @@ const taskUpdate = defineMutation({
     if (p.dept !== undefined) after.dept = p.dept.trim();
     // An unknown status is undone (TM:1335-1343).
     if (p.status !== undefined && !projectStatuses(w.places, before.projectId).some((s) => s.id === p.status)) after.status = before.status;
-    after = withOutOfSprint(after, before, w.sprints);
+    after = syncTaskEstimate(withOutOfSprint(after, before, w.sprints), before);
     // What was asked for, before a repeat moves the dates on: what notifications describe.
     const requested = after;
     const now = new Date();

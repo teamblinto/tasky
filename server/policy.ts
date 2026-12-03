@@ -447,3 +447,19 @@ export function canMember(actor: Actor, action: MemberAction, target: { role: Ro
   if (action === "invite") return target === null;
   return !!target && target.role !== "owner";
 }
+
+// ---------------------------------------------------------------------------
+// Time entries (security.md §5 "Time entries: create/edit/delete — own",
+// SEC-5): an entry follows its task's project; it is always written as the
+// caller, and only its author edits or deletes it, for every role (no role
+// changes another person's time). Reading follows the task.
+// ---------------------------------------------------------------------------
+
+export type TimeAction = "view" | "create" | "edit" | "delete";
+
+/** Whether `actor` may do `action` to a time entry on a task in `projectId` (logged by `authorId`). */
+export function canTimeEntry(actor: Actor, action: TimeAction, projectId: string, data: PlaceData, authorId?: string | null): boolean {
+  if (!actor || !canTask(actor, action === "view" ? "view" : "edit", projectId, data)) return false;
+  if (action === "view" || action === "create") return true;
+  return !!authorId && authorId === actor.userId;
+}

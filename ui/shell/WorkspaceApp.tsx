@@ -44,6 +44,7 @@ import { layoutFromPrefs, sendPrefs, startPrefsSync } from "./prefsSync";
 import { anyDirty, DRAFT_TABS, currentOf, saveError, saveMutation, savedOf } from "@/ui/settings/settingsModel";
 import { settingsValues } from "@/ui/settings/settingsValues";
 import { squareJpeg } from "@/ui/settings/squareImage";
+import { TIME_UI, timeValues } from "@/ui/time/timeValues";
 
 const ROLE_LABELS = { owner: "Owner", manager: "Manager", member: "Member", guest: "Guest" } as const;
 
@@ -192,6 +193,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       noteLinkError: null,
       settingsDrafts: {},
       sgUi: SG_UI,
+      time: TIME_UI,
     };
     // Someone else's shared note: over the Notes page (TaskyDemo.jsx openSharedNote).
     const shared = sharedNoteFromUrl(splitWorkspacePath(pathname).segments, typeof window === "undefined" ? "" : window.location.search, snapshot.me.id);
@@ -706,8 +708,22 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     [view.server, ui, store, openPage, confirmLeave, router, slug, tab, sgAnchor],
   );
 
+  // ---- Time tracking (Phase 11) -----------------------------------------
+  const time = useMemo(
+    () =>
+      timeValues(
+        view.server,
+        ui,
+        { getServer: () => store.getView().server, getUi: () => store.getView().ui, setUi: (patch) => store.setUi(patch), mutate: (m) => store.mutate(m) },
+        base.datePrefs,
+        unsavedApi.requestClose,
+      ),
+    [view.server, ui, store, base.datePrefs, unsavedApi],
+  );
+
   const v: Omit<Shell, "mobileNav"> = {
     ...base,
+    ...time,
     sg,
     ...places,
     ...tasks,

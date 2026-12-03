@@ -7,6 +7,7 @@ import type { DetailDeps } from "@/ui/tasks/detailValues";
 import type { ShellValues } from "./viewModel";
 import type { NoteVals } from "@/ui/notes/notesValues";
 import type { SettingsVals } from "@/ui/settings/settingsValues";
+import type { TimeVals } from "@/ui/time/timeValues";
 
 export type MobileNav = { active: boolean; open: boolean; openNavigation: () => void; close: () => void };
 
@@ -21,7 +22,7 @@ export type SearchVals = {
   key: (event: React.KeyboardEvent<HTMLInputElement>) => void;
 };
 
-export type Shell = ShellValues & PlaceValues & TaskValues & {
+export type Shell = ShellValues & PlaceValues & TaskValues & TimeVals & {
   mobileNav: MobileNav;
   search: SearchVals;
   /** The Notes page's values (personal notes), and the open project's Notes tab's (Phase 8). */

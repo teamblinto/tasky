@@ -9,6 +9,7 @@ import { formatDate } from "@/lib/dateFormat";
 import { todayIso } from "@/lib/dates";
 import { useModKey } from "@/lib/shortcuts";
 import { useMenuKeys } from "@/ui/hooks/useMenuKeys";
+import { HeaderTimer } from "@/ui/tasks/TimerControls";
 import type { Shell } from "./types";
 
 // The header's avatar button (opens the profile menu).
@@ -190,8 +191,7 @@ export function Topbar({ v }: { v: Shell }) {
         Cancel
       </button>
       <div className="zt-header-actions flex items-center [gap:4px]">
-        {/* HeaderTimer (Phase 11): idle, it is only this live region. */}
-        <span className="sr-only" role="status" aria-live="polite"></span>
+        <HeaderTimer v={v} />
         <span className="zt-header-day [font-size:14px] font-medium [color:#374151] whitespace-nowrap [margin-right:8px]">{day}</span>
         {/* Phones: the search field is folded into this button. */}
         <button

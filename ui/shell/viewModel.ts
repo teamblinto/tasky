@@ -13,6 +13,7 @@ import type { ProjectShare, SpMenu, SpRen, Spx } from "@/ui/places/placeValues";
 import type { RepeatDraft } from "@/lib/repeat";
 import type { Status, StatusGroup } from "@/lib/tasks";
 import type { StatusPlace } from "@/lib/statusEditor";
+import type { TimeMenu, TimeUi } from "@/ui/time/timeValues";
 
 /** The task screens' open menu (the prototype's `menu` types for them). */
 export type TaskMenu =
@@ -184,7 +185,7 @@ export type UiState = Omit<TaskUi, "page" | "projectId" | "mtView"> & {
   /** The Share dialog. */
   projectShare: ProjectShare | null;
   /** One app menu at a time (the prototype's `menu`). */
-  menu: string | SpMenu | TaskMenu | NoteMenu | SettingsMenu | null;
+  menu: string | SpMenu | TaskMenu | NoteMenu | SettingsMenu | TimeMenu | null;
   searchOpen: boolean;
   searchQuery: string;
   shortcutsOpen: boolean;
@@ -239,6 +240,8 @@ export type UiState = Omit<TaskUi, "page" | "projectId" | "mtView"> & {
   /** Settings: each tab's unsaved changes (ui/settings/settingsModel.ts). */
   settingsDrafts: SettingsDrafts;
   sgUi: SgUi;
+  /** The timer and Log time (ui/time/timeValues.ts). */
+  time: TimeUi;
 };
 
 export const NAV_PAGES = ["mytasks", "managing", "notes", "timesheet", "workload", "sprints", "team", "settings", "trash"] as const;

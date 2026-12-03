@@ -31,6 +31,9 @@ import { ConvertTaskDialog } from "@/ui/tasks/ConvertTaskDialog";
 import { TaskDetailView } from "@/ui/tasks/TaskDetailView";
 import { SettingsMenus } from "@/ui/settings/SettingsMenus";
 import { SettingsView } from "@/ui/settings/SettingsView";
+import { TimerSwitchDialog } from "@/ui/tasks/TimerControls";
+import { LogTimeDialog } from "@/ui/time/LogTimeDialog";
+import { TimeEntryEditor } from "@/ui/time/TimeEntryEditor";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 import type { Shell } from "./types";
@@ -127,6 +130,9 @@ export function AppShell({ v: base, page }: { v: Omit<Shell, "mobileNav">; page:
         {v.fl.open && <FilterPanel v={v} />}
         {v.fp.open && <FilterPopover v={v} />}
         {v.dp.open && <DatePickerPopover v={{ ...v, dp: v.dp }} />}
+        <LogTimeDialog v={v} />
+        <TimeEntryEditor v={v} />
+        <TimerSwitchDialog v={v} />
         <SettingsMenus sg={v.sg} closeMenus={v.closeMenus} stop={v.stop} />
       </div>
     </div>
