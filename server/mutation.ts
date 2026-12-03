@@ -12,7 +12,7 @@ import { HttpError, membershipFor, type MemberCtx } from "./policy.ts";
 export type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 export type AccountCtx = { userId: string; email: string; name: string; image: string | null };
 
-type Run<S extends z.ZodObject, C> = (args: { ctx: C; input: z.infer<S>; tx: Tx; emit: (event: AppEvent, to: Route) => void }) => Promise<unknown>;
+type Run<S extends z.ZodObject, C> = (args: { ctx: C; input: z.infer<S>; tx: Tx; emit: (event: AppEvent, to: Route) => void; headers: Headers }) => Promise<unknown>;
 
 export type MutationDef<S extends z.ZodObject = z.ZodObject> =
   | { name: string; scope: "workspace"; schema: S; run: Run<S, MemberCtx> }
@@ -81,8 +81,8 @@ export async function runMutation(def: MutationDef, request: Request, slug?: str
     try {
       result = await getDb().transaction(async (tx) =>
         def.scope === "workspace"
-          ? def.run({ ctx: member!, input: parsed.data, tx, emit })
-          : def.run({ ctx: { userId: user.id, email: user.email, name: user.name, image: user.image }, input: parsed.data, tx, emit }),
+          ? def.run({ ctx: member!, input: parsed.data, tx, emit, headers: request.headers })
+          : def.run({ ctx: { userId: user.id, email: user.email, name: user.name, image: user.image }, input: parsed.data, tx, emit, headers: request.headers }),
       );
     } catch (error) {
       if (isIdConflict(error)) throw new HttpError(409, "id_conflict");
