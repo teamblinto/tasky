@@ -6,7 +6,8 @@
 import type { PendingFile } from "@/ui/files";
 import type { Page, SettingsTab, ShellRole } from "@/lib/routes";
 import type { Snapshot } from "@/server/snapshot";
-import { personalOf } from "@/lib/settings";
+import { fileUrl, personalOf } from "@/lib/settings";
+import type { SettingsDrafts } from "@/ui/settings/settingsModel";
 import type { TaskUi } from "@/lib/selectors/tasks";
 import type { ProjectShare, SpMenu, SpRen, Spx } from "@/ui/places/placeValues";
 import type { RepeatDraft } from "@/lib/repeat";
@@ -197,6 +198,8 @@ export type UiState = Omit<TaskUi, "page" | "projectId" | "mtView"> & {
   noteLinkError: string | null;
   /** Someone else's shared note (/notes/{id}?owner={uid}). */
   sharedNote: SharedNoteState | null;
+  /** Settings: each tab's unsaved changes (ui/settings/settingsModel.ts). */
+  settingsDrafts: SettingsDrafts;
 };
 
 export const NAV_PAGES = ["mytasks", "managing", "notes", "timesheet", "workload", "sprints", "team", "settings", "trash"] as const;
@@ -223,7 +226,7 @@ export function shellValues(snapshot: Snapshot, ui: UiState) {
   const own = personalOf(snapshot.membership.profile, { name: snapshot.me.name, title: snapshot.membership.title, prefs: snapshot.membership.prefs });
   const company = snapshot.workspace.company.trim();
   const myName = own.name;
-  const myPhoto = snapshot.me.image || "";
+  const myPhoto = own.avatar ? fileUrl(own.avatar) : snapshot.me.image || "";
   let myIni =
     (myName || "Me")
       .trim()

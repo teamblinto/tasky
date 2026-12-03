@@ -40,6 +40,8 @@ export type Capture = {
 };
 
 export type CaptureAction =
+  // Phase 9: Settings.
+  | "settings-edit-name"
   | "shortcuts"
   | "workspace-switcher"
   | "mobile-drawer"
@@ -331,7 +333,38 @@ export const CAPTURES: Capture[] = [
   ...detailStates(),
   ...fileStates(),
   ...noteStates(),
+  ...settingsStates(),
 ];
+
+/**
+ * Phase 9: Settings on the seed, every in-scope tab × role × viewport. A
+ * tab a role can't open falls back to Profile in both apps (B3 §0). They
+ * compare the content area (the settings nav and the tab), and the save
+ * bar once a field is edited.
+ */
+function settingsStates(): Capture[] {
+  const row = (id: string, tab: string, state = "default", extra: Partial<Capture> = {}): Capture => ({
+    id,
+    phase: 9,
+    route: { prototype: `/noor-studio/settings/${tab}`, app: `/noor-studio/settings/${tab}` },
+    roles: ALL_ROLES,
+    viewports: ALL_VIEWPORTS,
+    state,
+    fixture: "seed",
+    waitForText: "My settings",
+    regions: [CONTENT],
+    ...extra,
+  });
+  return [
+    row("settings-profile", "profile"),
+    row("settings-notifications", "notifications"),
+    row("settings-preferences", "preferences"),
+    // Only the seed's owner may create workspaces; others are sent to the dashboard (routes.js:308-312).
+    row("settings-workspaces", "workspaces", "default", { roles: ["owner"] }),
+    // The save bar: a personal field edited (every role has one).
+    row("settings-savebar", "profile", "dirty", { action: "settings-edit-name" }),
+  ];
+}
 
 /**
  * Phase 8: notes on the seed. Each persona has two personal notes ("Launch

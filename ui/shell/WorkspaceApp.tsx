@@ -41,6 +41,9 @@ import { collabAtRisk, collabClosed, collabDocEmpty, collabUnsynced, waitCollabS
 import type { NoteView } from "@/lib/notes";
 import { personalOf } from "@/lib/settings";
 import { layoutFromPrefs, sendPrefs, startPrefsSync } from "./prefsSync";
+import { anyDirty, DRAFT_TABS, currentOf, saveError, saveMutation, savedOf } from "@/ui/settings/settingsModel";
+import { settingsValues } from "@/ui/settings/settingsValues";
+import { squareJpeg } from "@/ui/settings/squareImage";
 
 const ROLE_LABELS = { owner: "Owner", manager: "Manager", member: "Member", guest: "Guest" } as const;
 
@@ -187,6 +190,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       noteDraftError: "",
       noteSharing: false,
       noteLinkError: null,
+      settingsDrafts: {},
     };
     // Someone else's shared note: over the Notes page (TaskyDemo.jsx openSharedNote).
     const shared = sharedNoteFromUrl(splitWorkspacePath(pathname).segments, typeof window === "undefined" ? "" : window.location.search, snapshot.me.id);
@@ -356,7 +360,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   const unsaved = useCallback(() => {
     const now = store.getView().ui;
     // Shared documents only while their changes haven't reached the server (§7.7b, O7).
-    return store.hasFailed() || ctDirty(now) || sedDirty(now.sed) || detailDirty() || collabAtRisk();
+    return store.hasFailed() || ctDirty(now) || sedDirty(now.sed) || detailDirty() || collabAtRisk() || anyDirty(now.settingsDrafts);
   }, [store, detailDirty]);
   /** Runs `action` now, or asks first when changes aren't saved yet. Priority 2: leaving the page. */
   const confirmLeave = useCallback(
@@ -472,7 +476,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       // The dialogs' drafts go too (DraftManager.discard).
       latest.current.drafts.discardAll();
       for (const src of sources.values()) src.discard();
-      store.setUi({ ct: null, ctBase: null, ctTried: false, lk: null, lkEdit: null, sed: null, menu: null, subAdding: false, subDraft: "", cmEdit: null, renameId: null, renameDraft: null, noteDrafts: {}, noteDraftError: "" });
+      store.setUi({ ct: null, ctBase: null, ctTried: false, lk: null, lkEdit: null, sed: null, menu: null, subAdding: false, subDraft: "", cmEdit: null, renameId: null, renameDraft: null, noteDrafts: {}, noteDraftError: "", settingsDrafts: {} });
       setLeaveRequest(null);
       request.action();
       return;
@@ -499,6 +503,21 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     if (dt.open && after.cmEdit) dt.comments.find((c) => c.editing)?.saveEdit();
     if (dt.open && after.lk?.scope.startsWith("dt:") && after.lk.url.trim()) dt.lkAdd();
     for (const src of sources.values()) if (src.dirty()) src.save();
+    // Settings: every tab's drafts (drafts.js:350-366); a tab that can't be saved keeps the page.
+    {
+      const s = store.getView();
+      const saved = savedOf(s.server);
+      const bad = DRAFT_TABS.map((t) => (s.ui.settingsDrafts[t] ? saveError(t, currentOf(saved, s.ui.settingsDrafts, t)) : "")).find(Boolean);
+      if (bad) {
+        setLeaveRequest({ ...request, busy: false, error: bad });
+        return;
+      }
+      for (const t of DRAFT_TABS) {
+        const draft = s.ui.settingsDrafts[t];
+        if (draft && Object.keys(draft).length) void store.mutate(saveMutation(t, draft));
+      }
+      if (anyDirty(s.ui.settingsDrafts)) store.setUi({ settingsDrafts: {} });
+    }
     const notesSaved = Object.keys(store.getView().ui.noteDrafts).every((id) => latest.current.v.nb.commitTitle(id));
     const textsSaved = latest.current.drafts.commitAll() && notesSaved;
     if (!textsSaved || detailDirty()) {
@@ -659,8 +678,27 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     [places.pjv, pjn],
   );
 
+  // ---- Settings (Phase 9) -----------------------------------------------
+  const sg = useMemo(
+    () =>
+      // eslint-disable-next-line react-hooks/refs -- as placeValues: confirmLeave's leaveRef is read only from event handlers, never while rendering
+      settingsValues(view.server, ui, {
+        store,
+        open: (route) => openPage(route),
+        switchTo: (to) => confirmLeave(() => router.push(workspaceUrl(to))),
+        createWorkspace: () => confirmLeave(() => router.push("/create-workspace")),
+        uploadAvatar: async (file) => {
+          const jpeg = await squareJpeg(file);
+          return jpeg ? uploadFile(slug, tab, { ownerType: "avatar", ownerId: store.getView().server.me.id }, jpeg, "avatar.jpg") : null;
+        },
+        host: typeof window === "undefined" ? "" : window.location.host,
+      }),
+    [view.server, ui, store, openPage, confirmLeave, router, slug, tab],
+  );
+
   const v: Omit<Shell, "mobileNav"> = {
     ...base,
+    sg,
     ...places,
     ...tasks,
     pjv,

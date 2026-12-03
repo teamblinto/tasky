@@ -383,6 +383,14 @@ export const ACTIONS: Record<NonNullable<Capture["action"]>, (page: Page) => Pro
   ...DETAIL_ACTIONS,
   ...FILE_ACTIONS,
   ...NOTE_ACTIONS,
+  // Phase 9: a Profile field edited, so the save bar shows.
+  "settings-edit-name": async (page) => {
+    const name = page.locator(".zt-settings-body").getByRole("textbox", { name: "Name" });
+    await name.click();
+    await name.press("End");
+    await page.keyboard.type(" B");
+    await page.locator(".zt-settings-savebar").waitFor();
+  },
   shortcuts: async (page) => {
     // The keyboard layer attaches in an effect after first paint.
     await page.waitForTimeout(500);

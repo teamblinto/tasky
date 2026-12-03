@@ -324,7 +324,8 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?
   ).map((r) => ({ id: r.id, name: r.name, status: r.status, start: r.start ?? "", end: r.end ?? "" }));
   const minePersonal = personalOf(mine.m.profile, { name: mine.u.name, title: mine.m.title });
   return {
-    me: { id: mine.u.id, name: minePersonal.name, email: mine.u.email, image: minePersonal.avatar ? fileUrl(minePersonal.avatar) : mine.u.image },
+    // The account's own picture (Google); an uploaded one is in membership.profile.avatar (and in `people`).
+    me: { id: mine.u.id, name: minePersonal.name, email: mine.u.email, image: mine.u.image },
     membership: {
       role: ctx.role,
       title: mine.m.title,

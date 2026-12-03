@@ -21,7 +21,7 @@ type App = "prototype" | "app";
 const APPS: App[] = ["prototype", "app"];
 
 type OpenOptions = {
-  persona?: "owner" | "guest";
+  persona?: "owner" | "manager" | "member" | "guest";
   /** Scripts that change data start from a fresh copy. */
   fresh?: boolean;
   /** The prototype's data to start from (its localStorage); the new app keeps what its database has. */
@@ -696,6 +696,66 @@ for (const app of APPS) {
       await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Dashboard" }).click();
       await expect(panel.getByRole("alert")).toHaveText("Task name cannot be empty.");
       await expect(prompt).toBeVisible();
+      await context.close();
+    });
+
+    // Phase 9 (B3 §1): a tab's draft, Discard, Save ("Saved", then gone), and it stays saved after a reload.
+    test("Settings: edit a field, discard it, edit again and save", async ({ browser }, testInfo) => {
+      const { page, context } = await open(app, browser, testInfo, "/noor-studio/settings/profile", "seed", { fresh: true, persona: "member" });
+      await shell(page);
+      const body = page.locator(".zt-settings-body");
+      const title = body.getByRole("textbox", { name: "Job title" });
+      const bar = page.locator(".zt-settings-savebar");
+      await expect(title).toHaveValue("Developer");
+      await expect(bar).toHaveCount(0);
+      await title.fill("Lead developer");
+      await expect(bar).toContainText("You have unsaved changes");
+      // Typing back the saved value cleans the page.
+      await title.fill("Developer");
+      await expect(bar).toHaveCount(0);
+      await title.fill("Lead developer");
+      await bar.getByRole("button", { name: "Discard" }).click();
+      await expect(title).toHaveValue("Developer");
+      await expect(bar).toHaveCount(0);
+      await title.fill("Lead developer");
+      await bar.getByRole("button", { name: "Save changes" }).click();
+      await expect(bar).toContainText("Saved");
+      await expect(bar).toHaveCount(0, { timeout: 3000 });
+      // Away and back in the app: the saved value stays (the new app also keeps it over a reload;
+      // the prototype's test seed re-writes its storage on every load, so a reload there starts over).
+      await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Dashboard" }).click();
+      await expect.poll(() => path(page)).toBe("/noor-studio/dashboard");
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await expect(title).toHaveValue("Lead developer");
+      if (app === "app") {
+        await page.waitForTimeout(500);
+        await page.reload();
+        await shell(page);
+        await expect(page.locator(".zt-settings-body").getByRole("textbox", { name: "Job title" })).toHaveValue("Lead developer");
+      }
+      await context.close();
+    });
+
+    // Phase 9 (B3 §15): another tab or page with a draft asks first; Discard drops every tab's draft.
+    test("Settings: leaving a tab with unsaved changes asks; Stay keeps them, Discard drops them", async ({ browser }, testInfo) => {
+      const { page, context } = await open(app, browser, testInfo, "/noor-studio/settings/profile", "seed", { persona: "guest" });
+      await shell(page);
+      const prompt = page.locator("[data-unsaved-dialog]");
+      const nav = page.getByRole("navigation", { name: "Settings sections" });
+      const name = page.locator(".zt-settings-body").getByRole("textbox", { name: "Name" });
+      await name.fill("Ibrahim H.");
+      await nav.getByRole("button", { name: "Notifications" }).click();
+      await expect(prompt).toBeVisible();
+      await prompt.getByRole("button", { name: "Close warning and stay on this page" }).click();
+      await expect(prompt).toBeHidden();
+      await expect(name).toHaveValue("Ibrahim H.");
+      await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Dashboard" }).click();
+      await expect(prompt).toBeVisible();
+      await prompt.getByRole("button", { name: "Discard" }).click();
+      await expect(prompt).toBeHidden();
+      await expect.poll(() => path(page)).toBe("/noor-studio/dashboard");
+      await page.getByRole("button", { name: "Settings", exact: true }).click();
+      await expect(page.locator(".zt-settings-body").getByRole("textbox", { name: "Name" })).toHaveValue("Ibrahim Hassan");
       await context.close();
     });
 
