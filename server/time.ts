@@ -38,7 +38,8 @@ type Db = Pick<ReturnType<typeof getDb>, "select">;
 type Row = typeof schema.timeEntries.$inferSelect;
 
 const atProject = (projectId: string) => ({ places: [{ type: "project" as const, id: projectId }] });
-const entryOf = (r: Row): TimeEntry => ({
+/** A row as the client holds it (lib/timeEntries.ts TimeEntry). */
+export const entryOf = (r: Row): TimeEntry => ({
   id: r.id,
   taskId: r.taskId,
   who: r.userId ?? "",

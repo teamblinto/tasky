@@ -248,6 +248,13 @@ export const PREF_KEYS = [
   "mtQuery",
   "mtNew",
   "actHidden",
+  // The time views (Phase 11, feature-inventory B2 §0.9).
+  "tsView",
+  "tsExtra",
+  "tsHideWk",
+  "trPrefs",
+  "wlShowDone",
+  "wlHideWk",
 ] as const;
 export type PrefKey = (typeof PREF_KEYS)[number];
 const PREFS_MAX = 64 * 1024;

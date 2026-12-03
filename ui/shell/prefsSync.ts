@@ -33,6 +33,12 @@ export const PREF_UI: Record<PrefKey, (ui: UiState) => unknown> = {
   mtQuery: (ui) => ui.mtQuery,
   mtNew: (ui) => ui.mtNew,
   actHidden: (ui) => ui.actHidden,
+  tsView: (ui) => ui.tv.tsView,
+  tsExtra: (ui) => ui.tv.tsExtra,
+  tsHideWk: (ui) => ui.tv.tsHideWk,
+  trPrefs: (ui) => ui.tv.trPrefs,
+  wlShowDone: (ui) => ui.tv.wlShowDone,
+  wlHideWk: (ui) => ui.tv.wlHideWk,
 };
 
 /** The saved layout choices of the first UI state (what isn't a choice keeps WorkspaceApp's default). */

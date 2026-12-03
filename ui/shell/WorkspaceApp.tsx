@@ -48,7 +48,13 @@ import { settingsValues } from "@/ui/settings/settingsValues";
 import { squareJpeg } from "@/ui/settings/squareImage";
 import { inboxValues } from "@/ui/inbox/inboxValues";
 import { useInbox } from "@/ui/inbox/useInbox";
-import { TIME_UI, timeValues } from "@/ui/time/timeValues";
+import { openEntry, openLog, TIME_UI, timeValues } from "@/ui/time/timeValues";
+import { timesheetValues } from "@/ui/time/timesheetValues";
+import { workloadValues } from "@/ui/time/workloadValues";
+import { workWeekValues } from "@/ui/time/workWeekValues";
+import { teamValues } from "@/ui/time/teamValues";
+import type { TimeViewDeps } from "@/ui/time/viewDeps";
+import { timeViewsFromPrefs } from "@/lib/selectors/timeViews";
 
 const ROLE_LABELS = { owner: "Owner", manager: "Manager", member: "Member", guest: "Guest" } as const;
 
@@ -119,7 +125,7 @@ const dropHiddenTasks = (s: Snapshot): Snapshot => {
   const live = new Set(s.projects.map((p) => p.id));
   return Object.values(s.tasks).every((t) => live.has(t.projectId)) ? s : { ...s, tasks: Object.fromEntries(Object.entries(s.tasks).filter(([, t]) => live.has(t.projectId))) };
 };
-const placesOf = (s: Snapshot) => ({ projects: s.projects.map((p) => p.id), spaces: s.spaces.map((x) => x.id), tasks: s.tasks, notes: s.notes, inbox: s.inbox?.map((n) => n.id) });
+const placesOf = (s: Snapshot) => ({ projects: s.projects.map((p) => p.id), spaces: s.spaces.map((x) => x.id), tasks: s.tasks, notes: s.notes, inbox: s.inbox?.map((n) => n.id), teams: s.wsSettings.teams.map((t) => t.id) });
 /** Refetched notes in (GET ?only=notes): all of this person's, so gone ones drop out. */
 const mergeNotes = (s: Snapshot, notes: Record<string, NoteView>): Snapshot => ({ ...s, notes });
 /** A shared note's read (GET /api/w/:ws/notes/:id?owner=): the dialog's state. */
@@ -201,6 +207,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       sgUi: SG_UI,
       ibTab: "all",
       time: TIME_UI,
+      tv: timeViewsFromPrefs(snapshot.membership.prefs),
     };
     // Someone else's shared note: over the Notes page (TaskyDemo.jsx openSharedNote).
     const shared = sharedNoteFromUrl(splitWorkspacePath(pathname).segments, typeof window === "undefined" ? "" : window.location.search, snapshot.me.id);
@@ -748,10 +755,17 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       ),
     [view.server, ui, store, base.datePrefs, unsavedApi],
   );
+  // Timesheet, Workload, the week picker and the Team page (Phase 11 C).
+  const timeViews = useMemo(() => {
+    const timeDeps = { getServer: () => store.getView().server, getUi: () => store.getView().ui, setUi: (patch: Partial<UiState>) => store.setUi(patch), mutate: (m: Parameters<typeof store.mutate>[0]) => store.mutate(m) };
+    const deps: TimeViewDeps = { ...timeDeps, openTask, openLog: (id, el, date, draft) => openLog(timeDeps, id, el, date, draft), editEntry: (e) => openEntry(timeDeps, e, unsavedApi.requestClose), prefs: base.datePrefs, today: todayIso() };
+    return { ts: timesheetValues(view.server, ui, deps), wl: workloadValues(view.server, ui, deps), wp: workWeekValues(view.server, ui, deps), tp: teamValues(view.server, ui, deps) };
+  }, [view.server, ui, store, openTask, base.datePrefs, unsavedApi]);
 
   const v: Omit<Shell, "mobileNav"> = {
     ...base,
     ...time,
+    ...timeViews,
     sg,
     ib,
     asp,

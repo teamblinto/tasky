@@ -10,6 +10,9 @@ import { DEFAULT_TASK_UI, LIST_FILTERS, selectDashboard, selectTaskList, taskUiF
 import { selectSprints } from "../../lib/selectors/sprints.ts";
 import type { Rows } from "../../db/seed/mapping.ts";
 import type { Snapshot } from "../../server/snapshot.ts";
+import { TIMESHEET_CASES } from "./timeCases-timesheet.ts";
+import { WORKLOAD_CASES } from "./timeCases-workload.ts";
+import { TEAM_CASES } from "./timeCases-team.ts";
 
 export type SelectorCase = {
   /** The prototype page renderVals() runs for (`state.page`). */
@@ -181,4 +184,8 @@ export const SNAPSHOT_CASES: SnapshotCase[] = [
   dashCase("dashboard filtered", "demo-amina", { filters: { status: { todo: true, progress: false, review: true, blocked: true }, due: "today", from: "", to: "", prio: { Urgent: true, High: true, Medium: true, Normal: true, Low: true } } }),
   ...PERSONAS.map(sprintCase),
   dashCase("dashboard groups", "demo-yusuf", { openGroups: { todo: false, progress: true, review: true, blocked: false, done: true }, showDone: true }),
+  // Time views (Phase 11): Timesheet, Workload and the week picker, the Team page and the Time report.
+  ...TIMESHEET_CASES,
+  ...WORKLOAD_CASES,
+  ...TEAM_CASES,
 ];

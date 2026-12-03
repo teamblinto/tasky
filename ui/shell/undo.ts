@@ -7,7 +7,7 @@
 import { useSyncExternalStore } from "react";
 import type { Mutation, Store, Transport } from "@/lib/store";
 import { mergeDetail } from "@/lib/taskDetail";
-import { undoKindOf, undoText, type RestoreResult } from "@/lib/trash";
+import { undoCountOf, undoKindOf, undoText, type RestoreResult } from "@/lib/trash";
 import type { Snapshot } from "@/server/snapshot";
 
 export type Toast = { id: number; text: string; canUndo: boolean; undo: () => void; close: () => void };
@@ -49,6 +49,7 @@ export function mergeRestored(s: Snapshot, r: RestoreResult | null): Snapshot {
   if (!r) return s;
   let next: Snapshot = { ...s, tasks: { ...s.tasks, ...r.tasks }, notes: { ...s.notes, ...Object.fromEntries(r.notes.map((n) => [n.id, n])) } };
   if (r.priorityOrder) next = { ...next, membership: { ...next.membership, priorityOrder: r.priorityOrder } };
+  if (r.entries?.length) next = { ...next, time: { ...next.time, entries: { ...next.time.entries, ...Object.fromEntries(r.entries.map((e) => [e.id, e])) } } };
   for (const d of r.details) next = mergeDetail(next, d);
   return next;
 }
@@ -68,7 +69,7 @@ export function withUndo(send: Transport, store: () => Pick<Store<Snapshot, unkn
     const kind = res.ok ? undoKindOf(name, res.result) : null;
     if (res.ok && kind) {
       const batchId = (res.result as { batch: string }).batch;
-      offerUndo(undoText([{ kind, count: 1 }]), () => void store().mutate(restoreMutation("undo", { batchId })));
+      offerUndo(undoText([{ kind, count: undoCountOf(name, res.result) }]), () => void store().mutate(restoreMutation("undo", { batchId })));
     }
     return res;
   };

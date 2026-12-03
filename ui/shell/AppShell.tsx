@@ -36,6 +36,11 @@ import { AllSprintsView } from "@/ui/sprints/AllSprintsView";
 import { TimerSwitchDialog } from "@/ui/tasks/TimerControls";
 import { LogTimeDialog } from "@/ui/time/LogTimeDialog";
 import { TimeEntryEditor } from "@/ui/time/TimeEntryEditor";
+import { TimesheetView } from "@/ui/time/TimesheetView";
+import { TimesheetTaskPicker } from "@/ui/time/TimesheetTaskPicker";
+import { WorkloadView } from "@/ui/time/WorkloadView";
+import { WorkWeekPopover } from "@/ui/time/WorkWeekPopover";
+import { TeamView } from "@/ui/time/TeamView";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 import type { Shell } from "./types";
@@ -105,6 +110,12 @@ export function AppShell({ v: base, page }: { v: Omit<Shell, "mobileNav">; page:
                 <InboxView v={{ ...v.ib, cf: v.cf }} />
               ) : v.asp.show ? (
                 <AllSprintsView asp={v.asp} />
+              ) : v.ts.show ? (
+                <TimesheetView ts={v.ts} />
+              ) : v.wl.show ? (
+                <WorkloadView wl={v.wl} weekOpen={v.wp.wkOpen} />
+              ) : v.tp.show ? (
+                <TeamView tp={v.tp} />
               ) : (
                 !v.pgDash && <StubPage page={page} />
               )}
@@ -137,6 +148,8 @@ export function AppShell({ v: base, page }: { v: Omit<Shell, "mobileNav">; page:
         {v.fl.open && <FilterPanel v={v} />}
         {v.fp.open && <FilterPopover v={v} />}
         {v.dp.open && <DatePickerPopover v={{ ...v, dp: v.dp }} />}
+        {v.ts.show && <TimesheetTaskPicker ts={v.ts} />}
+        <WorkWeekPopover wp={v.wp} />
         <LogTimeDialog v={v} />
         <TimeEntryEditor v={v} />
         <TimerSwitchDialog v={v} />

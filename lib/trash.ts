@@ -7,6 +7,7 @@ import { formatDate, formatDateTime, type DateFormatPrefs } from "./dateFormat.t
 import type { NoteView } from "./notes.ts";
 import type { DetailResult } from "./taskDetail.ts";
 import type { Task } from "./tasks.ts";
+import type { TimeEntry } from "./timeEntries.ts";
 
 /** Deleted tasks and notes are removed for good this many days after deletion (trash.js:4). */
 export const TRASH_DAYS = 30;
@@ -49,6 +50,8 @@ export type RestoreResult = {
   notes: NoteView[];
   /** Details of the tasks whose comments, files or time entries came back. */
   details: DetailResult[];
+  /** Time entries that came back (the snapshot's time slice). */
+  entries: TimeEntry[];
   /** The caller's Priority List, when restoring changed it. */
   priorityOrder: string[] | null;
 };
@@ -103,10 +106,16 @@ export function undoText(parts: { kind: UndoKind; count: number }[]): string {
   return new Set(texts).size === 1 ? texts[0] : `${texts.length} items deleted`;
 }
 
+/** How many rows a delete took out, for the toast's singular or plural text (a Timesheet cell can remove several). */
+export function undoCountOf(name: string, result: unknown): number {
+  const removed = (result as { removed?: unknown } | null)?.removed;
+  return name === "time.setDay" && Array.isArray(removed) ? Math.max(1, removed.length) : 1;
+}
+
 /**
  * The mutations that offer the Undo toast, and what each deleted. A mutation
  * whose result carries no `batch` (an empty note, a project's or space's
- * delete) shows none. Phase 11 adds its time-entry delete here.
+ * delete) shows none.
  */
 export function undoKindOf(name: string, result: unknown): UndoKind | null {
   const r = result as { batch?: unknown; subtask?: unknown } | null;
@@ -120,6 +129,9 @@ export function undoKindOf(name: string, result: unknown): UndoKind | null {
       return "comment";
     case "file.remove":
       return "attachment";
+    case "time.delete":
+    case "time.setDay": // a cell lowered or cleared removed entries (history.js deletionToast, "logs")
+      return "time";
     default:
       return null;
   }
