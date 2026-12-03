@@ -224,6 +224,8 @@ export type ShellRoute = {
   detailId?: string | null;
   /** The note open in the editor: /notes/{id} or /projects/{p}/notes/{id}. */
   noteId?: string | null;
+  /** The Inbox conversation open: /inbox/{id} (routes.js:231-232, 290-293). */
+  inboxId?: string | null;
 };
 /** The places this person can open, for item links (the snapshot's ids). */
 export type RoutePlaces = {
@@ -232,6 +234,8 @@ export type RoutePlaces = {
   tasks?: Readonly<Record<string, unknown>>;
   /** The notes this person can edit (the snapshot's), with their project ("" for personal). */
   notes?: Readonly<Record<string, { kind: "personal" | "project"; projectId: string | null }>>;
+  /** This person's notification ids once the Inbox is read (it isn't in the snapshot: until then any id is taken, and checked on load). */
+  inbox?: readonly string[];
 };
 
 /** Members and guests can't open manager-only pages (permissions.js isLimitedRole). */
@@ -244,6 +248,8 @@ export function pathFromRoute(route: ShellRoute): string {
   switch (route.page) {
     case "notes":
       return note || "/notes";
+    case "inbox":
+      return route.inboxId ? `/inbox/${encodeURIComponent(route.inboxId)}` : "/inbox";
     case "team":
       return route.teamId ? `/team/${encodeURIComponent(route.teamId)}` : "/team";
     case "settings":
@@ -315,8 +321,10 @@ export function routeFromPath(
       const n = places.notes?.[second];
       return n && n.kind === "personal" ? route({ noteId: second }) : null;
     }
+    case "inbox":
+      if (!second) return route({});
+      return !places.inbox || places.inbox.includes(second) ? route({ inboxId: second }) : null;
     default:
-      // Inbox items (/inbox/{id}) come with Phase 10.
       return second ? null : route({});
   }
 }

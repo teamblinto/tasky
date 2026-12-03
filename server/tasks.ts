@@ -357,6 +357,8 @@ const taskMove = defineMutation({
     const now = new Date();
     const lines: ActivityRow[] = [];
     const moving = await loadTasks(tx, ctx.workspaceId, [root.projectId], ids);
+    // A status the new project lacks becomes To Do, and that notifies as any change does (TM:1335-1360).
+    const notify = await notifier(tx, ctx, w.data, emit);
     for (const before of Object.values(moving)) {
       // Someone who can't open the new project is replaced by the mover (TM:885-901).
       const keep = (uid: string) => (uid && isProjectMember(w.roles.get(uid), uid, input.projectId, w.data) ? uid : ctx.userId);
@@ -370,6 +372,7 @@ const taskMove = defineMutation({
       };
       await tx.update(schema.tasks).set(columns(diff(before, after))).where(eq(schema.tasks.id, before.id));
       lines.push(...activityFor(ctx, before, after, { repeated: false, parentLive: false, at: now }));
+      await notifyTaskChange(notify, w, before, after);
       emit(ev("task", before.id, "upd"), atProjects(root.projectId, input.projectId));
     }
     await record(tx, lines);
@@ -498,14 +501,19 @@ const statusesSet = defineMutation({
     };
     // Reset tasks whose status left their project's list (a project the caller can't open included: its list changed too).
     const reset: { id: string; projectId: string }[] = [];
+    // Each reset is a status change, notified as the prototype's setState does (TMB:12140-12152, TM:1353-1360).
+    const notify = await notifier(tx, ctx, w.data, emit);
     for (const p of w.data.projects) {
-      const ids = projectStatuses(after, p.id).map((s) => s.id);
+      const list = projectStatuses(after, p.id);
+      const ids = list.map((s) => s.id);
       const rows = await tx
         .update(schema.tasks)
         .set({ status: "todo" })
         .where(and(eq(schema.tasks.projectId, p.id), isNull(schema.tasks.deletedAt), sql`not (${schema.tasks.status} = any(${sql.param(ids)}::text[]))`))
-        .returning({ id: schema.tasks.id });
+        .returning({ id: schema.tasks.id, assignee: schema.tasks.assigneeId, pm: schema.tasks.pmId });
       reset.push(...rows.map((r) => ({ id: r.id, projectId: p.id })));
+      const text = `changed status to ${list.find((s) => s.id === "todo")?.name || "todo"}`;
+      for (const r of rows) for (const to of new Set([r.assignee ?? "", r.pm ?? ""])) await notify({ to, kind: "status", taskId: r.id, projectId: p.id, text });
     }
     await tx.insert(schema.auditLog).values({
       id: createId(),

@@ -31,6 +31,7 @@ import { ConvertTaskDialog } from "@/ui/tasks/ConvertTaskDialog";
 import { TaskDetailView } from "@/ui/tasks/TaskDetailView";
 import { SettingsMenus } from "@/ui/settings/SettingsMenus";
 import { SettingsView } from "@/ui/settings/SettingsView";
+import { InboxView } from "@/ui/inbox/InboxView";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 import type { Shell } from "./types";
@@ -95,6 +96,8 @@ export function AppShell({ v: base, page }: { v: Omit<Shell, "mobileNav">; page:
                 <NotesView v={v} nb={v.nb} />
               ) : v.sg.show ? (
                 <SettingsView sg={v.sg} signOut={v.signOut} />
+              ) : v.ib.pgInbox ? (
+                <InboxView v={{ ...v.ib, cf: v.cf }} />
               ) : (
                 !v.pgDash && <StubPage page={page} />
               )}

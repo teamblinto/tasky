@@ -34,7 +34,8 @@ import type { DashboardVals, MineGroup, MmVals, PriorityRow, SmVals } from "./da
 import type { FlDay, FlVals, FpOption, FpVals, OptMenuVals } from "./filterTypes";
 import type { MtGroup, MtRow, MtVals } from "./mtTypes";
 import { dialogValues } from "./dialogValues";
-import { detailValues, type DetailDeps } from "./detailValues";
+import { detailValues, IB_COMPOSER, type DetailDeps } from "./detailValues";
+import { followItem } from "@/ui/inbox/follow";
 import type { TaskActs } from "./taskActs";
 
 type Ev = { stopPropagation?: () => void; preventDefault?: () => void } | undefined | null;
@@ -94,7 +95,8 @@ export function taskValues(server: Snapshot, ui: UiState, d: DetailDeps) {
     toggleMenu({ type: "field", field, id }, (m) => m.type === "field" && m.field === field && m.id === id, e.currentTarget as HTMLElement);
   };
   const dv = dialogValues(server, ui, d, ctx, openField);
-  const detail = detailValues(server, ui, d, ctx, { openField, openDate: dv.openDate, linkForm: dv.linkForm, linkRow: dv.linkRow });
+  const helpers = { openField, openDate: dv.openDate, linkForm: dv.linkForm, linkRow: dv.linkRow };
+  const detail = detailValues(server, ui, d, ctx, helpers);
   const openDue = (id: string) => dv.openDate(id, "due");
   /** Row, card and Dashboard clicks open the task (asking first when changes aren't saved). */
   const openTask = (id: string) => d.openTask?.(id);
@@ -713,6 +715,7 @@ export function taskValues(server: Snapshot, ui: UiState, d: DetailDeps) {
       canConvert: detail.canConvert(smTask.id),
       toSubtask: () => d.setUi({ menu: { type: "convert", id: smTask.id, query: "" } }),
       isSub: !!smTask.parent && !!server.tasks[smTask.parent],
+      ...followItem(server, smTask.id, smMenu.from === "dt", { mutate: d.mutate, closeMenu }),
       toParent: () => {
         d.acts.setParent(smTask.id, "");
         closeMenu();
@@ -795,6 +798,8 @@ export function taskValues(server: Snapshot, ui: UiState, d: DetailDeps) {
     convertTask: detail.convertTask,
     cmm: detail.cmm,
     cf: detail.cf,
+    /** A task's comments and composer for the Inbox conversation (Phase 10): the detail's, reused. */
+    threadOf: (taskId: string) => detailValues(server, { ...ui, detailId: taskId }, d, ctx, helpers, IB_COMPOSER).dt,
     ...dashboardValues(ui, d, dash, openField, openDue, menu),
   };
 }

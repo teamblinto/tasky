@@ -7,11 +7,13 @@
 // for anything else (access, a reconnect), which then covers the rest.
 // Note events refetch the notes part, with the ids that changed (an open
 // shared note reads itself again when its id is among them).
+// Inbox events (the caller's own, Phase 10) re-read the Inbox, which isn't
+// in the snapshot; the app re-reads it with every full snapshot too.
 // While a drag or a focused field is active the refetch waits, then runs
 // when it ends. No DOM here: WorkspaceApp passes `busy` and `refetch`.
 
 export type LiveEvent = { type: string; id: string; op: string; tab: string | null };
-export type Refetch = "places" | "snapshot" | { tasks: string[] } | { details: string[] } | { notes: string[] };
+export type Refetch = "places" | "snapshot" | "inbox" | { tasks: string[] } | { details: string[] } | { notes: string[] };
 
 /** Event types whose data is in the places part of the snapshot. */
 const PLACE_TYPES = new Set(["space", "folder", "project", "favorite"]);
@@ -23,7 +25,8 @@ export function liveQueue(opts: { tab: string; busy: () => boolean; refetch: (wh
   let tasks = new Set<string>();
   let details = new Set<string>();
   let notes = new Set<string>();
-  const wanted = () => snapshot || places || tasks.size > 0 || details.size > 0 || notes.size > 0;
+  let inbox = false;
+  const wanted = () => snapshot || places || inbox || tasks.size > 0 || details.size > 0 || notes.size > 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   // One refetch at a time, so an older answer never lands after a newer one.
   let running: Promise<void> = Promise.resolve();
@@ -41,16 +44,19 @@ export function liveQueue(opts: { tab: string; busy: () => boolean; refetch: (wh
       ...(details.size ? [{ details: [...details] }] : []),
       // The snapshot carries the notes, but not someone else's shared note.
       ...(notes.size ? [{ notes: [...notes] }] : []),
+      ...(inbox && !snapshot ? ["inbox" as const] : []),
     ];
     snapshot = false;
+    inbox = false;
     places = false;
     tasks = new Set();
     details = new Set();
     notes = new Set();
     for (const what of runs) running = running.then(() => opts.refetch(what)).catch(() => undefined);
   };
-  const add = (what: "places" | "snapshot" | "task" | "detail" | "note", id?: string) => {
+  const add = (what: "places" | "snapshot" | "inbox" | "task" | "detail" | "note", id?: string) => {
     if (what === "snapshot") snapshot = true;
+    else if (what === "inbox") inbox = true;
     else if (what === "note") {
       if (id) notes.add(id);
     }
@@ -68,7 +74,7 @@ export function liveQueue(opts: { tab: string; busy: () => boolean; refetch: (wh
     push(event: LiveEvent) {
       if (event.tab === opts.tab) return;
       add(
-        event.type === "task" ? "task" : event.type === "note" ? "note" : event.type === "comment" || event.type === "file" ? "detail" : PLACE_TYPES.has(event.type) ? "places" : "snapshot",
+        event.type === "task" ? "task" : event.type === "inbox" ? "inbox" : event.type === "note" ? "note" : event.type === "comment" || event.type === "file" ? "detail" : PLACE_TYPES.has(event.type) ? "places" : "snapshot",
         event.id,
       );
     },
@@ -77,7 +83,7 @@ export function liveQueue(opts: { tab: string; busy: () => boolean; refetch: (wh
     stop() {
       if (timer) clearTimeout(timer);
       timer = null;
-      snapshot = places = false;
+      snapshot = places = inbox = false;
       tasks = new Set();
       details = new Set();
       notes = new Set();

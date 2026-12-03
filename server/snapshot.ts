@@ -8,6 +8,7 @@ import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { asStatusList, taskFromRow, type SprintLite, type Status, type Task } from "../lib/tasks.ts";
 import type { TaskDetail } from "../lib/taskDetail.ts";
+import type { InboxNote } from "../lib/inbox.ts";
 import type { WorkSchedule } from "../lib/estimates.ts";
 import type { NoteView } from "../lib/notes.ts";
 import { fileUrl, normalizeEmail, personalOf, wsSettingsOf, type WsSettings } from "../lib/settings.ts";
@@ -67,6 +68,8 @@ export type Snapshot = {
    * opens (GET /api/w/:ws/tasks/:id), kept by task id (lib/taskDetail.ts).
    */
   details?: Record<string, TaskDetail>;
+  /** Client only, never in the snapshot: the caller's Inbox (GET /api/w/:ws/inbox, lib/inbox.ts). */
+  inbox?: InboxNote[];
 };
 
 /** The task columns the snapshot carries (no description, no block note: lazy, Phase 6). */

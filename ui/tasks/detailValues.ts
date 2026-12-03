@@ -108,7 +108,9 @@ export function focusComposer(selector: string) {
   });
 }
 
-const COMPOSER = '[data-rte="dt-comment"]';
+const DT_COMPOSER = '[data-rte="dt-comment"]';
+/** The Inbox conversation's composer (InboxView.jsx `ib-reply`, Phase 10). */
+export const IB_COMPOSER = '[data-rte="ib-reply"]';
 
 /** A sent comment's file (TaskyModel.js:2467-2471 fileRow): images get a thumbnail. */
 const fileRow = (f: DetailFile) => {
@@ -128,7 +130,10 @@ export function detailValues(
     linkForm: DialogValues["linkForm"];
     linkRow: DialogValues["linkRow"];
   },
+  /** The composer Reply focuses: the open task's, else the Inbox's (its thread is this task's, `ui.detailId` set by the caller). */
+  composer?: string,
 ) {
+  const COMPOSER = composer ?? (ui.detailId && server.tasks[ui.detailId] ? DT_COMPOSER : IB_COMPOSER);
   const me = server.me.id;
   const menu = ui.menu && typeof ui.menu === "object" && ui.menu.type !== "spmenu" ? (ui.menu as TaskMenu) : null;
   const closeMenu = () => d.setUi({ menu: null });
@@ -240,6 +245,12 @@ export function detailValues(
       openRichTextToolbar(COMPOSER, e.currentTarget);
     },
     btnBgDt: "transparent",
+    openMenuIb: (e: MouseEvent<HTMLElement>) => {
+      e.stopPropagation();
+      if (d.getUi().menu) closeMenu();
+      openRichTextToolbar(IB_COMPOSER, e.currentTarget);
+    },
+    btnBgIb: "transparent",
   };
 
   if (!id || !task) return { dt: { open: false as const }, convertTask, cmm, cf, canConvert };
