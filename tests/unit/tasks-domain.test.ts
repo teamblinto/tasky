@@ -21,6 +21,7 @@ import {
   type Task,
 } from "@/lib/tasks";
 import type { Snapshot } from "@/server/snapshot";
+import { wsSettingsOf } from "@/lib/settings";
 
 const task = (id: string, over: Partial<Task> = {}): Task => ({
   id,
@@ -55,7 +56,9 @@ function snap(tasks: Task[], over: Partial<Snapshot> = {}): Snapshot {
   return {
     me: { id: "me", name: "Me", email: "me@x", image: null },
     membership: { role: "member", title: "", dept: "", profile: {}, prefs: {}, priorityOrder: [], timer: null },
-    workspace: { id: "w", slug: "w", name: "W", company: "W", statuses: null },
+    workspace: { id: "w", slug: "w", name: "W", company: "W", statuses: null, ownerId: "owner", logo: "" },
+    wsSettings: wsSettingsOf({}),
+    invites: [],
     settings: { defPrio: "Normal", depts: [], subtaskLevels: 3, work: {} },
     myWorkspaces: [],
     canCreateWorkspace: false,

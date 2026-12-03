@@ -39,7 +39,11 @@ import { noteValues, type NoteDeps } from "@/ui/notes/notesValues";
 import { htmlToDocUpdate } from "@/ui/editor/compose";
 import { collabAtRisk, collabClosed, collabDocEmpty, collabUnsynced, waitCollabSynced } from "@/ui/editor/collab";
 import type { NoteView } from "@/lib/notes";
-import type { DateFormatPrefs } from "@/lib/dateFormat";
+import { personalOf } from "@/lib/settings";
+import { layoutFromPrefs, sendPrefs, startPrefsSync } from "./prefsSync";
+import { anyDirty, DRAFT_TABS, currentOf, saveError, saveMutation, savedOf } from "@/ui/settings/settingsModel";
+import { settingsValues } from "@/ui/settings/settingsValues";
+import { squareJpeg } from "@/ui/settings/squareImage";
 
 const ROLE_LABELS = { owner: "Owner", manager: "Manager", member: "Member", guest: "Guest" } as const;
 
@@ -128,26 +132,27 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   const router = useRouter();
   const pathname = usePathname();
   const slug = snapshot.workspace.slug;
-  const role = snapshot.membership.role;
-  // Settings → Workspaces shows to people who can create or switch workspaces.
-  const workspacesTab = snapshot.canCreateWorkspace || snapshot.myWorkspaces.length > 1;
 
   // This tab's id: the server echoes it on events our own writes caused.
   const [tab] = useState(() => Math.random().toString(36).slice(2, 6));
   const [store] = useState(() => {
     const prefs = (snapshot.membership.prefs ?? {}) as Partial<Record<"collapsed" | "favSecOpen" | "wsSecOpen", unknown>>;
-    const route = routeFromPath(splitWorkspacePath(pathname).segments, role, { workspacesTab, places: placesOf(snapshot) }) ?? { page: "dashboard" as Page, setTab: null, teamId: null };
+    const layout = layoutFromPrefs(snapshot.membership.prefs);
+    const route = routeFromPath(splitWorkspacePath(pathname).segments, snapshot.membership.role, {
+      workspacesTab: snapshot.canCreateWorkspace || snapshot.myWorkspaces.length > 1,
+      places: placesOf(snapshot),
+    }) ?? { page: "dashboard" as Page, setTab: null, teamId: null };
     const ui: UiState = {
       ...(fullRoute(route) as Pick<UiState, "page" | "setTab" | "teamId" | "projectId" | "spaceId" | "projectNotes" | "detailId" | "noteId" | "sharedNote">),
-      projectTabs: route.projectId ? { [route.projectId]: route.projectNotes ? "notes" : "tasks" } : {},
+      projectTabs: route.projectId ? { ...layout.projectTabs, [route.projectId]: route.projectNotes ? "notes" : "tasks" } : layout.projectTabs,
       ...taskUiFromPrefs(snapshot.membership.prefs),
       mtDraft: "",
       mtDraftTask: { priority: snapshot.settings.defPrio, assignee: snapshot.me.id, due: "", time: "", start: "", startTime: "" },
       dash: { dragId: null, dragSrc: null, overId: null, overAfter: false, zoneOver: false },
       fView: null,
-      closed: route.spaceId ? { [route.spaceId]: false } : {},
-      fdSecClosed: false,
-      pjSecClosed: false,
+      closed: route.spaceId ? { ...layout.closed, [route.spaceId]: false } : layout.closed,
+      fdSecClosed: layout.fdSecClosed,
+      pjSecClosed: layout.pjSecClosed,
       spRen: null,
       spx: null,
       projectShare: null,
@@ -185,6 +190,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       noteDraftError: "",
       noteSharing: false,
       noteLinkError: null,
+      settingsDrafts: {},
     };
     // Someone else's shared note: over the Notes page (TaskyDemo.jsx openSharedNote).
     const shared = sharedNoteFromUrl(splitWorkspacePath(pathname).segments, typeof window === "undefined" ? "" : window.location.search, snapshot.me.id);
@@ -193,6 +199,22 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   });
   const view = useSyncExternalStore(store.subscribe, store.getView, store.getView);
   const ui = view.ui;
+  // The role is live: a change (Settings → Team) arrives as a refetched snapshot.
+  const role = view.server.membership.role;
+  // Settings → Workspaces shows to people who can create or switch workspaces.
+  const workspacesTab = view.server.canCreateWorkspace || view.server.myWorkspaces.length > 1;
+  // Saved per person (me.prefs): the sidebar's layout and the task lists' choices.
+  useEffect(() => startPrefsSync(store, sendPrefs(slug, tab)), [store, slug, tab]);
+  // A new role may close the page on screen (Team, a workspace Settings tab): fall back as a fresh load would.
+  const shownRole = useRef(role);
+  useEffect(() => {
+    if (shownRole.current === role) return;
+    shownRole.current = role;
+    const now = store.getView();
+    const route = routeFromPath(splitWorkspacePath(window.location.pathname).segments, role, { workspacesTab, places: placesOf(now.server) });
+    if (!route) store.setUi({ ...fullRoute({ page: "dashboard" }), menu: null });
+    else if (route.page !== now.ui.page || route.setTab !== now.ui.setTab) store.setUi({ ...fullRoute(route), menu: null });
+  }, [role, workspacesTab, store]);
   // The ⋯ / + button that opened the space menu (positions the popover).
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null);
   /** The UI change that opens `route`: a space's page also opens it in Spaces; a project's remembers its tab. */
@@ -338,7 +360,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   const unsaved = useCallback(() => {
     const now = store.getView().ui;
     // Shared documents only while their changes haven't reached the server (§7.7b, O7).
-    return store.hasFailed() || ctDirty(now) || sedDirty(now.sed) || detailDirty() || collabAtRisk();
+    return store.hasFailed() || ctDirty(now) || sedDirty(now.sed) || detailDirty() || collabAtRisk() || anyDirty(now.settingsDrafts);
   }, [store, detailDirty]);
   /** Runs `action` now, or asks first when changes aren't saved yet. Priority 2: leaving the page. */
   const confirmLeave = useCallback(
@@ -454,7 +476,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       // The dialogs' drafts go too (DraftManager.discard).
       latest.current.drafts.discardAll();
       for (const src of sources.values()) src.discard();
-      store.setUi({ ct: null, ctBase: null, ctTried: false, lk: null, lkEdit: null, sed: null, menu: null, subAdding: false, subDraft: "", cmEdit: null, renameId: null, renameDraft: null, noteDrafts: {}, noteDraftError: "" });
+      store.setUi({ ct: null, ctBase: null, ctTried: false, lk: null, lkEdit: null, sed: null, menu: null, subAdding: false, subDraft: "", cmEdit: null, renameId: null, renameDraft: null, noteDrafts: {}, noteDraftError: "", settingsDrafts: {} });
       setLeaveRequest(null);
       request.action();
       return;
@@ -481,6 +503,21 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     if (dt.open && after.cmEdit) dt.comments.find((c) => c.editing)?.saveEdit();
     if (dt.open && after.lk?.scope.startsWith("dt:") && after.lk.url.trim()) dt.lkAdd();
     for (const src of sources.values()) if (src.dirty()) src.save();
+    // Settings: every tab's drafts (drafts.js:350-366); a tab that can't be saved keeps the page.
+    {
+      const s = store.getView();
+      const saved = savedOf(s.server);
+      const bad = DRAFT_TABS.map((t) => (s.ui.settingsDrafts[t] ? saveError(t, currentOf(saved, s.ui.settingsDrafts, t)) : "")).find(Boolean);
+      if (bad) {
+        setLeaveRequest({ ...request, busy: false, error: bad });
+        return;
+      }
+      for (const t of DRAFT_TABS) {
+        const draft = s.ui.settingsDrafts[t];
+        if (draft && Object.keys(draft).length) void store.mutate(saveMutation(t, draft));
+      }
+      if (anyDirty(s.ui.settingsDrafts)) store.setUi({ settingsDrafts: {} });
+    }
     const notesSaved = Object.keys(store.getView().ui.noteDrafts).every((id) => latest.current.v.nb.commitTitle(id));
     const textsSaved = latest.current.drafts.commitAll() && notesSaved;
     if (!textsSaved || detailDirty()) {
@@ -620,7 +657,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       closeDoc: (name) => collabClosed(name),
       docEmpty: collabDocEmpty,
       upload: (noteId, body, name) => uploadFile(slug, tab, { ownerType: "note", ownerId: noteId, inline: true }, body, name),
-      prefs: view.server.membership.profile as DateFormatPrefs,
+      prefs: personalOf(view.server.membership.profile),
     };
     return {
       // eslint-disable-next-line react-hooks/refs -- as placeValues: confirmLeave's leaveRef is read only from event handlers, never while rendering
@@ -641,8 +678,27 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     [places.pjv, pjn],
   );
 
+  // ---- Settings (Phase 9) -----------------------------------------------
+  const sg = useMemo(
+    () =>
+      // eslint-disable-next-line react-hooks/refs -- as placeValues: confirmLeave's leaveRef is read only from event handlers, never while rendering
+      settingsValues(view.server, ui, {
+        store,
+        open: (route) => openPage(route),
+        switchTo: (to) => confirmLeave(() => router.push(workspaceUrl(to))),
+        createWorkspace: () => confirmLeave(() => router.push("/create-workspace")),
+        uploadAvatar: async (file) => {
+          const jpeg = await squareJpeg(file);
+          return jpeg ? uploadFile(slug, tab, { ownerType: "avatar", ownerId: store.getView().server.me.id }, jpeg, "avatar.jpg") : null;
+        },
+        host: typeof window === "undefined" ? "" : window.location.host,
+      }),
+    [view.server, ui, store, openPage, confirmLeave, router, slug, tab],
+  );
+
   const v: Omit<Shell, "mobileNav"> = {
     ...base,
+    sg,
     ...places,
     ...tasks,
     pjv,
@@ -692,10 +748,10 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     },
     signOut,
     myWorkspaces: {
-      list: snapshot.myWorkspaces.map((w) => ({
+      list: view.server.myWorkspaces.map((w) => ({
         slug: w.slug,
         name: w.slug === slug ? base.coName : w.name,
-        logo: "",
+        logo: w.logo,
         current: w.slug === slug,
         switchTo: () => confirmLeave(() => router.push(workspaceUrl(w.slug))),
       })),

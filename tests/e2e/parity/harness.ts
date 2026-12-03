@@ -206,10 +206,18 @@ const TASK_ACTIONS = {
 // ---- Phase 6: task detail ---------------------------------------------------
 
 const detail = (page: Page) => page.locator(".zt-task-detail");
-/** Phones show Details or Activity: the comment parts need the Activity tab. */
+/**
+ * Phones show Details or Activity: the comment parts need the Activity tab.
+ * The panel renders after its route opens (and its detail loads): wait for
+ * it first, or the tab isn't there yet and the switch is skipped (the four
+ * detail-comment-menu phone captures timed out on that since Phase 6).
+ */
 async function activityTab(page: Page) {
+  await detail(page).locator(".zt-task-activity-head").waitFor({ state: "attached" });
   const tab = detail(page).getByRole("tab", { name: /^Activity/ });
-  if (await tab.isVisible()) await tab.click();
+  if (!(await tab.isVisible())) return;
+  await tab.click();
+  await detail(page).locator('[role="tab"][aria-selected="true"]', { hasText: "Activity" }).waitFor();
 }
 async function composer(page: Page) {
   await settle(page);
@@ -375,6 +383,14 @@ export const ACTIONS: Record<NonNullable<Capture["action"]>, (page: Page) => Pro
   ...DETAIL_ACTIONS,
   ...FILE_ACTIONS,
   ...NOTE_ACTIONS,
+  // Phase 9: a Profile field edited, so the save bar shows.
+  "settings-edit-name": async (page) => {
+    const name = page.locator(".zt-settings-body").getByRole("textbox", { name: "Name" });
+    await name.click();
+    await name.press("End");
+    await page.keyboard.type(" B");
+    await page.locator(".zt-settings-savebar").waitFor();
+  },
   shortcuts: async (page) => {
     // The keyboard layer attaches in an effect after first paint.
     await page.waitForTimeout(500);

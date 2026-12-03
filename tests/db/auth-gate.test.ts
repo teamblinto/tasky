@@ -4,6 +4,7 @@
 // stubbed, and it returns an ID token for a fake Google profile. Everything
 // after it (state check, user info, validateUserInfo, user/account/session
 // rows, cookies, redirects) is Better Auth's own code.
+import { makeSignature } from "better-auth/crypto";
 import { fromNodeHeaders } from "better-auth/node";
 import { eq, inArray, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -20,7 +21,9 @@ const OWNER = { id: "s2-owner", email: "s2-owner@example.test" };
 const INVITEE = "s2-invitee@example.test";
 const CREATOR = "s2-creator@example.test";
 const STRANGER = "s2-stranger@example.test";
-const ALL_EMAILS = [OWNER.email, INVITEE, CREATOR, STRANGER];
+/** Invited through Settings → Team (member.invite), then removed (member.remove). */
+const INVITED_IN_APP = "s2-team-invite@example.test";
+const ALL_EMAILS = [OWNER.email, INVITEE, CREATOR, STRANGER, INVITED_IN_APP];
 
 /** An unsigned JWT: Google's ID token as Better Auth decodes it after the code exchange. */
 const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
@@ -187,6 +190,42 @@ describe.skipIf(!hasDb)("S2: Better Auth invite gate (fake Google profile)", () 
     // The before hook vetoes it: Better Auth returns null and writes nothing.
     expect(await ctx.internalAdapter.createSession(u.id)).toBeNull();
     expect(await sessionCount(INVITEE)).toBe(sessionsBefore);
+  });
+
+  it("Phase 9: an email invited in Settings signs in and is active; once removed, it gets no session", async () => {
+    // The mutation route reads its auth from process.env: the same base URL and secret as `auth`.
+    Object.assign(process.env, { BETTER_AUTH_URL: BASE, BETTER_AUTH_SECRET: env.BETTER_AUTH_SECRET, GOOGLE_CLIENT_ID: env.GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET: env.GOOGLE_CLIENT_SECRET });
+    const mutationRoute = await import("@/app/api/w/[ws]/m/[name]/route");
+    const ctx = await auth.$context;
+    const s = await ctx.internalAdapter.createSession(OWNER.id);
+    const ownerCookie = `${ctx.authCookies.sessionToken.name}=${encodeURIComponent(`${s!.token}.${await makeSignature(s!.token, ctx.secret)}`)}`;
+    const call = async (name: string, body: unknown) =>
+      (
+        await mutationRoute.POST(
+          new Request(`${BASE}/api/w/s2-gate/m/${name}`, { method: "POST", headers: { "content-type": "application/json", origin: BASE, cookie: ownerCookie }, body: JSON.stringify(body) }),
+          { params: Promise.resolve({ ws: "s2-gate", name }) },
+        )
+      ).status;
+
+    // Not invited yet: refused.
+    let { callback } = await signInWithGoogle({ sub: "g-team", email: INVITED_IN_APP, email_verified: true, name: "Team" });
+    expect(new URL(callback!.headers.get("location")!, BASE).pathname).toBe("/no-access");
+
+    expect(await call("member.invite", { email: INVITED_IN_APP, role: "guest" })).toBe(200);
+    ({ callback } = await signInWithGoogle({ sub: "g-team", email: INVITED_IN_APP, email_verified: true, name: "Team" }));
+    expect(callback!.headers.get("location")).toBe("/");
+    const [u] = await userRows(INVITED_IN_APP);
+    const [m] = await db().select().from(schema.memberships).where(eq(schema.memberships.email, INVITED_IN_APP));
+    expect(m).toMatchObject({ userId: u.id, status: "active", role: "guest", invitedBy: OWNER.id });
+    expect(await sessionCount(INVITED_IN_APP)).toBe(1);
+
+    // Removed: their session goes at once (no other workspace), and signing in again makes none.
+    expect(await call("member.remove", { email: INVITED_IN_APP })).toBe(200);
+    expect(await sessionCount(INVITED_IN_APP)).toBe(0);
+    ({ callback } = await signInWithGoogle({ sub: "g-team", email: INVITED_IN_APP, email_verified: true, name: "Team" }));
+    expect(new URL(callback!.headers.get("location")!, BASE).pathname).toBe("/no-access");
+    expect(await sessionCount(INVITED_IN_APP)).toBe(0);
+    expect(await ctx.internalAdapter.createSession(u.id)).toBeNull();
   });
 
   it("an approved creator without a workspace may sign in", async () => {

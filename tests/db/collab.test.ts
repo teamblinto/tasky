@@ -5,7 +5,7 @@
 // - SEC-10 the upgrade refuses a foreign Origin (403) and a missing session (401)
 // - SEC-11 every onAuthenticate refusal
 // - SEC-12 (S3) a read-only connection's update is refused and not persisted
-// - SEC-13 (S3) unshare and trash close sockets in < 1 s with 4403, through the
+// - SEC-13 (S3) unshare, trash, removal and demotion close sockets in < 1 s with 4403, through the
 //          real mutation route; the periodic re-check closes a dead session's
 // - SEC-14 a 5 MB message and a message flood are refused; the server stays up
 // - SEC-15 awareness carries no email and is the server's; read-only has none
@@ -298,6 +298,31 @@ describe.skipIf(!hasDb)("Phase 8: the collaboration server (S3, SEC-10…15)", (
     expect(Date.now() - started).toBeLessThan(1_000);
     // It reconnects and is refused.
     await until(() => c.denied.length > 0);
+  });
+
+  const emailOf = async (uid: string) =>
+    (await db().select({ email: schema.memberships.email }).from(schema.memberships).where(eq(schema.memberships.userId, uid)))[0].email;
+
+  it("SEC-13 (Phase 9): removing someone closes their sockets in under a second, and they can't come back", async () => {
+    const c = connect(inst, MEMBER, docName(WS, "task", WEB_TASK));
+    const other = connect(inst, MANAGER, docName(WS, "task", WEB_TASK));
+    await Promise.all([c.synced, other.synced]);
+    const started = Date.now();
+    expect((await call(OWNER, "member.remove", { email: await emailOf(MEMBER) })).status).toBe(200);
+    await until(() => c.closes.includes(CLOSE.forbidden), 1_000);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    // Their session is gone with the membership: a new upgrade is refused before any document.
+    expect(await upgradeStatus(inst, { origin: ORIGIN, cookie: cookies[MEMBER] })).toBe(401);
+    expect(other.closes).toEqual([]);
+  });
+
+  it("SEC-13 (Phase 9): demoting someone to guest closes their sockets on places they no longer have", async () => {
+    const c = connect(inst, MEMBER, docName(WS, "task", WEB_TASK));
+    await c.synced;
+    const started = Date.now();
+    expect((await call(MANAGER, "member.setRole", { email: await emailOf(MEMBER), role: "guest" })).status).toBe(200);
+    await until(() => c.closes.includes(CLOSE.forbidden), 1_000);
+    expect(Date.now() - started).toBeLessThan(1_000);
   });
 
   it("SEC-13: trashing a task closes everyone's sockets on its description", async () => {

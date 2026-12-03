@@ -9,6 +9,7 @@
 import { dateOrder, formatDate, formatTime, type DateFormatPrefs } from "../dateFormat.ts";
 import { DEFAULT_STATUSES, effectiveStatuses, normalizeStatusList, type Status, type Task } from "../tasks.ts";
 import type { Snapshot } from "../../server/snapshot.ts";
+import { personalOf } from "../settings.ts";
 import { PRIORITY_COLORS, TEAM_COLORS } from "../../ui/palette.ts";
 
 export type ListPage = "mytasks" | "managing" | "project";
@@ -269,7 +270,7 @@ export function taskContext(s: Snapshot, today: string): TaskContext {
   };
   const kidsMap = new Map<string, string[]>();
   for (const [id, t] of Object.entries(tasks)) if (t.parent) kidsMap.set(t.parent, [...(kidsMap.get(t.parent) ?? []), id]);
-  const prefs = s.membership.profile as DateFormatPrefs;
+  const prefs: DateFormatPrefs = personalOf(s.membership.profile);
   const dateLabel = (iso: string) => {
     if (!iso) return "No date";
     if (iso === today) return "Today";

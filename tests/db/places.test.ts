@@ -343,7 +343,8 @@ describe.skipIf(!hasDb)("Phase 3: places, sharing, favourites", () => {
     it("holds no unshared place id and no other user's email", async () => {
       const owner = await snap(OWNER);
       const guest = await snap(GUEST);
-      const text = JSON.stringify({ ...guest, me: undefined });
+      // The company's contact address (Settings → General, view-only for guests) is the workspace's, not a person's.
+      const text = JSON.stringify({ ...guest, me: undefined, wsSettings: { ...guest.wsSettings, coEmail: undefined } });
       const shared = new Set([WEBSITE, NOOR, CLIENT_SITES]);
       const ids = [...owner.spaces, ...owner.folders, ...owner.projects].map((x: { id: string }) => x.id);
       expect(ids.length).toBeGreaterThan(shared.size);

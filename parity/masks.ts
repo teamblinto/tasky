@@ -15,6 +15,17 @@ export type Mask = {
 };
 
 export const MASKS: Mask[] = [
+  // Phase 9: Settings → Profile's picture. The prototype shows the seed's
+  // demo SVG with no upload; the new app adds the upload control (a camera
+  // badge, as the logo's) over the person's picture. The row holding both.
+  ...["settings-profile", "settings-savebar"].map(
+    (capture): Mask => ({
+      capture,
+      selector: ".zt-settings-body > section:first-child > div:nth-child(2) > div:first-child > :first-child",
+      reason: "new-ui",
+      note: "Profile picture upload, new UI asked for by the Phase 9 brief (differences.md #44); the picture itself is an avatar URL (differences.md #3).",
+    }),
+  ),
   {
     capture: "*",
     // Remote carets and selections in shared documents; the prototype has no collaboration.

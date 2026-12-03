@@ -6,6 +6,7 @@ import type { TaskValues } from "@/ui/tasks/taskValues";
 import type { DetailDeps } from "@/ui/tasks/detailValues";
 import type { ShellValues } from "./viewModel";
 import type { NoteVals } from "@/ui/notes/notesValues";
+import type { SettingsVals } from "@/ui/settings/settingsValues";
 
 export type MobileNav = { active: boolean; open: boolean; openNavigation: () => void; close: () => void };
 
@@ -26,6 +27,8 @@ export type Shell = ShellValues & PlaceValues & TaskValues & {
   /** The Notes page's values (personal notes), and the open project's Notes tab's (Phase 8). */
   nb: NoteVals;
   pjn: NoteVals;
+  /** Settings (Phase 9). */
+  sg: SettingsVals;
   /** Opens a page (through the unsaved-changes check). */
   go: (page: Page | "trash") => void;
   goSettings: (event: React.MouseEvent) => void;

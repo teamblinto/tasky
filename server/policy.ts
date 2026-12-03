@@ -426,3 +426,24 @@ export function docAccess(actor: Actor, doc: DocTarget | null, data: PlaceData):
   if (doc.ownerId === actor.userId) return "write";
   return doc.shared ? "read" : "none";
 }
+
+// ---------------------------------------------------------------------------
+// Settings and members (security.md §5 settings and team-list rows).
+// ---------------------------------------------------------------------------
+
+export { canEditSetting } from "../lib/settings.ts";
+
+export type MemberAction = "invite" | "role" | "remove";
+
+/**
+ * Whether `actor` may invite, change the role of, or remove `target`
+ * (null for an invite). Owners and managers only (canEditSetting team
+ * members). Nobody removes or demotes the owner, and the owner role is never
+ * given (one owner, security.md §3). O5 default (prototype behaviour, F13 /
+ * D1): a manager may change or remove another manager, or themselves.
+ */
+export function canMember(actor: Actor, action: MemberAction, target: { role: Role } | null): boolean {
+  if (!actor || !isManager(actor.role)) return false;
+  if (action === "invite") return target === null;
+  return !!target && target.role !== "owner";
+}
