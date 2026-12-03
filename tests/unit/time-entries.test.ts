@@ -102,17 +102,19 @@ describe("a Timesheet cell (vE, TMB:6827-6895)", () => {
 });
 
 describe("the timer (lib/timer.js)", () => {
+  // A real start time: like the prototype, startedAt 0 reads as "not running".
+  const T = 1_700_000_000_000;
   it("counts wall-clock time, minus pauses", () => {
-    const t = newTimer("t1", 0);
-    expect(timerElapsedMs(t, 90_000)).toBe(90_000);
-    const p = pauseTimer(t, 90_000);
-    expect(timerElapsedMs(p, 999_999)).toBe(90_000);
-    expect(timerElapsedMs(resumeTimer(p, 100_000), 130_000)).toBe(120_000);
+    const t = newTimer("t1", T);
+    expect(timerElapsedMs(t, T + 90_000)).toBe(90_000);
+    const p = pauseTimer(t, T + 90_000);
+    expect(timerElapsedMs(p, T + 999_999)).toBe(90_000);
+    expect(timerElapsedMs(resumeTimer(p, T + 100_000), T + 130_000)).toBe(120_000);
     expect(formatClock(3_725_000)).toBe("1:02:05");
   });
   it("logs at least 1 minute (the flagged sub-minute case, B1.4.4 step 4)", () => {
-    expect(timerWorkMinutes(newTimer("t1", 0), 10_000)).toBe(1);
-    expect(timerWorkMinutes(newTimer("t1", 0), 150_000)).toBe(3);
+    expect(timerWorkMinutes(newTimer("t1", T), T + 10_000)).toBe(1);
+    expect(timerWorkMinutes(newTimer("t1", T), T + 150_000)).toBe(3);
   });
 });
 

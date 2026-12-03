@@ -27,22 +27,24 @@ describe("selectWorkWeek", () => {
     expect(selectWorkWeek(tv(), "something", TODAY, {}).wkOpen).toBe(false);
   });
   it("this week: the selected week's month, 6 rows from the Monday on or before the 1st", () => {
+    // The month is the selected Monday's (TMB:7440): Mon Nov 30, so November.
     const wp = open(tv());
-    expect(wp).toMatchObject({ wkLeft: "10px", wkTop: "20px", key: "wlWeek", calMonth: "December 2026", calView: { y: 2026, m: 11 } });
-    expect(wp.calWeeks.map((w) => w.start)).toEqual(["2026-11-30", "2026-12-07", "2026-12-14", "2026-12-21", "2026-12-28", "2027-01-04"]);
-    expect(wp.calWeeks.map((w) => w.offset)).toEqual([0, 1, 2, 3, 4, 5]);
-    expect(wp.calWeeks.map((w) => w.sel)).toEqual([true, false, false, false, false, false]);
+    expect(wp).toMatchObject({ wkLeft: "10px", wkTop: "20px", key: "wlWeek", calMonth: "November 2026", calView: { y: 2026, m: 10 } });
+    expect(wp.calWeeks.map((w) => w.start)).toEqual(["2026-10-26", "2026-11-02", "2026-11-09", "2026-11-16", "2026-11-23", "2026-11-30"]);
+    expect(wp.calWeeks.map((w) => w.offset)).toEqual([-5, -4, -3, -2, -1, 0]);
+    expect(wp.calWeeks.map((w) => w.sel)).toEqual([false, false, false, false, false, true]);
   });
   it("the selected week is blue with white bold days", () => {
-    const [sel, other] = open(tv()).calWeeks;
+    const weeks = open(tv({ wlWeek: 1 })).calWeeks;
+    const [sel, other] = [weeks[1], weeks[2]];
     expect(sel.bg).toBe("#0091FF");
     expect(sel.days.every((d) => d.fg === "#FFFFFF" && d.weight === 600)).toBe(true);
     expect(other.bg).toBe("transparent");
-    expect(other.days.map((d) => d.num)).toEqual([7, 8, 9, 10, 11, 12, 13]);
+    expect(other.days.map((d) => d.num)).toEqual([14, 15, 16, 17, 18, 19, 20]);
     expect(other.days.every((d) => d.fg === "#111827" && d.weight === 400)).toBe(true);
   });
   it("days outside the month are grey; today is bold", () => {
-    const row = open(tv()).calWeeks[4];
+    const row = open(tv({ wlWeek: 1 })).calWeeks[4];
     expect(row.days.map((d) => d.fg)).toEqual(["#111827", "#111827", "#111827", "#111827", "#C4C9D1", "#C4C9D1", "#C4C9D1"]);
     const prevMonth = open(tv({ wlWeek: -1 }));
     expect(prevMonth.calMonth).toBe("November 2026");
@@ -53,7 +55,7 @@ describe("selectWorkWeek", () => {
     expect(prevMonth.calWeeks[5].days[3]).toEqual({ num: 3, fg: "#C4C9D1", weight: 600 });
   });
   it("aria: the week's range", () => {
-    const w = open(tv()).calWeeks[1];
+    const w = open(tv({ wlWeek: 1 })).calWeeks[1];
     expect(w.aria).toBe(formatDateRange("2026-12-07", "2026-12-13", {}, { today: TODAY }));
   });
   it("the page's own offset, tsWeek by default; tsCalView moves the month", () => {
