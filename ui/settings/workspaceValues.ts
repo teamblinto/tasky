@@ -4,7 +4,7 @@
 // their menus (MemberMenu, RolePickerMenu, DepartmentMenu, the colour picker,
 // TeamMenu, TeamPeoplePicker, TimePickerMenu). Edits go into the tab's draft
 // (settingsModel.ts) and are saved with the save bar; member changes (invite,
-// role, remove) act at once (parity/differences.md #42).
+// role, remove) act at once (docs/differences.md #42).
 import type { ChangeEvent, KeyboardEvent, MouseEvent } from "react";
 import { formatTime, type DateFormatPrefs } from "@/lib/dateFormat";
 import { breakMinutesFor, formatDuration, workdayMinutes } from "@/lib/estimates";

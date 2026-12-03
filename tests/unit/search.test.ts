@@ -1,18 +1,15 @@
-// Phase 14 A: the header search (lib/search.ts) against the prototype's
-// lib/search.js on the seed: the same groups, totals, rows, order, caps
-// and snippets for every word in the seed. The prototype reads its state,
-// the new app a snapshot built here from the same seed data (the owner's:
-// every place). A guest's scoping is tests/db/search.test.ts.
+// Phase 14 A: the header search (lib/search.ts) on the seed, through a
+// snapshot built here from the seed data (the owner's: every place). A
+// guest's scoping is tests/db/search.test.ts.
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { searchWorkspace } from "@prototype/lib/search.js";
-import { noteMatches, noteSnippet, searchSnapshot, type SearchGroup } from "@/lib/search";
+import { noteMatches, noteSnippet, searchSnapshot } from "@/lib/search";
 import { richTextToPlain } from "@/lib/richText";
 import type { NoteView } from "@/lib/notes";
 import type { Task } from "@/lib/tasks";
 import type { Snapshot } from "@/server/snapshot";
 
-type Obj = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any -- the prototype's untyped state
+type Obj = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any -- the seed's untyped state
 const seed = JSON.parse(readFileSync("fixtures/seed.json", "utf8")) as { data: { state: Obj } };
 const state = seed.data.state;
 const ME: string = state.currentUid;
@@ -41,16 +38,7 @@ function snapshotOf(st: Obj): Snapshot {
   } as unknown as Snapshot;
 }
 
-// The prototype keeps `pnotes` newest first (a new note goes on top, TMB:5888);
-// the seed lists them oldest first, so they're put in the prototype's own order.
-const protoState = { ...state, pnotes: [...state.pnotes].sort((a: Obj, b: Obj) => b.ord - a.ord) };
 const snap = snapshotOf(state);
-
-/** Both sides' groups, compared field by field (a project row's id is its name in the prototype). */
-const view = (groups: (SearchGroup | Obj)[]) =>
-  groups.map((g) => ({ label: g.label, total: g.total, rows: g.rows.map((r: Obj) => [r.kind, r.kind === "Project" ? "" : r.id, r.title, r.sub, r.pid ?? ""]) }));
-const proto = (q: string) => view(searchWorkspace({ ...protoState, searchQuery: q }, "owner", ME));
-const app = (q: string) => view(searchSnapshot(snap, q));
 
 // Every word in the seed's titles and note texts, single letters, and phrases.
 const words = new Set<string>(["a", "e", "s", "t", "launch ", " LAUNCH", "the website", "zzqx", "", "   "]);
@@ -59,11 +47,8 @@ for (const t of Object.values<Obj>(state.tasks)) addWords(t.name);
 for (const sp of state.spaces) for (const p of sp.projects) addWords(p.name);
 for (const n of [...state.pnotes, ...Object.values<Obj[]>(state.projNotes).flat()]) addWords(`${n.title} ${richTextToPlain(n.body)}`);
 
-describe("header search (search.js parity on the seed)", () => {
-  it("returns the prototype's groups, totals, rows and order for every word in the seed", () => {
-    for (const q of words) expect(app(q), JSON.stringify(q)).toEqual(proto(q));
-  });
-  it("the cases above include capped groups, done tasks, subtasks, body-only note matches and no results", () => {
+describe("header search on the seed", () => {
+  it("the words above include capped groups, done tasks, subtasks, body-only note matches and no results", () => {
     const all = [...words].map((q) => searchSnapshot(snap, q));
     expect(all.some((g) => g.some((x) => x.label === "Tasks" && x.total > 5 && x.rows.length === 5))).toBe(true);
     expect(all.some((g) => g.some((x) => x.label === "Notes" && x.rows.some((r) => r.pid)))).toBe(true);

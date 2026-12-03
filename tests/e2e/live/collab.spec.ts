@@ -44,6 +44,14 @@ async function typeAtEnd(page: Page, text: string) {
   await page.keyboard.type(text, { delay: 15 });
 }
 
+/** Types at the very start, then splits it off: concurrent with typeAtEnd without sharing a position. */
+async function typeAtStart(page: Page, text: string) {
+  await desc(page).click();
+  await page.keyboard.press("Control+Home");
+  await page.keyboard.type(text, { delay: 15 });
+  await page.keyboard.press("Enter");
+}
+
 function database() {
   const url = process.env.E2E_DATABASE_URL || process.env.DATABASE_URL;
   if (!url) throw new Error("set E2E_DATABASE_URL for the collab E2E");
@@ -59,8 +67,8 @@ test.describe("collaborative description (new app only)", () => {
     const owner = await signedIn(browser, APP_URL, "owner");
     const member = await signedIn(browser, APP_URL, "member");
     try {
-      // Both type at once.
-      await Promise.all([typeAtEnd(owner.page, "Alpha from the owner"), typeAtEnd(member.page, "Beta from the member")]);
+      // Both type at once, in different places (two carets in one new paragraph interleave their characters, as a CRDT should).
+      await Promise.all([typeAtEnd(owner.page, "Alpha from the owner"), typeAtStart(member.page, "Beta from the member")]);
       for (const p of [owner.page, member.page]) {
         await expect.poll(() => docText(p)).toContain("Alpha from the owner");
         await expect.poll(() => docText(p)).toContain("Beta from the member");

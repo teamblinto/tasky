@@ -1,10 +1,13 @@
 // 404 (prototype app/not-found.jsx), copy verbatim.
 import type { Metadata } from "next";
+import { connection } from "next/server";
 import { AccessMessage } from "@/ui/AccessMessage";
 
 export const metadata: Metadata = { title: "Page not found · Tasky" };
 
-export default function NotFound() {
+export default async function NotFound() {
+  // Rendered per request: the CSP nonce only reaches dynamically rendered pages (security.md §8.8).
+  await connection();
   return (
     <AccessMessage
       title="Page not found"

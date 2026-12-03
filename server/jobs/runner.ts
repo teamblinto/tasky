@@ -22,7 +22,7 @@ export type Job = {
   run: (workspaceId: string, today: string, now: Date) => Promise<Counts>;
 };
 
-// No `due-reminders`: the prototype has none (O11; parity/differences.md #105).
+// No `due-reminders`: the prototype has none (O11; docs/differences.md #105).
 export const JOBS: Job[] = [
   { name: "repeats", daily: false, run: (ws, today, now) => runRepeats(ws, today, now) },
   { name: "trash-purge", daily: true, run: (ws, _today, now) => runTrashPurge(ws, now) },

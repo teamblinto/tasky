@@ -1,9 +1,8 @@
 // Phase 7: the pure parts of files. The magic-byte allowlist (security.md
-// §8.7), names, limits (O10), the prototype's display helpers, and the file
+// §8.7), names, limits (O10), and the file
 // rows of the SEC-1 table: a file follows its owner's rule (canFile).
 import { describe, expect, it } from "vitest";
-import { attachmentKind as protoKind, fileSizeLabel as protoSize } from "@prototype/lib/attachments";
-import { attachmentKind, blockedName, cleanFileName, fileSizeLabel, sniff, uploadRule } from "@/lib/files";
+import { blockedName, cleanFileName, sniff, uploadRule } from "@/lib/files";
 import { canFile, type Actor, type FileOwner, type PlaceData, type Role } from "@/server/policy";
 
 const bytes = (...b: number[]) => Uint8Array.from(b);
@@ -65,10 +64,6 @@ describe("names and limits", () => {
     expect(uploadRule("taskdesc", false)).toEqual({ limit: 1024 * 1024, imagesOnly: true });
     expect(uploadRule("note", false)).toEqual({ limit: 1024 * 1024, imagesOnly: true });
     expect(uploadRule("avatar", false)).toEqual({ limit: 2 * 1024 * 1024, imagesOnly: true });
-  });
-  it("fileSizeLabel and attachmentKind match the prototype", () => {
-    for (const n of [0, 1, 1023, 1024, 839_680, 1024 * 1024, 1_468_006, 25 * 1024 * 1024]) expect(fileSizeLabel(n), String(n)).toBe(protoSize(n));
-    for (const [t, name] of [["image/png", "a.png"], ["application/pdf", "a"], ["", "x.PDF"], ["text/plain", "a.txt"], ["", ""]]) expect(attachmentKind(t, name)).toBe(protoKind(t, name));
   });
 });
 

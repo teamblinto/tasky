@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import { ZodConfig } from "@/ui/ZodConfig";
 import "./globals.css";
 
 // Matches the prototype's src/app/layout.jsx: same metadata, viewport,
@@ -22,6 +23,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="en">
       <body>
         {/* The modal focus manager observes #root, as in the original design. */}
+        <ZodConfig />
         <div id="root">{children}</div>
       </body>
     </html>

@@ -211,7 +211,7 @@ function SubtaskMenu({ v: e }: { v: SubtaskMenuVals }) {
               </Fragment>
             )}
             {!!e.sm.canFollow && (
-              // New (parity/differences.md #52): Follow / Unfollow, on the task detail's menu only.
+              // New (docs/differences.md #52): Follow / Unfollow, on the task detail's menu only.
               <button
                 className="zt-opt w-full [height:34px] flex items-center [gap:10px] [padding:0_8px] [border:0] [border-radius:6px] [background:transparent] font-sans [font-size:13px] font-medium [color:#374151] text-left cursor-pointer"
                 type="button"

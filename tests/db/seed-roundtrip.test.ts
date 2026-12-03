@@ -1,11 +1,107 @@
 import { readFileSync } from "node:fs";
 import { afterAll, describe, expect, it } from "vitest";
-import { DEFAULT_UI_STATE } from "@prototype/model/defaults.js";
 import { closePool, getDb } from "@/db/client";
 import { FILES_COMMENT, FILES_TASK, withFiles } from "@/fixtures/files";
 import { deleteWorkspace, insertRows, readRows, uploadSeedFiles } from "@/db/seed/db";
 import { rowsToState, SEED_WORKSPACE_ID, seedToRows, type SeedFile } from "@/db/seed/mapping";
 import { checkRoundTrip, TRANSFORMS } from "@/db/seed/transforms";
+
+const DEFAULT_UI_STATE = {
+  collapsed: false,
+  page: "dashboard",
+  closed: {},
+  order: [],
+  dragId: null,
+  dragSrc: null,
+  detailId: null,
+  favs: {},
+  logDraft: "",
+  likes: {},
+  favSecOpen: false,
+  navHidden: [],
+  mtSubMode: "collapsed",
+  mtSubOpen: {},
+  wsSecOpen: true,
+  cDraft: "",
+  taskComments: {},
+  detailFull: false,
+  overId: null,
+  showDone: false,
+  // Team → Time report: { mode, project, person, bill, group }. The period
+  // itself (trOff) isn't kept: the tab opens on the current week / month.
+  trPrefs: {},
+  // Task list grouping / order per page type: { mytasks, managing, project }.
+  mtGroupBy: {},
+  // Task list view per page type ("list" or "board"): { mytasks, managing, project }.
+  mtView: {},
+  openGroups: {
+    todo: true,
+    progress: true,
+    review: false,
+    blocked: false,
+    done: true,
+  },
+  removed: [],
+  menu: null,
+  adding: false,
+  newName: "",
+  tab: "all",
+  inboxView: null,
+  ibDraft: "",
+  // Files attached in a comment composer before sending, by "task:<id>" or
+  // "thread:<inbox item id>".
+  cmFiles: {},
+  // Tasks this person follows ("Follow task"), by task id.
+  followed: {},
+  // Task detail: the Activity (comments) panel is hidden (each person's own).
+  actHidden: false,
+  nState: {},
+  notes: [],
+  threads: {},
+  hPrio: 560,
+  filters: {
+    status: {
+      todo: true,
+      progress: true,
+      review: true,
+      blocked: true,
+    },
+    due: "any",
+    prio: {
+      Urgent: true,
+      High: true,
+      Medium: true,
+      Normal: true,
+      Low: true,
+    },
+  },
+  hMine: 560,
+  view: null,
+  timeOpen: false,
+  nextId: 9,
+  pnotes: [],
+  noteOrd: 100,
+  // Project notes, shared with everyone who can open the project, by project
+  // id (see src/model/projectNotes.js).
+  projNotes: {},
+  // Sprints, shared with everyone who can open the project, by project id
+  // (see src/model/sprints.js).
+  sprints: {},
+  // Project page tab per project ("notes" or "sprints"; Tasks otherwise), per person.
+  projTab: {},
+  tasks: {},
+  favPlaces: [],
+  spaces: [],
+  accountStates: {},
+  profiles: {},
+  trash: [],
+  searchRecent: [],
+  // Running timer (one per person, see src/lib/timer.js): { taskId, startedAt
+  // (ms, null while paused), elapsedMs (before the current run), paused, since }.
+  timer: null,
+  priorityReferenceV2: true,
+  referenceV2: true,
+};
 
 // seed → Postgres → JSON, compared with seed.json field by field through the
 // documented mapping (db/seed/transforms.ts, db/seed/MAPPING.md).

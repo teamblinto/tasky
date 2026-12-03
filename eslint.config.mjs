@@ -11,9 +11,8 @@ const STORAGE_ALLOWED = ["lib/viewerStorage.ts"];
 const storageMessage = "SEC-27: browser storage only in lib/viewerStorage.ts (per-viewer UI keys). Data lives in Postgres.";
 const demoMessage = "SEC-27: no demo code. The prototype's demo/ layer and modules are the spec, not a dependency.";
 
-// Harness and tooling that read the prototype on purpose (parity, seed
-// export, port tests). They never ship in the app bundle.
-const TOOLING = ["tests/**", "parity/**", "scripts/**", "lint/**/*.test.ts"];
+// Tests and scripts: never in the app bundle.
+const TOOLING = ["tests/**", "scripts/**", "lint/**/*.test.ts"];
 
 const eslintConfig = defineConfig([
   ...nextVitals,
@@ -58,9 +57,6 @@ const eslintConfig = defineConfig([
     "build/**",
     "dist/**",
     "next-env.d.ts",
-    // The prototype (read-only spec) and generated output.
-    "vendor/**",
-    ".parity/**",
     "db/migrations/**",
     "playwright-report/**",
     "test-results/**",

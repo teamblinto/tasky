@@ -1,15 +1,9 @@
 import { describe, expect, it } from "vitest";
-import * as proto from "@prototype/lib/sortable.js";
 import { autoScrollSpeed, computeSortOffsets, moveItem } from "@/lib/sortable";
 
 describe("lib/sortable", () => {
-  it("moveItem matches the prototype", () => {
+  it("moveItem", () => {
     const list = ["a", "b", "c", "d"];
-    for (const from of ["a", "b", "c", "d", "x"]) {
-      for (const to of ["a", "b", "c", "d", "x"]) {
-        expect(moveItem(list, from, to), `${from}→${to}`).toEqual(proto.moveItem(list, from, to));
-      }
-    }
     expect(moveItem(list, "a", "a")).toBe(list);
     expect(moveItem(list, "a", "c")).toEqual(["b", "c", "a", "d"]);
     expect(list).toEqual(["a", "b", "c", "d"]);

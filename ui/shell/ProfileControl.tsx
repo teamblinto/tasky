@@ -2,8 +2,8 @@
 
 // The profile control at the bottom of the sidebar, replacing the demo
 // AccountSwitcher (new UI; owner decision O16 default: the WorkspaceSwitcher's
-// menu styles with "Sign out"). Masked in parity captures (parity/masks.ts,
-// differences.md #1) until the owner signs off a design.
+// menu styles with "Sign out"; docs/differences.md #1) until the owner signs
+// off a design.
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { usePopoverPosition } from "@/ui/hooks/usePopoverPosition";

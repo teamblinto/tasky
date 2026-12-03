@@ -1,5 +1,5 @@
 // E2E harness only: preloaded (node --import) into the production-build
-// server that parity/app-server.mjs starts for the guards project. It is not
+// server that tests/e2e/support/app-server.mjs starts for the guards project. It is not
 // part of the app or its image. It answers Google's token endpoint so the
 // real OAuth callback can run without Google: the auth `code` is the
 // base64url JSON of the ID-token claims to return. Every other request goes

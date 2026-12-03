@@ -114,7 +114,7 @@ export type TextDraft = { value: string; base: string; editedAt: number };
 
 /**
  * The Create task dialog's draft (the prototype's `tasks._ct`, TMB:6458).
- * It stays in this browser until created (parity/differences.md #19).
+ * It stays in this browser until created (docs/differences.md #19).
  */
 export type CtDraft = {
   name: string;

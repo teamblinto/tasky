@@ -1,7 +1,7 @@
 # Seed mapping: prototype state ↔ Postgres
 
-`pnpm db:seed fixtures/seed.json` maps the parity seed (the prototype's saved
-`{ version, state }` blob, written by `scripts/export-seed.ts`) into the
+`pnpm db:seed fixtures/seed.json` maps the seed (the prototype's saved
+`{ version, state }` blob, exported from it once) into the
 tables of `db/schema.ts`. `db/seed/mapping.ts` holds both directions:
 `seedToRows` and `rowsToState`. The round-trip test
 (`tests/db/seed-roundtrip.test.ts`, and the in-memory version in

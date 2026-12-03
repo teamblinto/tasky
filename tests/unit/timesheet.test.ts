@@ -1,7 +1,6 @@
 // Phase 11: the Timesheet selector (lib/selectors/timesheet.ts) and its
 // handlers (ui/time/timesheetValues.ts) on a small hand-made snapshot,
 // against the prototype's documented behaviour (feature-inventory B2 §1).
-// Selector parity on the seed: parity/selectors/timeCases-timesheet.ts.
 import { describe, expect, it, vi } from "vitest";
 import { cellHint, durationWords, sanitizeDuration, selectTimesheet } from "@/lib/selectors/timesheet";
 import { capBar, TIME_VIEWS_UI, type TimeViewsUi } from "@/lib/selectors/timeViews";

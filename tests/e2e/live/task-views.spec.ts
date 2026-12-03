@@ -1,7 +1,6 @@
 // Phase 5 smoke check (new app only): every task screen renders for every
 // seed role without a page error, and its first rows come from the seed.
-// Pixel and markup parity for these screens are the Phase 5 rows in
-// parity/captures.ts (package F); this only guards against a broken render.
+// It only guards against a broken render.
 // Then the two-browser check (implementation-plan §5.5, new app only): a
 // task created with the Create task dialog, then completed, shows in another
 // browser in under a second. The task is deleted again at the end.

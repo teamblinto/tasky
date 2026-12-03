@@ -1,8 +1,8 @@
-// The new-app runner for the parity harness and E2E tests.
+// The app runner for the E2E tests.
 //
-//   node parity/app-server.mjs test   test build (.next-test) on APP_PORT (3020),
+//   node tests/e2e/support/app-server.mjs test   test build (.next-test) on APP_PORT (3020),
 //                                     DB migrated and seeded from fixtures/seed.json
-//   node parity/app-server.mjs prod   production build (.next) on PROD_PORT (3300)
+//   node tests/e2e/support/app-server.mjs prod   production build (.next) on PROD_PORT (3300)
 //
 // Needs the build first: `pnpm build:test` (test) and `pnpm build` (prod).
 // It never builds by itself: Playwright starts its web servers in parallel,
@@ -13,10 +13,10 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 
-const root = path.resolve(import.meta.dirname, "..");
+const root = path.resolve(import.meta.dirname, "../../..");
 const mode = process.argv[2];
 if (mode !== "test" && mode !== "prod") {
-  console.error("usage: node parity/app-server.mjs test|prod");
+  console.error("usage: node tests/e2e/support/app-server.mjs test|prod");
   process.exit(2);
 }
 const test = mode === "test";

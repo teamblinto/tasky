@@ -1,7 +1,9 @@
 # Intentional differences from the prototype
 
-The parity harness compares the new app with the prototype at `07e43a7`
-(implementation-plan §5). Anything that differs and isn't listed here is a bug.
+How the app deliberately differs from the prototype at `07e43a7`, and why.
+The prototype and the parity harness that checked these were removed on
+2026-12-03 (owner decision); the "evidence" column names parity scripts and
+captures that no longer exist, and is kept as the record of what was checked.
 
 ## Rules (implementation-plan §5.6)
 

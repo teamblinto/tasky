@@ -1,6 +1,6 @@
 // Phase 10, two browsers. NEW APP ONLY: the prototype delivered a note on
 // the recipient's next workspace open (pendingNotes); the new app delivers
-// it live (parity/differences.md #51). The owner assigns Website Development
+// it live (docs/differences.md #51). The owner assigns Website Development
 // to the member; the member's sidebar badge and Inbox list update with no
 // reload. Everything is undone at the end so later specs see the seed.
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";

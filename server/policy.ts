@@ -23,7 +23,7 @@ export type MemberCtx = {
 export class HttpError extends Error {
   readonly status: number;
   readonly code: string;
-  // Plain fields, not parameter properties: Node's type stripping runs this file (parity/selectors).
+  // Plain fields, not parameter properties: Node's type stripping may run this file.
   constructor(status: number, code: string) {
     super(code);
     this.status = status;

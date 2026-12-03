@@ -79,7 +79,7 @@ export function placeValues(s: Snapshot, ui: UiState, act: PlaceActs) {
     if (!val) return;
     if (r.k === "sp") {
       // Space and folder renames have no duplicate check in the prototype;
-      // here the server refuses an exact duplicate (parity/differences.md).
+      // here the server refuses an exact duplicate (docs/differences.md).
       if (space(r.sid)?.name !== val && !nameTaken(s.spaces, val, r.sid)) run("space.rename", { id: r.sid, name: val });
     } else if (r.k === "fd") {
       const f = folder(r.pn);

@@ -54,10 +54,6 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          submodules: recursive
-          # vendor/tasky-app (the prototype) is a private repo: a read-only
-          # deploy key or fine-grained PAT stored as a repo secret.
-          token: ${{ secrets.PROTOTYPE_REPO_TOKEN }}
           persist-credentials: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4 (version from packageManager)
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
@@ -65,11 +61,6 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Generated files are current (hex allow-list, seed, icons)
-        run: |
-          node scripts/extract-hex.ts --check
-          pnpm seed:export --check
-          pnpm exec tsx scripts/extract-icons.ts --check
       - run: pnpm typecheck
       - run: pnpm lint
       - run: pnpm db:migrate
@@ -77,13 +68,11 @@ jobs:
         run: pnpm test
         env:
           REQUIRE_DB: "1"
-      - name: Selector parity (seed in Postgres vs prototype renderVals)
-        run: pnpm db:seed fixtures/seed.json --reset && pnpm parity:selectors
       - name: Dependency audit (SEC-25)
         run: pnpm audit --prod
 
   e2e:
-    name: Playwright (parity + guards)
+    name: Playwright (guards, spikes, live)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     services:
@@ -117,8 +106,6 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          submodules: recursive
-          token: ${{ secrets.PROTOTYPE_REPO_TOKEN }}
           persist-credentials: false
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
@@ -135,16 +122,10 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.pw.outputs.version }}
       - run: pnpm exec playwright install --with-deps chromium
-      # The prototype build depends only on its pinned commit.
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: .parity/prototype
-          key: prototype-07e43a7-${{ runner.os }}-${{ runner.arch }}-node22
-      - run: node parity/prototype.mjs prepare
       # Builds run one at a time; the servers only start them.
       - run: pnpm build:test
       - run: pnpm build
-      - name: Playwright (pixel compares on; CI=true)
+      - name: Playwright
         run: pnpm test:e2e
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -153,5 +134,4 @@ jobs:
           path: |
             playwright-report/
             test-results/
-            .parity/live/
           retention-days: 7

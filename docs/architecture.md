@@ -725,6 +725,8 @@ Jobs emit invalidations through the same recipient function as requests.
 
 ## 12. Testing and the parity harness
 
+> **Removed 2026-12-03 (owner decision):** the prototype submodule and all parity testing (visual, markup, selector and behaviour comparisons, and the generators for the seed, hex allow-list and icons) are gone. `fixtures/seed.json`, `lint/hex-allowlist.json` and `ui/icons.tsx` stay and are maintained by hand; the E2E suite is guards, spikes and live tests against the app; intentional differences are recorded in `docs/differences.md`. The rest of this section is historical.
+
 **Seed (the same data in both apps):**
 1. A Node script imports `createDemoState(OMAR)` and `createAccountState` (`demo/mockData.js:335, 398`) with a frozen `Date.now` and `todayIso`: the seed is relative to "today" and has some random ids (`mockData.js:351, 363`; `DemoStore.js:141`).
 2. It writes `fixtures/seed.json` once, and the file is committed.
