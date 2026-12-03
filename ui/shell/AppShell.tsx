@@ -39,6 +39,7 @@ import { TimeEntryEditor } from "@/ui/time/TimeEntryEditor";
 import { Sidebar } from "./Sidebar";
 import { Topbar } from "./Topbar";
 import type { Shell } from "./types";
+import { UndoToast } from "./UndoToast";
 import { PAGE_TITLES } from "./viewModel";
 
 /** Placeholder for a page a later phase builds (data-stub-page names it). */
@@ -140,6 +141,7 @@ export function AppShell({ v: base, page }: { v: Omit<Shell, "mobileNav">; page:
         <TimeEntryEditor v={v} />
         <TimerSwitchDialog v={v} />
         <SettingsMenus sg={v.sg} closeMenus={v.closeMenus} stop={v.stop} />
+        <UndoToast />
       </div>
     </div>
   );

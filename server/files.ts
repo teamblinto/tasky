@@ -350,21 +350,34 @@ const fileRemove = defineMutation({
   },
 });
 
-/** Undo a remove (Phase 13's toast calls it): the batch's files come back, each checked again. Emits: file new. */
+/**
+ * Brings back the files removed in `batch`, each checked again (403 when one
+ * isn't the caller's to put back). The tasks whose detail shows them, and
+ * whether there was anything to restore. The Undo toast's restorer
+ * (server/trash.ts) and file.restore share it. Emits: file new.
+ */
+export async function restoreFiles(tx: Tx, ctx: MemberCtx, batch: string, emit: (e: AppEvent, to: Route) => void): Promise<{ found: boolean; taskIds: string[] }> {
+  const rows = await tx.select().from(schema.files).where(and(eq(schema.files.deletedBatch, batch), eq(schema.files.workspaceId, ctx.workspaceId)));
+  const gone = rows.filter((f) => f.deletedAt);
+  const taskIds = new Set<string>();
+  for (const file of gone) {
+    const owner = await allowed(tx, ctx, file);
+    await tx.update(schema.files).set({ deletedAt: null, deletedBatch: null }).where(eq(schema.files.id, file.id));
+    const taskId = await changed(tx, file, owner, "new", emit);
+    if (taskId) taskIds.add(taskId);
+  }
+  return { found: gone.length > 0, taskIds: [...taskIds] };
+}
+
+/** Undo a remove: the batch's files come back, each checked again. Emits: file new. */
 const fileRestore = defineMutation({
   name: "file.restore",
   scope: "workspace",
   schema: DETAIL_SCHEMAS["file.restore"],
   run: async ({ ctx, input, tx, emit }) => {
-    const rows = await tx.select().from(schema.files).where(and(eq(schema.files.deletedBatch, input.batch), eq(schema.files.workspaceId, ctx.workspaceId)));
-    if (!rows.some((f) => f.deletedAt)) throw new HttpError(404, "not_found");
-    let taskId: string | null = null;
-    for (const file of rows.filter((f) => f.deletedAt)) {
-      const owner = await allowed(tx, ctx, file);
-      await tx.update(schema.files).set({ deletedAt: null, deletedBatch: null }).where(eq(schema.files.id, file.id));
-      taskId = (await changed(tx, file, owner, "new", emit)) ?? taskId;
-    }
-    return detailOf(tx, ctx, taskId);
+    const { found, taskIds } = await restoreFiles(tx, ctx, input.batch, emit);
+    if (!found) throw new HttpError(404, "not_found");
+    return detailOf(tx, ctx, taskIds.at(-1) ?? null);
   },
 });
 

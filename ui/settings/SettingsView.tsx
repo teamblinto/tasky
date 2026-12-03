@@ -8,6 +8,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { InfoTip } from "@/ui/InfoTip";
 import type { SettingsVals } from "./settingsValues";
+import { TrashSection } from "./TrashSection";
 import { CompanyTab, DeptsTab, SprintsTab, TasksTab, TeamTab, WorkTab } from "./WorkspaceTabs";
 
 const NAV_ITEMS: [string, string][] = [
@@ -433,6 +434,7 @@ export function SettingsView({ sg, signOut }: { sg: SettingsVals; signOut: () =>
         {sg.isDepts && <DeptsTab sg={sg} />}
         {sg.isTeam && <TeamTab sg={sg} />}
         {sg.isSprints && <SprintsTab sg={sg} />}
+        {sg.isTrash && <TrashSection t={sg.trash} />}
         {sg.placeholder && (
           <div className="flex grow items-center justify-center font-sans text-sm text-[#6B7280]" role="status" data-stub-page={`settings-${sg.tab}`}>
             This page isn&apos;t available yet.

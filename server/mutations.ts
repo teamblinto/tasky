@@ -18,6 +18,7 @@ import { MEMBER_MUTATIONS } from "./members.ts";
 import { INBOX_MUTATIONS } from "./inbox.ts";
 import { SPRINT_MUTATIONS } from "./sprints.ts";
 import { TIME_MUTATIONS } from "./time.ts";
+import { TRASH_MUTATIONS } from "./trash.ts";
 import { HttpError } from "./policy.ts";
 
 const isTimeZone = (tz: string) => {
@@ -77,5 +78,5 @@ const workspaceCreate = defineMutation({
 });
 
 export const MUTATIONS: Readonly<Record<string, MutationDef>> = Object.fromEntries(
-  [workspaceVisit, workspaceCreate, ...PLACE_MUTATIONS, ...TASK_MUTATIONS, ...COMMENT_MUTATIONS, ...FILE_MUTATIONS, ...NOTE_MUTATIONS, ...SETTINGS_MUTATIONS, ...MEMBER_MUTATIONS, ...INBOX_MUTATIONS, ...SPRINT_MUTATIONS, ...TIME_MUTATIONS].map((m) => [m.name, m as unknown as MutationDef]),
+  [workspaceVisit, workspaceCreate, ...PLACE_MUTATIONS, ...TASK_MUTATIONS, ...COMMENT_MUTATIONS, ...FILE_MUTATIONS, ...NOTE_MUTATIONS, ...SETTINGS_MUTATIONS, ...MEMBER_MUTATIONS, ...INBOX_MUTATIONS, ...SPRINT_MUTATIONS, ...TIME_MUTATIONS, ...TRASH_MUTATIONS].map((m) => [m.name, m as unknown as MutationDef]),
 );

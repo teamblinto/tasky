@@ -2,14 +2,16 @@
 // the tab lists and fallback, Profile, Notifications, Preferences (date and
 // time, sidebar items), Workspaces, and the save bar over the tab's draft.
 // The workspace tabs (General … Team and roles) are workspaceValues.ts';
-// Trash, Imports / Exports and Tasky API stay a placeholder (Phases 13, 15).
+// Trash is TrashSection.tsx (Phase 13); Imports / Exports and Tasky API stay
+// a placeholder (Phase 15).
 import { formatDate, formatTime } from "@/lib/dateFormat";
 import type { Page, SettingsTab, ShellRoute } from "@/lib/routes";
-import { NAV_KEYS, NOTIF_KEYS, type NotifKey } from "@/lib/settings";
+import { NAV_KEYS, NOTIF_KEYS, personalOf, type NotifKey } from "@/lib/settings";
 import type { Store } from "@/lib/store";
 import type { Snapshot } from "@/server/snapshot";
 import type { UiState } from "@/ui/shell/viewModel";
 import { currentOf, editDraft, isDraftTab, saveError, saveMutation, savedOf, showsSaveBar, tabDirty, type DraftTab, type Saved } from "./settingsModel";
+import type { TrashVals } from "./TrashSection";
 import { seg, sw, workspaceValues } from "./workspaceValues";
 
 type Tab = { id: SettingsTab; label: string; currentStr: "page" | "false"; bg: string; fg: string; weight: number; pick: () => void };
@@ -216,8 +218,16 @@ export function settingsValues(server: Snapshot, ui: UiState, deps: SettingsDeps
     isWork: tab === "work",
     isSprints: tab === "sprints",
     isTeam: tab === "team",
-    /** Trash, Imports / Exports and Tasky API: Phases 13 and 15. */
-    placeholder: tab === "trash" || tab === "imports" || tab === "api",
+    isTrash: tab === "trash",
+    trash: {
+      slug: server.workspace.slug,
+      stamp: [server.tasks, server.notes],
+      prefs: personalOf(server.membership.profile),
+      personName: (uid: string | null) => (uid && server.people.find((p) => p.id === uid)?.name) || "",
+      mutate: (m) => deps.store.mutate(m),
+    } satisfies TrashVals,
+    /** Imports / Exports and Tasky API: Phase 15. */
+    placeholder: tab === "imports" || tab === "api",
     // Profile.
     av,
     name: profile.name,

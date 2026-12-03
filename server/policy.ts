@@ -457,6 +457,7 @@ export const sprintChangesAllowed = (role: Role) => role === "owner" || role ===
 
 /** A completed sprint's record (`done_stats`, the Sprint overview) is the owner's (sprints.js:661; security.md F21, D5). */
 export const canSeeSprintStats = (role: Role) => role === "owner";
+
 // ---------------------------------------------------------------------------
 // Time entries (security.md §5 "Time entries: create/edit/delete — own",
 // SEC-5): an entry follows its task's project; it is always written as the
@@ -471,4 +472,28 @@ export function canTimeEntry(actor: Actor, action: TimeAction, projectId: string
   if (!actor || !canTask(actor, action === "view" ? "view" : "edit", projectId, data)) return false;
   if (action === "view" || action === "create") return true;
   return !!authorId && authorId === actor.userId;
+}
+
+// ---------------------------------------------------------------------------
+// Trash (security.md §5 trash rows; canManageTrash, TM:599-611; F7, F8).
+// ---------------------------------------------------------------------------
+
+export type TrashTarget = { type: "task" | "note" | "projnote"; ownerId: string | null; deletedBy: string | null; projectId: string | null };
+
+/**
+ * Whether `actor` may see, restore and delete forever a Trash entry. A
+ * personal note's entry is its owner's alone (F7). Tasks and project notes:
+ * the owner any; a manager any in a project not taken from them; members and
+ * guests only what they deleted, by user id (never by name, F8), in a project
+ * they can open. An entry whose project was deleted (it can't be restored,
+ * only deleted) stays with owners and managers; members and guests no longer
+ * see it, as their scoped state dropped it (P:259-277).
+ */
+export function canManageTrash(actor: Actor, entry: TrashTarget, data: PlaceData): boolean {
+  if (!actor) return false;
+  if (entry.type === "note") return !!entry.ownerId && entry.ownerId === actor.userId;
+  if (actor.role === "owner") return true;
+  const live = !!entry.projectId && data.projects.some((p) => p.id === entry.projectId);
+  if (isManager(actor.role)) return !live || canTask(actor, "view", entry.projectId!, data);
+  return entry.deletedBy === actor.userId && live && canTask(actor, "view", entry.projectId!, data);
 }

@@ -14,6 +14,7 @@ import { liveQueue } from "@/lib/live";
 import { detailMutation, mergeDetail, type TaskDetail } from "@/lib/taskDetail";
 import { taskUiFromPrefs } from "@/lib/selectors/tasks";
 import { httpTransport, Store } from "@/lib/store";
+import { withUndo } from "./undo";
 import type { Snapshot } from "@/server/snapshot";
 import { placeValues } from "@/ui/places/placeValues";
 import { taskActs } from "@/ui/tasks/taskActs";
@@ -204,7 +205,9 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     // Someone else's shared note: over the Notes page (TaskyDemo.jsx openSharedNote).
     const shared = sharedNoteFromUrl(splitWorkspacePath(pathname).segments, typeof window === "undefined" ? "" : window.location.search, snapshot.me.id);
     if (shared) Object.assign(ui, fullRoute({ page: "notes" }), { sharedNote: { ...shared, loading: true, error: "", note: null } });
-    return new Store<Snapshot, UiState>(snapshot, ui, httpTransport(slug, tab));
+    // A committed delete with a batch offers the Undo toast (Phase 13, ui/shell/undo.ts).
+    const created: Store<Snapshot, UiState> = new Store<Snapshot, UiState>(snapshot, ui, withUndo(httpTransport(slug, tab), () => created));
+    return created;
   });
   const view = useSyncExternalStore(store.subscribe, store.getView, store.getView);
   const ui = view.ui;

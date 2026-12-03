@@ -29,6 +29,8 @@ import type { Snapshot } from "@/server/snapshot";
 import { PRIORITY_COLORS } from "@/ui/palette";
 import type { CtDraft, DpState, TaskMenu, UiState } from "@/ui/shell/viewModel";
 import { pendingFiles } from "@/ui/files";
+import { undoText } from "@/lib/trash";
+import { offerUndo } from "@/ui/shell/undo";
 import type { TaskDeps } from "./taskValues";
 import type { EstimateFields } from "@/lib/estimates";
 
@@ -742,6 +744,8 @@ export function dialogValues(server: Snapshot, ui: UiState, d: TaskDeps, ctx: Ta
           stop(e);
           const links = linksOf(lkMenu.scope);
           if (links) writeLinks(lkMenu.scope, links.filter((_, i) => i !== lkMenu.idx));
+          // "Link deleted · Undo" puts the list back (architecture.md §5.4); the Create dialog's draft gets no toast (history.js skips `_ct`).
+          if (links && lkMenu.scope !== "ct") offerUndo(undoText([{ kind: "link", count: 1 }]), () => writeLinks(lkMenu.scope, links));
           d.setUi({ menu: null, lkEdit: null });
         },
       }
