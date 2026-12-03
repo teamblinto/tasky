@@ -6,6 +6,7 @@
 // Also the sign-in limit Better Auth applies in production (security.md §4.6).
 import { expect, test, type APIResponse } from "@playwright/test";
 import pg from "pg";
+import { deleteObject } from "../../../server/bucket";
 
 const PROD_ORIGIN = "https://tasky.e2e.test";
 
@@ -30,11 +31,15 @@ const DIRECTIVES = [
   "report-uri /api/csp-report",
 ];
 
+/** A downloaded file's own policy, always enforced (server/files.ts): opened on its own, it runs nothing. */
+const FILE_POLICY = "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox";
+
 /** Asserts every header and returns the policy's nonce (null when it has none). */
-function expectHeaders(res: APIResponse, label: string): string | null {
+function expectHeaders(res: APIResponse, label: string, enforced?: string): string | null {
   const h = res.headers();
   for (const [name, value] of Object.entries(FIXED)) expect(h[name], `${label}: ${name}`).toBe(value);
-  expect(h["content-security-policy"], `${label}: enforced before the owner says so`).toBeUndefined();
+  // The app-wide policy is report-only until the owner enforces it; a download also enforces its own.
+  expect(h["content-security-policy"], `${label}: enforced policy`).toBe(enforced);
   const policy = h["content-security-policy-report-only"] ?? "";
   const parts = policy.split("; ");
   for (const d of DIRECTIVES) expect(parts, `${label}: ${d}`).toContain(d);
@@ -69,20 +74,30 @@ test("an API route: every header, a policy without a nonce", async ({ request },
 
 test("a file download: every header", async ({ request }, testInfo) => {
   const { APP_URL } = testInfo.project.metadata as Record<string, string>;
-  const db = new pg.Client({ connectionString: process.env.E2E_DATABASE_URL || process.env.DATABASE_URL });
-  await db.connect();
-  let id: string;
-  try {
-    const { rows } = await db.query("select id from files where deleted_at is null order by id limit 1");
-    expect(rows.length, "the seed has a file").toBe(1);
-    id = rows[0].id;
-  } finally {
-    await db.end();
-  }
+  // The seed has no files: the owner attaches one to a seed task, and it is removed afterwards.
+  const id = "zhdrfile01";
+  const body = Buffer.from("headers check\n");
   expect((await request.post(`${APP_URL}/api/test-auth/sign-in`, { data: { as: "owner" } })).ok()).toBe(true);
-  const res = await request.get(`${APP_URL}/api/files/${id}`, { maxRedirects: 0 });
-  expect(res.status()).toBe(200);
-  expect(expectHeaders(res, "/api/files/:id")).toBeNull();
+  try {
+    const up = await request.post(`${APP_URL}/api/w/noor-studio/files?ownerType=task&ownerId=p8w4n1zr6t&id=${id}&name=check.txt`, {
+      headers: { origin: APP_URL, "content-type": "application/octet-stream", "content-length": String(body.length) },
+      data: body,
+    });
+    expect(up.status(), await up.text()).toBe(200);
+    const res = await request.get(`${APP_URL}/api/files/${id}`, { maxRedirects: 0 });
+    expect(res.status()).toBe(200);
+    expect(await res.text()).toBe("headers check\n");
+    expect(expectHeaders(res, "/api/files/:id", FILE_POLICY)).toBeNull();
+  } finally {
+    const db = new pg.Client({ connectionString: process.env.E2E_DATABASE_URL || process.env.DATABASE_URL });
+    await db.connect();
+    try {
+      const { rows } = await db.query<{ key: string }>("delete from files where id = $1 returning key", [id]);
+      for (const { key } of rows) await deleteObject(key);
+    } finally {
+      await db.end();
+    }
+  }
 });
 
 test("Better Auth: a fourth sign-in from one IP within 10 s is refused", async ({ request }, testInfo) => {

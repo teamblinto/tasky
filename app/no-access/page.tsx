@@ -1,10 +1,13 @@
 // /no-access (prototype app/no-access/page.jsx), copy verbatim.
 import type { Metadata } from "next";
+import { connection } from "next/server";
 import { AccessMessage } from "@/ui/AccessMessage";
 
 export const metadata: Metadata = { title: "No workspace · Tasky" };
 
-export default function Page() {
+export default async function Page() {
+  // Rendered per request: the CSP nonce only reaches dynamically rendered pages (security.md §8.8).
+  await connection();
   return (
     <AccessMessage
       title="You're not part of a workspace yet"
