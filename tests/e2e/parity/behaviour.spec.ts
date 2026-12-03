@@ -791,7 +791,7 @@ for (const app of APPS) {
     test("Settings: rename a department", async ({ browser }, testInfo) => {
       const { page, context } = await open(app, browser, testInfo, "/noor-studio/settings/departments", "seed", { fresh: true });
       await shell(page);
-      const names = page.locator(".zt-settings-body").getByRole("textbox", { name: "Department name" });
+      const names = page.locator(".zt-settings-body").getByRole("textbox", { name: "Department name", exact: true });
       const bar = page.locator(".zt-settings-savebar");
       await expect(names).toHaveCount(4);
       const design = names.nth(2);
@@ -803,7 +803,7 @@ for (const app of APPS) {
       await expect(bar).toHaveCount(0, { timeout: 3000 });
       await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Profile" }).click();
       await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Departments" }).click();
-      const after = page.locator(".zt-settings-body").getByRole("textbox", { name: "Department name" });
+      const after = page.locator(".zt-settings-body").getByRole("textbox", { name: "Department name", exact: true });
       await expect(after.nth(2)).toHaveValue("Product design");
       expect(await after.evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value))).not.toContain("Design");
       await context.close();
@@ -820,7 +820,7 @@ for (const app of APPS) {
       await body.getByRole("button", { name: "Create team" }).click();
       // A new team opens, empty.
       await expect(body.getByText("No one in this team yet.")).toBeVisible();
-      await body.getByRole("button", { name: "Add people to QA" }).click();
+      await body.getByRole("button", { name: "Add people to QA", exact: true }).click();
       const picker = page.getByRole("dialog", { name: "Add people" });
       await picker.getByRole("option", { name: /Yusuf Khan/ }).click();
       await expect(picker.getByRole("option", { name: /Yusuf Khan/ })).toHaveAttribute("aria-selected", "true");
@@ -988,7 +988,8 @@ for (const app of APPS) {
 
     // Phase 10: the Inbox. The owner's newest notification is Amina's comment on Website Development.
     const inboxBadge = (page: Page) => page.locator(".zt-aside .zt-nav", { hasText: "Inbox" }).locator("span.zt-label:not(.grow)");
-    const inboxRow = (page: Page) => page.locator('[data-nav-row="inbox-v2k7q4mh9b"]');
+    // By its text: the prototype's rows are keyed by list index (its notes carry no id), which shifts between tabs.
+    const inboxRow = (page: Page) => page.locator('[data-nav-row^="inbox-"]', { hasText: "Please check the navigation on smaller screens." });
     const inboxTab = (page: Page, name: RegExp) => page.getByRole("tablist", { name: "Inbox view" }).getByRole("tab", { name });
 
     test("inbox: mark read and unread from the row and the conversation; the badge follows", async ({ browser }, testInfo) => {
@@ -1047,9 +1048,9 @@ for (const app of APPS) {
       await page.keyboard.press("Enter");
       await expect(page.locator(".zt-inbox-composer")).not.toContainText("Checked on a phone");
       await expect(page.getByText("Checked on a phone, looks good")).toBeVisible();
-      // The same comment on the task.
-      await page.getByRole("button", { name: "Back to Inbox" }).click();
-      await page.goto(new URL(page.url()).origin + `/noor-studio/tasks/${DEV}`);
+      // The same comment on the task (opened in the app: a reload re-seeds the prototype's storage).
+      await page.getByText("Open task", { exact: true }).click();
+      await expect.poll(() => path(page)).toBe(`/noor-studio/tasks/${DEV}`);
       await expect(detailPanel(page).getByText("Checked on a phone, looks good")).toBeVisible();
       await context.close();
     });
