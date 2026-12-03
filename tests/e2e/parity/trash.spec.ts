@@ -7,6 +7,8 @@
 import { expect, test, type Browser, type Page, type TestInfo } from "@playwright/test";
 import { loadAppFixture, prototypeStorage } from "./fixtures";
 import { freezeClock, PROTOTYPE_ONLY_CSS, seedPrototype, signInApp } from "./harness";
+import { daysLeftLabel } from "../../../lib/trash";
+import { FROZEN_NOW } from "../../../scripts/lib/freeze";
 
 type App = "prototype" | "app";
 const APPS: App[] = ["prototype", "app"];
@@ -36,7 +38,8 @@ async function open(app: App, browser: Browser, testInfo: TestInfo, path: string
 const toast = (page: Page) => page.locator(".zt-undo-toast");
 const detail = (page: Page) => page.locator(".zt-task-detail");
 const taskRow = (page: Page, name: string) => page.locator("main [data-task-id]", { hasText: name });
-const sidebarItem = (page: Page, name: string) => page.locator(".zt-aside").getByText(name, { exact: true }).first();
+/** Notes and Settings are header buttons, beside Create task. */
+const headerButton = (page: Page, name: string) => page.getByRole("banner").getByRole("button", { name, exact: true });
 
 /** Opens the row's task, then deletes it from the detail's Task options menu (no confirmation). */
 async function deleteTask(page: Page, name: string) {
@@ -81,22 +84,26 @@ for (const app of APPS) {
       await expect(card).toHaveCount(1);
       await card.hover();
       await card.getByRole("button", { name: "Note options", exact: true }).click();
+      const deletedAt = Date.now();
       await page.getByRole("menuitem", { name: "Delete note" }).click();
       await expect(toast(page)).toContainText("Note deleted");
       await expect(card).toHaveCount(0);
       // Settings → Trash: the note, and the seed's deleted task.
-      await sidebarItem(page, "Settings").click();
+      await headerButton(page, "Settings").click();
       await page.locator(".zt-settings-nav").getByRole("button", { name: "Trash", exact: true }).click();
       const rows = page.locator(".zt-trash-row");
       await expect(page.locator(".zt-settings-body")).toContainText("2 deleted items");
       const noteRow = rows.filter({ hasText: "Ideas for our next sprint" });
-      await expect(noteRow).toContainText("Note · Today · Deleted by Omar Farooq · 30 days left");
+      // The new app stamps the deletion with the server's real clock; the page counts from the frozen
+      // one (differences.md 97: the server's clock is not frozen). On Nov 30, 2026 both read 30.
+      const left = app === "prototype" ? "30 days left" : daysLeftLabel(deletedAt, FROZEN_NOW);
+      await expect(noteRow).toContainText(`Note · Today · Deleted by Omar Farooq · ${left}`);
       await expect(rows.filter({ hasText: "Archived draft brief" })).toContainText("Task ·");
       await noteRow.getByRole("button", { name: "Restore" }).click();
       await expect(noteRow).toHaveCount(0);
       await expect(page.locator(".zt-settings-body")).toContainText("1 deleted item");
       // Back on the Notes page.
-      await sidebarItem(page, "Notes").click();
+      await headerButton(page, "Notes").click();
       await expect(card).toHaveCount(1);
       await context.close();
     });
