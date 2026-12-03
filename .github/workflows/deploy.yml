@@ -132,9 +132,10 @@ jobs:
           docker logout ghcr.io >/dev/null
           docker compose up -d --wait db minio
           # Migrations run before the new version takes traffic, never at boot.
-          docker compose run --rm --no-deps app node dist/db/migrate.js
+          # -T and </dev/null: a run container would otherwise read the rest of this script from stdin.
+          docker compose run --rm -T --no-deps app node dist/db/migrate.js </dev/null
           if [ "\$SEED" = "1" ]; then
-            docker compose run --rm --no-deps -e TASKY_ALLOW_SEED=1 app node dist/scripts/db-seed.js fixtures/seed.json --reset
+            docker compose run --rm -T --no-deps -e TASKY_ALLOW_SEED=1 app node dist/scripts/db-seed.js fixtures/seed.json --reset </dev/null
           fi
           docker compose up -d --wait --remove-orphans app
           docker image prune -f >/dev/null
