@@ -37,6 +37,8 @@ export type Capture = {
   regions?: string[];
   /** An interaction run in both apps before the capture (tests/e2e/parity/harness.ts ACTIONS). */
   action?: CaptureAction;
+  /** The action changes data: the new app's fixture is loaded again before and after (the prototype's is fresh each time). */
+  mutates?: boolean;
 };
 
 export type CaptureAction =
@@ -108,7 +110,15 @@ export type CaptureAction =
   | "note-link-card"
   | "note-menu"
   | "note-color"
-  | "note-project-menu";
+  | "note-project-menu"
+  // Phase 13: Trash and the Undo toast.
+  | "trash-delete-forever"
+  | "trash-delete-all"
+  | "toast-task"
+  | "toast-subtask"
+  | "toast-comment"
+  | "toast-link"
+  | "toast-note";
 
 const ALL_ROLES: Persona[] = ["owner", "manager", "member", "guest"];
 const STAFF: Persona[] = ["owner", "manager"];
@@ -342,6 +352,7 @@ export const CAPTURES: Capture[] = [
   ...fileStates(),
   ...noteStates(),
   ...settingsStates(),
+  ...trashStates(),
 ];
 
 /**
@@ -508,5 +519,52 @@ function detailStates(): Capture[] {
     popup("comment-editor", "detail-format-toolbar", DEV, ".zt-fbar"),
     popup("comment-editor", "detail-slash-menu", DEV, ".zt-slash"),
     popup("comment-editor", "detail-mention", DEV, '[role="listbox"][aria-label="Mention a workspace member"]'),
+  ];
+}
+
+/**
+ * Phase 13: Settings → Trash on the seed, × 4 roles × 3 viewports. The seed
+ * holds the owner's deleted "Archived draft brief": owners and managers see
+ * it, members and guests "Trash is empty". Then its two dialogs, and the
+ * Undo toast after each kind of delete a role can make (comments: the
+ * owner, and the manager on her own). The toast rows delete seed data, so
+ * the new app's data is loaded again around each (`mutates`).
+ */
+function trashStates(): Capture[] {
+  const settings = (state: string, extra: Partial<Capture> = {}): Capture => ({
+    id: "settings-trash",
+    phase: 13,
+    route: { prototype: "/noor-studio/settings/trash", app: "/noor-studio/settings/trash" },
+    roles: ALL_ROLES,
+    viewports: ALL_VIEWPORTS,
+    state,
+    fixture: "seed",
+    waitForText: "My settings",
+    regions: [CONTENT],
+    ...extra,
+  });
+  const toast = (action: CaptureAction, path: string, extra: Partial<Capture> = {}): Capture => ({
+    id: "undo-toast",
+    phase: 13,
+    route: { prototype: `/noor-studio${path}`, app: `/noor-studio${path}` },
+    roles: ALL_ROLES,
+    viewports: ALL_VIEWPORTS,
+    state: action.replace("toast-", ""),
+    fixture: "seed",
+    waitForText: "Your workspace",
+    regions: [".zt-undo-toast"],
+    action,
+    mutates: true,
+    ...extra,
+  });
+  return [
+    settings("default"),
+    settings("delete-forever", { roles: STAFF, action: "trash-delete-forever", regions: [CONTENT, '[role="dialog"][aria-label="Delete forever"]'] }),
+    settings("delete-all", { roles: STAFF, action: "trash-delete-all", regions: [CONTENT, '[role="dialog"][aria-label="Delete all trash items"]'] }),
+    toast("toast-task", `/tasks/${DEV}`),
+    toast("toast-subtask", `/tasks/${DEV}`),
+    toast("toast-comment", `/tasks/${DEV}`, { roles: STAFF }),
+    toast("toast-link", `/tasks/${LINKED}`),
+    toast("toast-note", "/notes"),
   ];
 }

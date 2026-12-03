@@ -376,6 +376,51 @@ const NOTE_ACTIONS = {
   },
 } satisfies Record<string, (page: Page) => Promise<void>>;
 
+// ---- Phase 13: Trash and the Undo toast ---------------------------------------
+/** The toast is up (the pointer moved off, so its 6 s run; the capture comes first). */
+const toastShown = async (page: Page, text: string) => {
+  await page.locator(".zt-undo-toast", { hasText: text }).waitFor();
+  await away(page);
+};
+const TRASH_ACTIONS = {
+  "trash-delete-forever": async (page: Page) => {
+    await page.locator(".zt-trash-row").first().getByRole("button", { name: "Delete forever" }).click();
+    await page.getByRole("dialog", { name: "Delete forever" }).waitFor();
+    await away(page);
+  },
+  "trash-delete-all": async (page: Page) => {
+    await page.locator(".zt-settings-body").getByRole("button", { name: "Delete all" }).click();
+    await page.getByRole("dialog", { name: "Delete all trash items" }).waitFor();
+    await away(page);
+  },
+  "toast-task": async (page: Page) => {
+    await detail(page).getByRole("button", { name: "Task options", exact: true }).click();
+    await page.getByRole("menu", { name: "Task options" }).getByRole("menuitem", { name: "Delete" }).click();
+    await toastShown(page, "Task deleted");
+  },
+  "toast-subtask": async (page: Page) => {
+    await detail(page).getByRole("button", { name: "Subtask options", exact: true }).first().click();
+    await page.getByRole("menu", { name: "Task options" }).getByRole("menuitem", { name: "Delete" }).click();
+    await toastShown(page, "Subtask deleted");
+  },
+  "toast-comment": async (page: Page) => {
+    await activityTab(page);
+    await detail(page).getByRole("button", { name: "Comment options", exact: true }).first().click();
+    await page.getByRole("menuitem", { name: "Delete comment" }).click();
+    await toastShown(page, "Comment deleted");
+  },
+  "toast-link": async (page: Page) => {
+    await detail(page).getByRole("button", { name: "Link options", exact: true }).first().click();
+    await page.getByRole("menuitem", { name: "Delete" }).click();
+    await toastShown(page, "Link deleted");
+  },
+  "toast-note": async (page: Page) => {
+    await cardButton(page, "Note options");
+    await page.getByRole("menuitem", { name: "Delete note" }).click();
+    await toastShown(page, "Note deleted");
+  },
+} satisfies Record<string, (page: Page) => Promise<void>>;
+
 /** Settings → Team and roles → Teams. */
 async function settingsTeamsTab(page: Page) {
   await page.locator(".zt-settings-body").getByRole("tab", { name: /^Teams/ }).click();
@@ -389,6 +434,7 @@ export const ACTIONS: Record<NonNullable<Capture["action"]>, (page: Page) => Pro
   ...DETAIL_ACTIONS,
   ...FILE_ACTIONS,
   ...NOTE_ACTIONS,
+  ...TRASH_ACTIONS,
   // Phase 9: a Profile field edited, so the save bar shows.
   "settings-edit-name": async (page) => {
     const name = page.locator(".zt-settings-body").getByRole("textbox", { name: "Name" });

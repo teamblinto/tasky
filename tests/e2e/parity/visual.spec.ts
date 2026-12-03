@@ -42,7 +42,7 @@ for (const capture of CAPTURES) {
         await protoContext.close();
 
         // New app: seeded through the database, signed in with a real session.
-        if (capture.fixture) await loadAppFixture(capture.fixture);
+        if (capture.fixture) await loadAppFixture(capture.fixture, { mutates: !!capture.mutates });
         const appContext = await browser.newContext(captureContextOptions(capture, viewport));
         await signInApp(appContext, APP_URL, role);
         const appPage = await appContext.newPage();

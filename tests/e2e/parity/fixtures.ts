@@ -57,9 +57,10 @@ let loaded: Fixture | null = null;
 /**
  * Puts `fixture` into the new app's database (skipped when it's already
  * there, unless `force`: a script that changes data reloads it first).
+ * `mutates`: the caller is about to change it, so the next caller loads it again.
  */
-export async function loadAppFixture(fixture: Fixture, { force = false } = {}): Promise<void> {
-  if (loaded === fixture && !force) return;
+export async function loadAppFixture(fixture: Fixture, { force = false, mutates = false } = {}): Promise<void> {
+  if (loaded === fixture && !force && !mutates) return;
   const db = getDb();
   await db.delete(schema.workspaces).where(eq(schema.workspaces.id, SECOND_WORKSPACE.id));
   await deleteWorkspace(db, SEED_WORKSPACE_ID);
@@ -74,6 +75,6 @@ export async function loadAppFixture(fixture: Fixture, { force = false } = {}): 
     await db.insert(schema.workspaces).values({ ...SECOND_WORKSPACE, ownerId: seed.personas.owner, settings: { company: SECOND_WORKSPACE.name } });
     await db.insert(schema.memberships).values({ workspaceId: SECOND_WORKSPACE.id, email: "omar@example.com", userId: seed.personas.owner, role: "owner", status: "active" });
   }
-  loaded = fixture;
+  loaded = mutates ? null : fixture;
 }
 
