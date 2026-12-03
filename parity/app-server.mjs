@@ -25,6 +25,10 @@ const env = {
   NEXT_TELEMETRY_DISABLED: "1",
   TASKY_TEST_BUILD: test ? "1" : "",
   PORT: test ? process.env.APP_PORT || "3020" : process.env.PROD_PORT || "3300",
+  // Both servers share the E2E database; only the test build runs jobs. Otherwise the production
+  // build's daily jobs purge the frozen seed, and a repeat it makes is announced on its own bus,
+  // which the test build's browsers never hear (tests/e2e/live/jobs.spec.ts).
+  TASKY_JOBS: test ? "" : "off",
 };
 env.DATABASE_URL = process.env.E2E_DATABASE_URL || process.env.DATABASE_URL;
 // Auth for local E2E: throwaway values, not secrets. The test build serves

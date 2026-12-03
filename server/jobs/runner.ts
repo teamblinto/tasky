@@ -114,7 +114,10 @@ let running: Promise<void> | null = null;
 
 /** Starts the ticker (now, then every minute). A tick still running when the next is due is not doubled. */
 export function startJobs(): void {
-  if (timer || !getPool()) return;
+  // TASKY_JOBS=off: a process sharing another's database (the E2E harness's production build) leaves the jobs to it.
+  // A deployed host ignores it: purges and caps must not stop silently.
+  const off = process.env.TASKY_JOBS === "off" && process.env.TASKY_DEPLOYED !== "1";
+  if (timer || !getPool() || off) return;
   const tick = () => {
     if (!running) running = runJobs().finally(() => (running = null));
   };
