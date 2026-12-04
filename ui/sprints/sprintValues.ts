@@ -60,12 +60,12 @@ export function sprintValues(server: Snapshot, page: string, deps: SprintDeps): 
     create: (draft) => {
       if (!valid(draft)) return false;
       const id = createId();
-      run(sprintMutation("sprint.create", { id, name: draft.name, goal: draft.goal ?? "", start: draft.start, end: draft.end }));
+      run(sprintMutation("sprint.create", { id, name: draft.name, goal: draft.goal ?? "", start: draft.start, end: draft.end, excludedDays: draft.excludedDays ?? [] }));
       return id;
     },
     update: (id, draft) => {
       if (!valid(draft) || !data.sprints.some((s) => s.id === id)) return false;
-      run(sprintMutation("sprint.update", { id, name: draft.name, goal: draft.goal, start: draft.start, end: draft.end }));
+      run(sprintMutation("sprint.update", { id, name: draft.name, goal: draft.goal, start: draft.start, end: draft.end, excludedDays: draft.excludedDays }));
       return true;
     },
     remove: (id) => data.canManage && run(sprintMutation("sprint.delete", { id })),

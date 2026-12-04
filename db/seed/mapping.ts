@@ -293,9 +293,10 @@ export function seedToRows(seed: SeedFile, opts: { files?: boolean } = {}): { ro
   // Sprints.
   assertKnownKeys("sprints", state.sprints || {}, ["workspace"]);
   for (const s of state.sprints?.workspace || []) {
-    assertKnownKeys(`sprints[${s.id}]`, s, ["id", "name", "goal", "start", "end", "status", "createdAt", "createdBy", "startedAt", "doneAt", "doneStats"]);
+    assertKnownKeys(`sprints[${s.id}]`, s, ["id", "name", "goal", "start", "end", "excludedDays", "status", "createdAt", "createdBy", "startedAt", "doneAt", "doneStats"]);
     rows.sprints.push({
       id: s.id, workspaceId: wsId, name: s.name, goal: s.goal ?? "", start: emptyToNull(s.start), end: emptyToNull(s.end),
+      excludedDays: Array.isArray(s.excludedDays) ? s.excludedDays : [],
       status: s.status, startedAt: ms(s.startedAt), doneAt: ms(s.doneAt), doneStats: s.doneStats ?? null,
       createdBy: s.createdBy ?? null, createdAt: ms(s.createdAt),
     });
@@ -662,6 +663,7 @@ export function rowsToState(rows: Rows, currentUid: string): Obj {
           id: s.id, name: s.name, goal: s.goal, start: s.start ?? "", end: s.end ?? "", status: s.status,
           createdAt: t(s.createdAt), createdBy: s.createdBy ?? "",
         };
+        if (s.excludedDays?.length) out.excludedDays = s.excludedDays;
         if (s.startedAt) out.startedAt = t(s.startedAt);
         if (s.doneAt) out.doneAt = t(s.doneAt);
         if (s.doneStats) out.doneStats = s.doneStats;

@@ -1,7 +1,7 @@
 // /create-workspace (prototype app/create-workspace + CreateWorkspacePage):
 // approved creators only; anyone else goes home, the signed-out to /login.
 import type { Metadata } from "next";
-import { asc, and, eq } from "drizzle-orm";
+import { asc, and, eq, isNull } from "drizzle-orm";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getDb } from "@/db/client";
@@ -20,7 +20,7 @@ export default async function Page() {
     .select({ slug: workspaces.slug, name: workspaces.name })
     .from(memberships)
     .innerJoin(workspaces, eq(workspaces.id, memberships.workspaceId))
-    .where(and(eq(memberships.userId, user.id), eq(memberships.status, "active")))
+    .where(and(eq(memberships.userId, user.id), eq(memberships.status, "active"), isNull(workspaces.deletedAt)))
     .orderBy(asc(memberships.seq))
     .limit(1);
   return <CreateWorkspacePage email={user.email} photo={user.image ?? ""} back={back ?? null} />;

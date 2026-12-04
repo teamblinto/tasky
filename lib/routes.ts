@@ -17,6 +17,7 @@ export const RESERVED_SLUGS: ReadonlySet<string> = new Set([
   "signup",
   "no-access",
   "create-workspace",
+  "deleted-workspaces",
   "workspaces",
   "invite",
   "account",

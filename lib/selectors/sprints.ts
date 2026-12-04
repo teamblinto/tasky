@@ -27,8 +27,10 @@ import {
   workDaysBetween,
   workDaysOf,
   workEstimate,
+  normalizeExcluded,
   type DeptCount,
   type PlanLimits,
+  type SprintDraft,
   type SprintStatus,
 } from "../sprints.ts";
 import { parseDurationMinutes } from "../estimates.ts";
@@ -98,6 +100,9 @@ export type SprintRow = {
   goal: string;
   start: string;
   end: string;
+  /** Days left out of the sprint (no working day, no capacity). */
+  excludedDays: string[];
+  /** Working days, excluded days not counted. */
   days: number;
   status: SprintStatus;
   statusLabel: string;
@@ -137,9 +142,13 @@ export type SprintsData = {
   isOwner: boolean;
   datePrefs: DateFormatPrefs & { today: string };
   newDraft: () => { name: string; goal: string; start: string; days: number };
-  draftError: typeof sprintDraftError;
-  endFor: (start: string, days: number) => string;
-  daysFor: (start: string, end: string) => number;
+  draftError: (draft: SprintDraft) => string;
+  endFor: (start: string, days: number, excluded?: readonly string[]) => string;
+  daysFor: (start: string, end: string, excluded?: readonly string[]) => number;
+  /** Whether `iso` is a working day (Settings → Work schedule): only those can be excluded. */
+  isWorkDay: (iso: string) => boolean;
+  /** Excluded days kept for a draft's dates (normalizeExcluded). */
+  excludedFor: (days: readonly string[], start: string, end: string) => string[];
 };
 
 const initials = (name: string) =>
@@ -271,7 +280,8 @@ export function selectSprints(snap: Snapshot, today: string): SprintsData {
   const sprintRows: SprintRow[] = sprints.map((sp) => {
     const inSprint = scoped.filter((t) => t.sprintId === sp.id);
     const rows = inSprint.map(row).sort(byPlan);
-    const dates = workDates(sp.start, sp.end, wd);
+    const excludedDays = sp.excludedDays ?? [];
+    const dates = workDates(sp.start, sp.end, wd, excludedDays);
     const load = loadOf(inSprint, dates, sp.status === "done");
     const out = scoped.filter((t) => isOutOfSprint(t, sp, ids));
     const doneCount = rows.filter((r) => r.done).length;
@@ -329,7 +339,8 @@ export function selectSprints(snap: Snapshot, today: string): SprintsData {
       goal: sp.goal || "",
       start: sp.start,
       end: sp.end,
-      days: workDaysBetween(sp.start, sp.end, wd),
+      excludedDays,
+      days: dates.length,
       status: sp.status,
       statusLabel: st.label,
       statusBg: st.bg,
@@ -384,8 +395,10 @@ export function selectSprints(snap: Snapshot, today: string): SprintsData {
     isOwner: role === "owner",
     datePrefs: { ...prefs, today },
     newDraft: () => newSprintDraft(snap.sprints, settings, today),
-    draftError: sprintDraftError,
-    endFor: (start, days) => (isIso(start) ? endAfterWorkDays(start, Math.max(1, days || 1), wd) : ""),
-    daysFor: (start, end) => workDaysBetween(start, end, wd),
+    draftError: (draft) => sprintDraftError(draft, wd),
+    endFor: (start, days, excluded) => (isIso(start) ? endAfterWorkDays(start, Math.max(1, days || 1), wd, excluded) : ""),
+    daysFor: (start, end, excluded) => workDaysBetween(start, end, wd, excluded),
+    isWorkDay: (iso) => workDaysBetween(iso, iso, wd) === 1,
+    excludedFor: (days, start, end) => normalizeExcluded(days, start, end, wd),
   };
 }

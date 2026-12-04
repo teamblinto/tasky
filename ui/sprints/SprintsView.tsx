@@ -165,12 +165,17 @@ const longDate = (iso: string) =>
       })
     : "Pick a date";
 
-type DialogDraft = { name: string; goal?: string; start: string; end?: string; days?: number };
+type DialogDraft = { name: string; goal?: string; start: string; end?: string; days?: number; excludedDays?: string[] };
+
+/** A date as "Mon, Dec 21" (the excluded-day chips). */
+const chipDate = (iso: string) => new Date(iso + "T12:00:00Z").toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
 
 /**
- * New / edit sprint: name, start and end dates (calendar pickers).
- * Any goal saved earlier is kept as is. A new sprint's end
- * defaults to the length in Settings → Sprints; moving the start keeps the length.
+ * New / edit sprint: name, start and end dates (calendar pickers), and the
+ * working days to leave out (holidays, off-sites), which don't count toward
+ * the sprint's length, capacity or progress. Any goal saved earlier is kept
+ * as is. A new sprint's end defaults to the length in Settings → Sprints;
+ * moving the start keeps the length in working days.
  */
 export function SprintDialog({
   title,
@@ -178,6 +183,8 @@ export function SprintDialog({
   error,
   endFor,
   daysFor,
+  isWorkDay,
+  excludedFor,
   prefs,
   onSave,
   onClose,
@@ -186,8 +193,10 @@ export function SprintDialog({
   title: string;
   initial: DialogDraft;
   error: (draft: SprintDraft) => string;
-  endFor: (start: string, days: number) => string;
-  daysFor: (start: string, end: string) => number;
+  endFor: (start: string, days: number, excluded?: readonly string[]) => string;
+  daysFor: (start: string, end: string, excluded?: readonly string[]) => number;
+  isWorkDay: (iso: string) => boolean;
+  excludedFor: (days: readonly string[], start: string, end: string) => string[];
   prefs?: DateFormatPrefs & { today?: string };
   onSave: (draft: SprintDraft) => boolean;
   onClose: () => void;
@@ -195,24 +204,30 @@ export function SprintDialog({
 }) {
   const [form, setForm] = useState(() => ({
     ...initial,
+    excludedDays: initial.excludedDays ?? [],
     end: initial.end || endFor(initial.start, initial.days || 10),
   }));
   const [tried, setTried] = useState(false);
-  // Which calendar is open under the date fields: "start", "end" or null.
-  const [picker, setPicker] = useState<"start" | "end" | null>(null);
+  // Which calendar is open under the date fields: "start", "end", "exclude" or null.
+  const [picker, setPicker] = useState<"start" | "end" | "exclude" | null>(null);
   const draft = form;
-  const days = daysFor(form.start, form.end);
+  const excluded = form.excludedDays;
+  const days = daysFor(form.start, form.end, excluded);
   const msg = error(draft);
   const set = (k: "name") => (ev: { target: { value: string } }) => setForm({ ...form, [k]: ev.target.value });
   const pickStart = (start: string) => {
-    // Keep the sprint's length in working days when the start moves.
-    setForm({ ...form, start, end: endFor(start, Math.max(1, days || 10)) });
+    // Keep the sprint's length in working days when the start moves; excluded days outside the new dates go.
+    const end = endFor(start, Math.max(1, days || 10), excluded);
+    setForm({ ...form, start, end, excludedDays: excludedFor(excluded, start, end) });
     setPicker(null);
   };
   const pickEnd = (end: string) => {
-    setForm({ ...form, end });
+    setForm({ ...form, end, excludedDays: excludedFor(excluded, form.start, end) });
     setPicker(null);
   };
+  // Picking a day excludes it, picking it again brings it back; the calendar stays open for more.
+  const toggleExcluded = (iso: string) =>
+    setForm({ ...form, excludedDays: excluded.includes(iso) ? excluded.filter((d) => d !== iso) : excludedFor([...excluded, iso], form.start, form.end) });
   const dateBtn = (which: "start" | "end") => (
     <button
       type="button"
@@ -228,7 +243,7 @@ export function SprintDialog({
   const save = (ev: FormEvent) => {
     ev.preventDefault();
     setTried(true);
-    if (!msg && onSave({ name: draft.name, goal: draft.goal || "", start: draft.start, end: draft.end })) onClose();
+    if (!msg && onSave({ name: draft.name, goal: draft.goal || "", start: draft.start, end: draft.end, excludedDays: excludedFor(excluded, draft.start, draft.end) })) onClose();
   };
   const field = "w-full box-border h-[36px] rounded-[8px] border border-solid border-[#D1D5DB] bg-white px-[10px] font-sans text-[14px] text-[#111827]";
   return (
@@ -256,11 +271,55 @@ export function SprintDialog({
             {dateBtn("end")}
           </div>
         </div>
-        {picker && (
+        {(picker === "start" || picker === "end") && (
           <div className="-mt-[4px] rounded-[10px] border border-solid border-[#E5E7EB]">
             <CalendarGrid key={picker} value={form[picker]} today={prefs?.today} prefs={prefs} min={picker === "end" ? form.start : undefined} onPick={picker === "start" ? pickStart : pickEnd} />
           </div>
         )}
+        <div className="flex flex-col gap-[6px] text-[13px] font-medium text-[#374151]">
+          <div className="flex items-center justify-between gap-[8px]">
+            <span id="sprint-excluded-label">Excluded days</span>
+            <span className="text-[12px] font-normal text-[#6B7280] tabular-nums" aria-live="polite">
+              {days} working {days === 1 ? "day" : "days"}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-[6px]" role="group" aria-labelledby="sprint-excluded-label">
+            {excluded.map((d) => (
+              <span key={d} className="inline-flex h-[28px] items-center gap-[2px] rounded-[14px] bg-[#F3F4F6] pl-[10px] pr-[4px] text-[12px] font-medium text-[#374151]">
+                {chipDate(d)}
+                <button
+                  type="button"
+                  className="zt-icon flex h-[20px] w-[20px] cursor-pointer items-center justify-center rounded-[10px] border-0 bg-transparent p-0 text-[#6B7280]"
+                  aria-label={"Count " + longDate(d) + " again"}
+                  onClick={() => toggleExcluded(d)}
+                >
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
+                    <path d="M6 6l12 12M18 6 6 18" />
+                  </svg>
+                </button>
+              </span>
+            ))}
+            <button type="button" className={btn + " h-[28px]"} aria-expanded={picker === "exclude"} onClick={() => setPicker(picker === "exclude" ? null : "exclude")}>
+              {picker === "exclude" ? "Done" : "Exclude a day"}
+            </button>
+          </div>
+          {picker === "exclude" ? (
+            <div className="rounded-[10px] border border-solid border-[#E5E7EB]">
+              <CalendarGrid
+                today={prefs?.today}
+                prefs={prefs}
+                month={form.start}
+                min={form.start}
+                max={form.end}
+                disabled={(iso) => !isWorkDay(iso)}
+                marked={excluded}
+                onPick={toggleExcluded}
+              />
+            </div>
+          ) : (
+            <span className="text-[12px] font-normal leading-[17px] text-[#6B7280]">Holidays or off-site days. They don’t count toward the sprint’s length, capacity or progress.</span>
+          )}
+        </div>
         {tried && msg && (
           <p className="m-0 text-[13px] text-[#B91C1C]" role="alert">
             {msg}

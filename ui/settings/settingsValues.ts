@@ -14,6 +14,7 @@ import { currentOf, editDraft, isDraftTab, saveError, saveMutation, savedOf, sho
 import type { ApiVals } from "./ApiTokensSection";
 import type { ImportsVals } from "./ImportsSection";
 import type { TrashVals } from "./TrashSection";
+import type { LifecycleVals } from "./WorkspaceLifecycle";
 import { seg, sw, workspaceValues } from "./workspaceValues";
 
 type Tab = { id: SettingsTab; label: string; currentStr: "page" | "false"; bg: string; fg: string; weight: number; pick: () => void };
@@ -232,6 +233,16 @@ export function settingsValues(server: Snapshot, ui: UiState, deps: SettingsDeps
     imports: { slug: server.workspace.slug, prefs: personalOf(server.membership.profile), server } satisfies ImportsVals,
     isApi: tab === "api",
     api: { slug: server.workspace.slug, prefs: personalOf(server.membership.profile) } satisfies ApiVals,
+    // Danger zone (General) and Transfer ownership (Team and roles): the owner's.
+    lifecycle: {
+      isOwner: role === "owner",
+      slug: server.workspace.slug,
+      name: server.workspace.company || server.workspace.name,
+      candidates: server.people
+        .filter((p) => p.id !== server.me.id && (p.role === "manager" || p.role === "member") && !!p.email)
+        .map((p) => ({ id: p.email!, name: p.name ? `${p.name} · ${p.email}` : p.email! }))
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    } satisfies LifecycleVals,
     // Profile.
     av,
     name: profile.name,

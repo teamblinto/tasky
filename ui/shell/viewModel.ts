@@ -133,6 +133,8 @@ export type CtDraft = {
   repeat: Record<string, unknown> | null;
   links: { url: string; title: string }[];
   blockNote: string;
+  /** An open sprint to create it in, or "" (none). */
+  sprintId: string;
   /** The task's id once created (R3): its description's images upload under it before then. */
   id: string;
   /** Files to attach once the task is created (differences.md #19). */

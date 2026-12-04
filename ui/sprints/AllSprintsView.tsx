@@ -11,6 +11,7 @@
 // backlog. Markup, class strings, copy and ARIA are the prototype's.
 import { Fragment, useState, type ReactNode } from "react";
 import { plannedLevel, type PlanLimits } from "@/lib/sprints";
+import { formatDate } from "@/lib/dateFormat";
 import type { PersonLoad, SprintPerson } from "@/lib/selectors/sprints";
 import { Avatar, Check, CompleteDialog, ConfirmDelete, hoursLabel, Icon, menuOpt, menuTitle, popover, primary, btn, SprintDialog, SprintMenu, TaskRow, toolbarBtn, toolbarStyle, useDismiss } from "./SprintsView";
 import { PRIORITY_COLOR, SprintTaskTable, statusChip } from "./SprintTaskTable";
@@ -897,6 +898,10 @@ export function AllSprintsView({ asp }: { asp: Asp }) {
                       ? `${done} of your ${rows.length} ${rows.length === 1 ? "task" : "tasks"} done`
                       : `${done} of ${rows.length} done`}
                 </span>
+                <span data-tip={sprint.excludedDays.length ? "Excluded: " + sprint.excludedDays.map((d) => formatDate(d, asp.datePrefs)).join(", ") : undefined}>
+                  {sprint.rangeLabel} · {daysLabel(sprint.days)}
+                  {sprint.excludedDays.length > 0 && ` (${sprint.excludedDays.length} excluded)`}
+                </span>
               </div>
             </div>
             <div className="flex items-center gap-[8px] shrink-0">
@@ -980,6 +985,8 @@ export function AllSprintsView({ asp }: { asp: Asp }) {
           error={asp.draftError}
           endFor={asp.endFor}
           daysFor={asp.daysFor}
+          isWorkDay={asp.isWorkDay}
+          excludedFor={asp.excludedFor}
           prefs={asp.datePrefs}
           onSave={(d) => {
             // `create` returns the new sprint's id: show it.
@@ -994,10 +1001,12 @@ export function AllSprintsView({ asp }: { asp: Asp }) {
         <SprintDialog
           title={`Edit ${editing.name}`}
           saveLabel="Save"
-          initial={{ name: editing.name, goal: editing.goal, start: editing.start, end: editing.end }}
+          initial={{ name: editing.name, goal: editing.goal, start: editing.start, end: editing.end, excludedDays: editing.excludedDays }}
           error={asp.draftError}
           endFor={asp.endFor}
           daysFor={asp.daysFor}
+          isWorkDay={asp.isWorkDay}
+          excludedFor={asp.excludedFor}
           prefs={asp.datePrefs}
           onSave={(d) => asp.update(editing.id, d)}
           onClose={close}

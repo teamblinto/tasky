@@ -319,7 +319,7 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?
     .select({ slug: schema.workspaces.slug, name: schema.workspaces.name, settings: schema.workspaces.settings, role: schema.memberships.role })
     .from(schema.memberships)
     .innerJoin(schema.workspaces, eq(schema.workspaces.id, schema.memberships.workspaceId))
-    .where(and(eq(schema.memberships.userId, ctx.userId), eq(schema.memberships.status, "active")))
+    .where(and(eq(schema.memberships.userId, ctx.userId), eq(schema.memberships.status, "active"), isNull(schema.workspaces.deletedAt)))
     .orderBy(asc(schema.workspaces.createdAt));
   const companyOf = (settings: unknown) => {
     const company = (settings as { company?: unknown } | null)?.company;

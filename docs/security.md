@@ -45,7 +45,7 @@ Principles:
 | **Guest** (client, intern, part-timer) | A session and access to shared projects only (`P:131-136`) | Read other clients' projects and the team's emails, escalate role, open doc names it was never given, edit outside shared projects, spoof presence |
 | **Member** | All projects not taken off (`P:131-136`) | Read others' personal notes, inbox and drafts, edit or delete others' comments and time, purge others' trash, connect read-write where only reading is allowed |
 | **Manager** | Team and share management (`P:73-85`) | Demote or remove other managers (`TMB:9671-9687`), bulk-purge trash, bulk export, reach projects they were taken off |
-| **Owner** | Everything | Main risk is account takeover. Ownership cannot be transferred (decision D6) |
+| **Owner** | Everything | Main risk is account takeover. Deleting the workspace and transferring ownership need the link name typed back and a sign-in in the last 10 minutes (`server/workspaces.ts`; D6) |
 | **Ex-member** | A session cookie, an open WebSocket, API tokens, an exported CSV, a bookmarked note link | Keep reading or typing after removal or demotion |
 | **Malicious tab** | Script in a page or tab the victim has open (XSS in Tasky, or a cross-site page) | XSS through rich text or Yjs content, then ride the session over HTTP and WebSocket; CSWSH; push oversized or malformed Yjs updates; spoof awareness |
 
@@ -176,6 +176,8 @@ The task's project is resolved **by `project_id` only** (F11). Comments, reactio
 | Settings: company, billable default | ✓ | — | — | — | `P:76-77` |
 | Settings: tasks, departments, work schedule, sprint rules | ✓ | ✓ | — | — | `P:78-79`, `routes.js:309` |
 | Settings: team list (invite, role, remove) | ✓ | ✓ (**decide** for manager rows, F13) | — | — | `P:74-75`, `TMB:9671-9687` |
+| Workspace: delete (soft, 30 days), transfer ownership | ✓ (typed link name + re-auth) | — | — | — | new: `server/workspaces.ts`. Transfer goes to an active manager or member; the former owner becomes a manager |
+| Workspace: restore a deleted one | ✓ (its recorded owner, within 30 days) | — | — | — | account-scoped; others get 404 |
 | Settings: profile, notifications, preferences | own | own | own | own | `TM:816-837` |
 | Imports / exports | ✓ | ✓ | — | — | `TM:822-826`, `routes.js:309` |
 | API tokens: create, list, revoke | own | own | own | — | `integrations.js:360`, `routes.js:311` |
@@ -587,7 +589,7 @@ Until each is decided, the server enforces the prototype's behaviour, **except**
    - Should a note tagged with a project be limited to that project's members?
 4. **D4 Read-only task descriptions:** is there any role or case that sees a task but must not edit its description? The prototype computes `readOnly` (`TM:2028`), but scoped data never contains such tasks.
 5. **D5 HRMS days off and sprint stats:** who sees others' days off? `doneStats` owner-only?
-6. **D6 Ownership transfer** and what happens when the owner leaves.
+6. **D6 Ownership transfer** and what happens when the owner leaves. *Decided:* the owner can transfer to an active manager or member (Settings → Team and roles) and stays on as a manager; the owner still can't be removed or demoted by anyone else.
 7. **D7 API token default expiry:** keep "never" (prototype) or change to 90 days (recommended; changes the dialog default).
 8. **D8 Staff domain:** require a Google Workspace `hd` for members and managers? Gmail-only for guests?
 9. **D9 Retention and lifetimes:** session length (7 days sliding proposed), audit log (1 year), departed users' data, exports.

@@ -12,7 +12,7 @@ import { and, asc, eq, ne } from "drizzle-orm";
 import type { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { SPRINT_SCHEMAS, type SprintResult } from "../lib/sprintMutations.ts";
-import { completeSprint, OUT_OF_SPRINT, ownDayMinutes, sprintDraftError, type DoneStats, type Sprint } from "../lib/sprints.ts";
+import { completeSprint, normalizeExcluded, OUT_OF_SPRINT, ownDayMinutes, sprintDraftError, workDaysOf, type DoneStats, type Sprint } from "../lib/sprints.ts";
 import { wsSettingsOf, type WsSettings } from "../lib/settings.ts";
 import { withOutOfSprint } from "../lib/tasks.ts";
 import type { AppEvent, Route } from "./events.ts";
@@ -42,6 +42,7 @@ export async function loadSprints(db: Db, ctx: Pick<MemberCtx, "workspaceId" | "
     status: r.status,
     start: r.start ?? "",
     end: r.end ?? "",
+    excludedDays: r.excludedDays ?? [],
     createdAt: r.createdAt.getTime(),
     ...(stats ? { doneStats: (r.doneStats as DoneStats | null) ?? null } : {}),
   }));
@@ -81,6 +82,12 @@ async function lockSprints(tx: Tx, ctx: MemberCtx) {
   return tx.select().from(schema.sprints).where(eq(schema.sprints.workspaceId, ctx.workspaceId)).for("update");
 }
 
+/** The Work schedule's working days (Settings → Work schedule), for excluded days and draft checks. */
+async function workDaysIn(tx: Tx, ctx: MemberCtx): Promise<number[]> {
+  const [ws] = await tx.select({ settings: schema.workspaces.settings }).from(schema.workspaces).where(eq(schema.workspaces.id, ctx.workspaceId));
+  return workDaysOf(wsSettingsOf(ws?.settings));
+}
+
 async function findSprint(tx: Tx, ctx: MemberCtx, id: string) {
   const [row] = await tx.select().from(schema.sprints).where(and(eq(schema.sprints.id, id), eq(schema.sprints.workspaceId, ctx.workspaceId)));
   if (!row) throw notFound();
@@ -108,7 +115,9 @@ const sprintCreate = defineMutation({
   schema: SPRINT_SCHEMAS["sprint.create"],
   run: async ({ ctx, input, tx, emit }): Promise<SprintResult> => {
     allowSprints(ctx);
-    if (sprintDraftError(input)) throw invalid();
+    const wd = await workDaysIn(tx, ctx);
+    const excludedDays = normalizeExcluded(input.excludedDays, input.start, input.end, wd);
+    if (sprintDraftError({ ...input, excludedDays }, wd)) throw invalid();
     await tx.insert(schema.sprints).values({
       id: input.id,
       workspaceId: ctx.workspaceId,
@@ -116,6 +125,7 @@ const sprintCreate = defineMutation({
       goal: (input.goal ?? "").trim(),
       start: input.start,
       end: input.end,
+      excludedDays,
       status: "planned",
       createdBy: ctx.userId,
     });
@@ -124,18 +134,25 @@ const sprintCreate = defineMutation({
   },
 });
 
-/** Edit sprint: name, goal and dates only (sprints.js update). Emits: sprint upd. */
+/**
+ * Edit sprint: name, goal, dates and excluded days (sprints.js update).
+ * Excluded days left out of the input stay as saved, trimmed to the new
+ * dates. A completed sprint's days can still change; its record doesn't.
+ * Emits: sprint upd.
+ */
 const sprintUpdate = defineMutation({
   name: "sprint.update",
   scope: "workspace",
   schema: SPRINT_SCHEMAS["sprint.update"],
   run: async ({ ctx, input, tx, emit }): Promise<SprintResult> => {
     allowSprints(ctx);
-    await findSprint(tx, ctx, input.id);
-    if (sprintDraftError(input)) throw invalid();
+    const sp = await findSprint(tx, ctx, input.id);
+    const wd = await workDaysIn(tx, ctx);
+    const excludedDays = normalizeExcluded(input.excludedDays ?? sp.excludedDays, input.start, input.end, wd);
+    if (sprintDraftError({ ...input, excludedDays }, wd)) throw invalid();
     await tx
       .update(schema.sprints)
-      .set({ name: input.name.trim(), start: input.start, end: input.end, ...(input.goal !== undefined ? { goal: input.goal.trim() } : {}) })
+      .set({ name: input.name.trim(), start: input.start, end: input.end, excludedDays, ...(input.goal !== undefined ? { goal: input.goal.trim() } : {}) })
       .where(eq(schema.sprints.id, input.id));
     emit(ev("sprint", input.id, "upd"), "workspace");
     return result(tx, ctx, null, []);
@@ -199,7 +216,7 @@ const sprintComplete = defineMutation({
     if (!rows.some((s) => s.id === input.id)) throw notFound();
     const w = await loadWorld(tx, ctx);
     const [ws] = await tx.select({ settings: schema.workspaces.settings }).from(schema.workspaces).where(eq(schema.workspaces.id, ctx.workspaceId));
-    const list: Sprint[] = rows.map((r) => ({ id: r.id, name: r.name, goal: r.goal, status: r.status, start: r.start ?? "", end: r.end ?? "", createdAt: r.createdAt.getTime() }));
+    const list: Sprint[] = rows.map((r) => ({ id: r.id, name: r.name, goal: r.goal, status: r.status, start: r.start ?? "", end: r.end ?? "", excludedDays: r.excludedDays ?? [], createdAt: r.createdAt.getTime() }));
     const all = await loadTasks(tx, ctx.workspaceId, w.data.projects.map((p) => p.id));
     const now = new Date();
     const done = completeSprint(list, all, input.id, input.moveTo, { today: todayIn(w.timezone, now), settings: wsSettingsOf(ws?.settings), newId: input.newId, now: now.getTime() });

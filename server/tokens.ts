@@ -21,6 +21,12 @@ import { HttpError, type MemberCtx } from "./policy.ts";
 export const REAUTH_MS = 10 * 60_000;
 const DAY = 86_400_000;
 
+/** Refuses ("reauth_required") unless this session signed in within REAUTH_MS: token creation, deleting or handing over a workspace. */
+export async function requireRecentSignIn(headers: Headers): Promise<void> {
+  const session = await getAuth().api.getSession({ headers });
+  if (!session || Date.now() - new Date(session.session.createdAt).getTime() > REAUTH_MS) throw new HttpError(403, "reauth_required");
+}
+
 async function audit(tx: Tx, ctx: MemberCtx, action: string, targetType: string, targetId: string, details: Record<string, unknown>) {
   await tx.insert(schema.auditLog).values({ id: createId(), workspaceId: ctx.workspaceId, actorId: ctx.userId, via: "session", action, targetType, targetId, details });
 }
@@ -57,8 +63,7 @@ const tokenCreate = defineMutation({
     .strict(),
   run: async ({ ctx, input, tx, headers }) => {
     if (ctx.role === "guest") throw new HttpError(403, "forbidden");
-    const session = await getAuth().api.getSession({ headers });
-    if (!session || Date.now() - new Date(session.session.createdAt).getTime() > REAUTH_MS) throw new HttpError(403, "reauth_required");
+    await requireRecentSignIn(headers);
     // One create at a time per person, so two can't both pass the limit.
     await tx
       .select({ one: sql`1` })

@@ -211,6 +211,23 @@ describe("optimistic applies (lib/taskMutations.ts)", () => {
     expect(s.tasks.abcdefghij).toMatchObject({ name: "New", status: "todo", projectId: "p2" });
     expect(s.projectStats.p2.tasks).toBe(1);
   });
+  it("create can put the task in an open sprint, never a done or unknown one", () => {
+    const sprints = [
+      { id: "s-open", name: "Open", goal: "", status: "planned", start: "2026-12-07", end: "2026-12-18", createdAt: 1 },
+      { id: "s-done", name: "Done", goal: "", status: "done", start: "2026-11-01", end: "2026-11-14", createdAt: 0 },
+    ] as Snapshot["sprints"];
+    const base = snap([], { sprints });
+    const args = {
+      id: "abcdefghij", projectId: "p1", parent: "", name: "New", status: "todo", priority: "Normal" as const, assignee: "me", pm: "me",
+      dept: "", due: "", start: "", startTime: "", time: "", estimate: {}, repeat: null, descHtml: "", links: [],
+    };
+    expect(TASK_APPLY["task.create"](base, { ...args, sprintId: "s-open" }).tasks.abcdefghij).toMatchObject({ sprintId: "s-open", outOfSprint: "" });
+    expect(TASK_APPLY["task.create"](base, { ...args, sprintId: "" }).tasks.abcdefghij.sprintId).toBe("");
+    expect(TASK_APPLY["task.create"](base, args).tasks.abcdefghij.sprintId).toBe("");
+    expect(TASK_APPLY["task.create"](base, { ...args, sprintId: "s-done" })).toBe(base);
+    expect(TASK_APPLY["task.create"](base, { ...args, sprintId: "nosuchspr1" })).toBe(base);
+    expect(TASK_SCHEMAS["task.create"].safeParse({ ...args, sprintId: "s-open" }).success).toBe(true);
+  });
   it("update undoes a status the project doesn't have", () => {
     const s = TASK_APPLY["task.update"](snap([task("a", { projectId: "p2" })]), { id: "a", patch: { status: "review" } });
     expect(s.tasks.a.status).toBe("todo");

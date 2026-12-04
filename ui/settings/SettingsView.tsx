@@ -5,6 +5,7 @@
 // floating save bar. Markup and classes are the prototype's; values come
 // from settingsValues.ts. Profile adds a picture upload (differences.md #44).
 // The workspace tabs are WorkspaceTabs.tsx, their menus SettingsMenus.tsx.
+import Link from "next/link";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { InfoTip } from "@/ui/InfoTip";
 import { ApiTokensSection } from "./ApiTokensSection";
@@ -12,6 +13,7 @@ import { ImportsSection } from "./ImportsSection";
 import type { SettingsVals } from "./settingsValues";
 import { TrashSection } from "./TrashSection";
 import { CompanyTab, DeptsTab, SprintsTab, TasksTab, TeamTab, WorkTab } from "./WorkspaceTabs";
+import { DangerZoneSection, TransferOwnershipSection } from "./WorkspaceLifecycle";
 
 const NAV_ITEMS: [string, string][] = [
   ["mytasks", "My Tasks"],
@@ -397,6 +399,13 @@ function WorkspacesTab({ sg }: { sg: SettingsVals }) {
           )}
         </div>
       ))}
+      <div className="border-0 border-t border-solid border-[#f3f4f6] px-[24px] py-[12px] text-[12px] text-[#6b7280]">
+        Deleted a workspace you own? Restore it within 30 days from{" "}
+        <Link className="text-[#0060AD]" href="/deleted-workspaces">
+          Deleted workspaces
+        </Link>
+        .
+      </div>
     </section>
   );
 }
@@ -433,8 +442,10 @@ export function SettingsView({ sg, signOut }: { sg: SettingsVals; signOut: () =>
         {sg.isTasks && <TasksTab sg={sg} />}
         {sg.isWork && <WorkTab sg={sg} />}
         {sg.isCompany && <CompanyTab sg={sg} />}
+        {sg.isCompany && <DangerZoneSection v={sg.lifecycle} />}
         {sg.isDepts && <DeptsTab sg={sg} />}
         {sg.isTeam && <TeamTab sg={sg} />}
+        {sg.isTeam && <TransferOwnershipSection v={sg.lifecycle} />}
         {sg.isSprints && <SprintsTab sg={sg} />}
         {sg.isTrash && <TrashSection t={sg.trash} />}
         {sg.isImports && <ImportsSection im={sg.imports} />}
