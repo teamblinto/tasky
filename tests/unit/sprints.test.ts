@@ -167,3 +167,58 @@ describe("excluded days", () => {
     expect(data.isWorkDay("2026-12-05")).toBe(false);
   });
 });
+
+describe("the Sprints page shows estimates with break time, as task lists do", () => {
+  // 9:00–18:00 with a 1h break: 20m of work is saved as 22m 30s.
+  const wd = [1, 2, 3, 4, 5];
+  const settings = { workDays: wd, workStart: "09:00", workEnd: "18:00", breakStart: "13:00", breakEnd: "14:00", breakDuration: "1h" };
+  const task = (id: string, over: Partial<Task>): Task =>
+    ({ id, projectId: "p", parent: "", name: id, status: "todo", priority: "Normal", assignee: "u1", pm: "", dept: "", due: "2026-12-01", start: "", startTime: "", time: "", estimate: {}, repeat: null, sprintId: "s1", outOfSprint: "", outcome: null, completedAt: "", ...over }) as Task;
+  const snapOf = (tasks: Task[], ownMinutes: number | null = null) =>
+    ({
+      me: { id: "u1" },
+      membership: { role: "owner", profile: {} },
+      wsSettings: settings,
+      workspace: { statuses: null },
+      spaces: [],
+      folders: [],
+      projects: [{ id: "p", name: "P", spaceId: "s", folderId: null }],
+      people: [
+        { id: "u1", name: "Omar", image: null, role: "owner" },
+        { id: "u2", name: "Amina", image: null, role: "manager" },
+      ],
+      sprintTime: { daysOff: {}, ownMinutes: { u1: ownMinutes, u2: null } },
+      tasks: Object.fromEntries(tasks.map((t) => [t.id, t])),
+      sprints: [{ id: "s1", name: "Sprint 1", goal: "", status: "active", start: "2026-11-30", end: "2026-12-04", excludedDays: [], createdAt: 1 }],
+    }) as unknown as Snapshot;
+  const saved20m = { estimate: "22m 30s", estimateDays: { "2026-12-01": 22.5 }, estimateWork: 20, estimateWorkDays: { "2026-12-01": 20 } };
+
+  it("a task's estimate is the break-adjusted one, as in its details", () => {
+    const row = selectSprints(snapOf([task("a", { estimate: saved20m })]), "2026-11-30").sprints[0];
+    expect(row.tasks[0]).toMatchObject({ estimate: 22.5, estLabel: "22m 30s" });
+    expect(row.estLabel).toBe("23m"); // the sprint's total, to the minute
+  });
+
+  it("a label-only estimate counts as shown", () => {
+    const row = selectSprints(snapOf([task("a", { estimate: { estimate: "2h 15m" } })]), "2026-11-30").sprints[0];
+    expect(row.tasks[0]).toMatchObject({ estimate: 135, estLabel: "2h 15m" });
+  });
+
+  it("planned is the sum of the task estimates; capacity is the whole schedule day, so the percentage is unchanged", () => {
+    // 8h of work a day for 5 days = 40h of work = 45h with breaks; 36h of work planned = 40h 30m with breaks: 90%.
+    const est = { estimate: "40h 30m", estimateDays: { "2026-12-01": 2430 }, estimateWork: 2160 };
+    const p = selectSprints(snapOf([task("a", { estimate: est })]), "2026-11-30").sprints[0].load.find((x) => x.uid === "u1")!;
+    expect(p).toMatchObject({ planned: 2430, plannedLabel: "40h 30m", capacity: 5 * 540, capLabel: "45h", pct: 90 });
+  });
+
+  it("own hours a day get the same break share", () => {
+    const p = selectSprints(snapOf([], 240), "2026-11-30").sprints[0].load.find((x) => x.uid === "u1")!;
+    expect(p.capacity).toBe(5 * 270); // 4h of work = 4h 30m with breaks
+  });
+
+  it("a manager's own time gets the break share of the task's due date", () => {
+    const data = selectSprints(snapOf([task("a", { pm: "u2", pmEstimate: "2h", estimate: saved20m })]), "2026-11-30");
+    expect(data.sprints[0].tasks[0].pmEstimate).toBe(135);
+    expect(data.sprints[0].load.find((x) => x.uid === "u2")!.planned).toBe(135);
+  });
+});

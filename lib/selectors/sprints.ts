@@ -5,6 +5,7 @@
 // Pure data over the client's snapshot; ui/sprints/sprintValues.ts adds the
 // handlers.
 import { formatDate, formatDateRange, type DateFormatPrefs } from "../dateFormat.ts";
+import { formatDuration } from "../estimates.ts";
 import { personalOf, workScheduleOf } from "../settings.ts";
 import {
   addDays,
@@ -26,14 +27,14 @@ import {
   workDates,
   workDaysBetween,
   workDaysOf,
-  workEstimate,
+  taskEstimate,
+  managerEstimate,
   normalizeExcluded,
   type DeptCount,
   type PlanLimits,
   type SprintDraft,
   type SprintStatus,
 } from "../sprints.ts";
-import { parseDurationMinutes } from "../estimates.ts";
 import { projectStatuses, type Task } from "../tasks.ts";
 import type { Snapshot } from "../../server/snapshot.ts";
 
@@ -191,7 +192,7 @@ export function selectSprints(snap: Snapshot, today: string): SprintsData {
   const row = (task: Task): SprintTaskRow => {
     const st = statusOf(task.projectId, task.status);
     const parent = task.parent ? tasks[task.parent] : undefined;
-    const est = workEstimate(task);
+    const est = taskEstimate(task);
     const pmOther = !!task.pm && task.pm !== task.assignee;
     return {
       id: task.id,
@@ -206,14 +207,15 @@ export function selectSprints(snap: Snapshot, today: string): SprintsData {
       dept: task.dept || "",
       assignee: personOf(task.assignee),
       estimate: est,
-      estLabel: est ? hoursOf(est) : "",
+      // Exactly as the task's details show it ("22m 30s"); totals are rounded to the minute (hoursOf).
+      estLabel: formatDuration(est),
       due: task.due ? formatDate(task.due, prefs) : "",
       dueIso: task.due || "",
       // As the task lists show it: "Today", "Tomorrow" or the date (without the time).
       dueLabel: task.due ? (task.due === today ? "Today" : task.due === addDays(today, 1) ? "Tomorrow" : formatDate(task.due, prefs)) : "",
       status: task.status || "todo",
       pmUid: pmOther ? task.pm : "",
-      pmEstimate: pmOther ? parseDurationMinutes(task.pmEstimate) : 0,
+      pmEstimate: pmOther ? managerEstimate(task, work, today) : 0,
       overdue: !!task.due && task.due < today && task.status !== "done",
       sprintId: task.sprintId && ids.has(task.sprintId) ? task.sprintId : "",
       // Anyone who can open a task edits it (security.md §5 "Task: edit … sprint": proj).
@@ -238,13 +240,13 @@ export function selectSprints(snap: Snapshot, today: string): SprintsData {
     };
     for (const task of entries) {
       if (task.assignee) {
-        add(task.assignee, "planned", workEstimate(task));
-        if (task.status === "done") add(task.assignee, "completed", workEstimate(task));
+        add(task.assignee, "planned", taskEstimate(task));
+        if (task.status === "done") add(task.assignee, "completed", taskEstimate(task));
         add(task.assignee, "tasks", 1);
       }
       if (task.pm && task.pm !== task.assignee) {
-        add(task.pm, "planned", parseDurationMinutes(task.pmEstimate));
-        if (task.status === "done") add(task.pm, "completed", parseDurationMinutes(task.pmEstimate));
+        add(task.pm, "planned", managerEstimate(task, work, today));
+        if (task.status === "done") add(task.pm, "completed", managerEstimate(task, work, today));
       }
     }
     return [...loadBy.entries()]

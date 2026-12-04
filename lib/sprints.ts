@@ -3,7 +3,7 @@
 // capacity formulas, out-of-sprint work, outcomes and what completing a
 // sprint records and moves. Pure: the client's selectors and optimistic
 // applies and the server's mutations run the same code.
-import { breakMinutesFor, formatDuration, parseDurationMinutes, workdayMinutes, type WorkSchedule } from "./estimates.ts";
+import { breakMinutesFor, estimateMinutes, formatDuration, parseDurationMinutes, workdayMinutes, workToTotalMinutes, type EstimateFields, type WorkSchedule } from "./estimates.ts";
 import { dayMinutes, validPlanLimits, validSprintDays } from "./settings.ts";
 import { inSprintDates, type Task } from "./tasks.ts";
 
@@ -121,8 +121,10 @@ export const fullTimeMinutes = (w: WorkSchedule, wd: number) => Math.max(0, work
 
 /**
  * One person's time in a sprint (`dates`: its working days): the days they're
- * available (days off taken out) and their working minutes on them
- * (sprintRules.js personTime). `own`: their ownDayMinutes.
+ * available (days off taken out) and their minutes on them, with each day's
+ * proportional break time added as task estimates have it (so a full day is
+ * the whole Work schedule day), keeping planned against capacity in the same
+ * units (sprintRules.js personTime). `own`: their ownDayMinutes.
  */
 export function personTime(w: WorkSchedule, own: number | null, daysOff: readonly string[] | undefined, dates: readonly string[]): { days: number; mins: number } {
   const off = new Set(daysOff ?? []);
@@ -131,7 +133,7 @@ export function personTime(w: WorkSchedule, own: number | null, daysOff: readonl
   for (const d of dates) {
     if (off.has(d)) continue;
     days += 1;
-    mins += own ?? fullTimeMinutes(w, weekday(d));
+    mins += workToTotalMinutes(own ?? fullTimeMinutes(w, weekday(d)), w, d);
   }
   return { days, mins };
 }
@@ -180,10 +182,15 @@ export function sprintsOf<T extends Pick<Sprint, "status" | "start" | "end" | "c
 
 type SprintTask = Pick<Task, "parent" | "sprintId" | "outOfSprint" | "status" | "start" | "due" | "assignee" | "dept" | "name" | "outcome">;
 
-/** A task's estimate in minutes of work, without the break share (sprints.js workEstimate). */
-export function workEstimate(task: Pick<Task, "estimate">): number {
-  const e = task.estimate ?? {};
-  return typeof e.estimateWork === "number" ? e.estimateWork : parseDurationMinutes(e.estimate);
+/** A task's estimate in minutes with its proportional break time, as task lists and details show it. */
+export function taskEstimate(task: Pick<Task, "estimate">): number {
+  return estimateMinutes((task.estimate ?? {}) as EstimateFields);
+}
+
+/** A manager's own time on a task (entered as working time) with the due date's (else `day`'s) proportional break time. */
+export function managerEstimate(task: Pick<Task, "pmEstimate" | "due">, w: WorkSchedule, day: string): number {
+  const mins = parseDurationMinutes(task.pmEstimate);
+  return mins ? workToTotalMinutes(mins, w, task.due || day) : 0;
 }
 
 /** "54h" / "54h 30m", "0h" for none (sprints.js label). */
