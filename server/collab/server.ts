@@ -23,7 +23,7 @@ import { createRequire } from "node:module";
 import type { Duplex } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { Hocuspocus, type Connection, type Document, type Extension } from "@hocuspocus/server";
-import { and, eq, gt, sql } from "drizzle-orm";
+import { and, eq, gt, isNull, sql } from "drizzle-orm";
 import * as Y from "yjs";
 import { getDb } from "../../db/client.ts";
 import * as schema from "../../db/schema.ts";
@@ -100,7 +100,8 @@ async function roleOf(workspaceId: string, userId: string, cache: CheckCache): P
     const rows = await getDb()
       .select({ userId: schema.memberships.userId, role: schema.memberships.role })
       .from(schema.memberships)
-      .where(and(eq(schema.memberships.workspaceId, workspaceId), eq(schema.memberships.status, "active")));
+      .innerJoin(schema.workspaces, eq(schema.workspaces.id, schema.memberships.workspaceId))
+      .where(and(eq(schema.memberships.workspaceId, workspaceId), eq(schema.memberships.status, "active"), isNull(schema.workspaces.deletedAt)));
     roles = new Map(rows.filter((r) => r.userId).map((r) => [r.userId!, r.role as Role]));
     cache.roles.set(workspaceId, roles);
   }

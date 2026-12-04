@@ -5,13 +5,14 @@
 // Daily jobs record a `job_runs` row per workspace-local day ("today" is
 // `workspaces.timezone`, O12) and skip a day already done. Logs carry ids
 // and counts only.
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { getDb, getPool } from "../../db/client.ts";
 import * as schema from "../../db/schema.ts";
 import { logLine } from "../log.ts";
 import { todayIn } from "../tasks.ts";
 import { runAuthCleanup, runDocSizeLog, runInboxCap, runTrashPurge } from "./daily.ts";
 import { runRepeats } from "./repeats.ts";
+import { runWorkspacePurge } from "../workspaces.ts";
 
 type Counts = Record<string, number>;
 export type Job = {
@@ -29,6 +30,7 @@ export const JOBS: Job[] = [
   { name: "inbox-cap", daily: true, run: (ws) => runInboxCap(ws) },
   { name: "doc-size-log", daily: true, run: (ws) => runDocSizeLog(ws) },
   { name: "auth-cleanup", daily: true, global: true, run: (_ws, _today, now) => runAuthCleanup(now) },
+  { name: "workspace-purge", daily: true, global: true, run: (_ws, _today, now) => runWorkspacePurge(now) },
 ];
 
 const errorName = (error: unknown) => (error as Error)?.name ?? "Error";
@@ -54,7 +56,8 @@ async function work(job: Job, now: Date): Promise<void> {
     report(null, await once(job.name, day, () => job.run("", day, now)), started);
     return;
   }
-  const workspaces = await getDb().select({ id: schema.workspaces.id, timezone: schema.workspaces.timezone }).from(schema.workspaces);
+  // A deleted workspace is frozen until it is restored or purged (workspace-purge, a global job).
+  const workspaces = await getDb().select({ id: schema.workspaces.id, timezone: schema.workspaces.timezone }).from(schema.workspaces).where(isNull(schema.workspaces.deletedAt));
   for (const ws of workspaces) {
     const started = Date.now();
     const today = todayIn(ws.timezone, now);

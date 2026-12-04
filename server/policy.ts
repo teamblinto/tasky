@@ -1,7 +1,7 @@
 // The one place access is decided (security.md §8.1, architecture.md §5.1).
 // Phase 2 holds membership and project visibility; later phases add
 // taskAccess, docAccess, canManageTrash and the rest of the §8.1 list here.
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { getSessionUser } from "./auth.ts";
@@ -39,14 +39,15 @@ const isRole = (value: unknown): value is Role => (ROLES as readonly string[]).i
 /**
  * The caller's active membership of the workspace `slug`, or null. Matched by
  * user id only (security.md §3): an invite row is bound on first sign-in.
- * The role comes from the row and is never defaulted (SEC-3).
+ * The role comes from the row and is never defaulted (SEC-3). A deleted
+ * workspace (pending purge) has no members until its owner restores it.
  */
 export async function membershipFor(userId: string, slug: string): Promise<MemberCtx | null> {
   const [row] = await getDb()
     .select({ workspaceId: schema.workspaces.id, slug: schema.workspaces.slug, role: schema.memberships.role, status: schema.memberships.status })
     .from(schema.memberships)
     .innerJoin(schema.workspaces, eq(schema.workspaces.id, schema.memberships.workspaceId))
-    .where(and(eq(schema.workspaces.slug, slug), eq(schema.memberships.userId, userId)))
+    .where(and(eq(schema.workspaces.slug, slug), eq(schema.memberships.userId, userId), isNull(schema.workspaces.deletedAt)))
     .limit(1);
   if (!row || row.status !== "active" || !isRole(row.role)) return null;
   return { userId, workspaceId: row.workspaceId, slug: row.slug, role: row.role, via: "session" };
@@ -278,12 +279,13 @@ export function visiblePlaceKeys(actor: Actor, data: PlaceData): Set<string> {
   return new Set(refs.filter((r) => canSeePlace(actor, r, data)).map((r) => `${r.type}:${r.id}`));
 }
 
-/** Active members' roles in a workspace, by user id (the role is never defaulted, SEC-3). */
+/** Active members' roles in a workspace, by user id (the role is never defaulted, SEC-3). None in a deleted workspace. */
 export async function activeRoles(workspaceId: string): Promise<Map<string, Role>> {
   const rows = await getDb()
     .select({ userId: schema.memberships.userId, role: schema.memberships.role })
     .from(schema.memberships)
-    .where(and(eq(schema.memberships.workspaceId, workspaceId), eq(schema.memberships.status, "active")));
+    .innerJoin(schema.workspaces, eq(schema.workspaces.id, schema.memberships.workspaceId))
+    .where(and(eq(schema.memberships.workspaceId, workspaceId), eq(schema.memberships.status, "active"), isNull(schema.workspaces.deletedAt)));
   return new Map(rows.filter((r) => r.userId && isRole(r.role)).map((r) => [r.userId!, r.role as Role]));
 }
 
@@ -308,7 +310,7 @@ export async function homeFor(userId: string, email: string, next?: string | nul
     .select({ slug: schema.workspaces.slug })
     .from(schema.memberships)
     .innerJoin(schema.workspaces, eq(schema.workspaces.id, schema.memberships.workspaceId))
-    .where(and(eq(schema.memberships.userId, userId), eq(schema.memberships.status, "active")))
+    .where(and(eq(schema.memberships.userId, userId), eq(schema.memberships.status, "active"), isNull(schema.workspaces.deletedAt)))
     .orderBy(sql`${schema.memberships.lastSeenAt} desc nulls last`, schema.memberships.seq);
   const [creator] = await db
     .select({ email: schema.creatorAllowlist.email })
@@ -319,6 +321,13 @@ export async function homeFor(userId: string, email: string, next?: string | nul
   const nextSlug = typeof next === "string" && next.startsWith("/") && !next.startsWith("//") ? next.split("/")[1] : null;
   if (nextSlug && mine.some((w) => w.slug === nextSlug)) return next!;
   if (mine.length) return `/${mine[0].slug}/dashboard`;
+  // An owner whose only workspaces are deleted can still restore them.
+  const [deleted] = await db
+    .select({ id: schema.workspaces.id })
+    .from(schema.workspaces)
+    .where(and(eq(schema.workspaces.ownerId, userId), isNotNull(schema.workspaces.deletedAt)))
+    .limit(1);
+  if (deleted) return "/deleted-workspaces";
   if (creator) return "/create-workspace";
   return "/no-access";
 }
