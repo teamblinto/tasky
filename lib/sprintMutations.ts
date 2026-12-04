@@ -9,7 +9,7 @@ import { todayIso } from "./dates.ts";
 import { ID_PATTERN } from "./ids.ts";
 import type { Mutation } from "./store.ts";
 import { completeSprint, MAX_EXCLUDED_DAYS, normalizeExcluded, OUT_OF_SPRINT, sprintDraftError, workDaysOf, type Sprint } from "./sprints.ts";
-import { withOutOfSprint, type Task } from "./tasks.ts";
+import { isOpenSprint, withOutOfSprint, type Task } from "./tasks.ts";
 
 type S = Snapshot;
 
@@ -46,7 +46,7 @@ const isManager = (s: S) => s.membership.role === "owner" || s.membership.role =
 /** The draft's excluded days as the server stores them (normalizeExcluded), or the sprint's own when the edit leaves them out. */
 const excludedOf = (s: S, a: { start: string; end: string; excludedDays?: string[] }, before?: Sprint) =>
   normalizeExcluded(a.excludedDays ?? before?.excludedDays, a.start, a.end, workDaysOf(s.wsSettings));
-const isOpen = (s: S, id: string) => s.sprints.some((x) => x.id === id && x.status !== "done");
+const isOpen = (s: S, id: string) => isOpenSprint(s.sprints, id);
 
 /** Tasks with their sprint set to `sprintId` ("" = backlog), as TM.setState would store them. */
 function moveTo(s: S, ids: readonly string[], sprintId: string): Record<string, Task> {

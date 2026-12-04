@@ -205,13 +205,16 @@ export function inSprintDates(task: Pick<Task, "start" | "due">, sprint: Pick<Sp
   return isIso(from) && isIso(to) && from <= sprint.end && to >= sprint.start;
 }
 
+/** Whether `id` is an open (planned or active) sprint: the only kind a task can be put in (sprints.js moveTasks). */
+export const isOpenSprint = (sprints: readonly Pick<SprintLite, "id" | "status">[], id: string): boolean => sprints.some((s) => s.id === id && s.status !== "done");
+
 /**
  * A new subtask with no sprint of its own joins its parent's open sprint
  * (withParentSprints, sprints.js:761; TM:733).
  */
 export function withParentSprint<T extends SprintTask>(task: T, parent: Pick<Task, "sprintId"> | undefined, sprints: readonly SprintLite[]): T {
   if (!task.parent || task.sprintId || !parent?.sprintId) return task;
-  return sprints.some((s) => s.id === parent.sprintId && s.status !== "done") ? { ...task, sprintId: parent.sprintId } : task;
+  return isOpenSprint(sprints, parent.sprintId) ? { ...task, sprintId: parent.sprintId } : task;
 }
 
 /**

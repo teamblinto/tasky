@@ -170,6 +170,36 @@ describe.skipIf(!hasDb)("Phase 5: task mutations", () => {
     });
   });
 
+  describe("create in a sprint (CreateTaskDialog → Sprint)", () => {
+    const ACTIVE = "s2m4t7xc9b";
+    const PLANNED = "s3p6v2hz8f";
+    const DONE_SPRINT = "s1w8k3dq5n";
+    it("stores an open sprint for anyone who can create the task, and the snapshot shows it", async () => {
+      const a = newTask({ sprintId: ACTIVE });
+      const p = newTask({ sprintId: PLANNED, assignee: MEMBER, pm: MEMBER });
+      const none = newTask({ sprintId: "" });
+      expect((await call(OWNER, "task.create", a)).status).toBe(200);
+      expect((await call(MEMBER, "task.create", p)).status).toBe(200);
+      expect((await call(OWNER, "task.create", none)).status).toBe(200);
+      expect((await row(a.id as string)).sprintId).toBe(ACTIVE);
+      expect((await row(p.id as string)).sprintId).toBe(PLANNED);
+      expect((await row(none.id as string)).sprintId).toBeNull();
+      expect((await snap(MEMBER)).tasks[p.id as string]).toMatchObject({ sprintId: PLANNED, outOfSprint: "" });
+    });
+    it("a done or unknown sprint is a 409 and creates nothing", async () => {
+      for (const sprintId of [DONE_SPRINT, "nosuchspr1"]) {
+        const t = newTask({ sprintId });
+        expect(await call(OWNER, "task.create", t)).toMatchObject({ status: 409, body: { error: "conflict" } });
+        expect(await row(t.id as string)).toBeUndefined();
+      }
+    });
+    it("a sprint doesn't widen access: a guest still can't create outside their project", async () => {
+      const t = newTask({ projectId: CAMPAIGN, sprintId: ACTIVE, assignee: GUEST, pm: GUEST });
+      expect((await call(GUEST, "task.create", t)).status).not.toBe(200);
+      expect(await row(t.id as string)).toBeUndefined();
+    });
+  });
+
   describe("SEC-1 task rows (DB side)", () => {
     it("a guest works in their shared project (F24) but nowhere else, and never learns a hidden id", async () => {
       expect((await call(GUEST, "task.create", newTask({ assignee: GUEST, pm: GUEST }))).status).toBe(200);

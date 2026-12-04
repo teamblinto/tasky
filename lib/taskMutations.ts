@@ -21,6 +21,7 @@ import {
   statusForPlacement,
   subtreeIds,
   withOutOfSprint,
+  isOpenSprint,
   withParentSprint,
   type Status,
   type Task,
@@ -119,6 +120,8 @@ export const TASK_SCHEMAS = {
       links: z.array(link).max(50),
       /** The Blocked reason, when created Blocked (CreateTaskDialog, CTD:364-381). */
       blockNoteHtml: z.string().max(50_000).optional(),
+      /** CreateTaskDialog → Sprint: an open sprint to put it in (as sprint.moveTasks), "" or left out for none. */
+      sprintId: z.union([ref, z.literal("")]).optional(),
     })
     .strict(),
   /**
@@ -212,7 +215,7 @@ export function applyTaskPatch(s: S, a: TaskArgs<"task.update">, today = todayIs
 
 export const TASK_APPLY: { [N in TaskMutationName]: (s: S, a: TaskArgs<N>) => S } = {
   "task.create": (s, a) => {
-    if (s.tasks[a.id]) return s;
+    if (s.tasks[a.id] || (a.sprintId && !isOpenSprint(s.sprints, a.sprintId))) return s;
     const list = projectStatuses(statusPlaces(s), a.projectId);
     let t: Task = {
       id: a.id,
@@ -230,7 +233,7 @@ export const TASK_APPLY: { [N in TaskMutationName]: (s: S, a: TaskArgs<N>) => S 
       time: a.time,
       estimate: a.estimate,
       repeat: a.repeat,
-      sprintId: "",
+      sprintId: a.sprintId ?? "",
       outOfSprint: "",
       outcome: null,
       completedAt: "",

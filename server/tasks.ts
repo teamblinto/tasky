@@ -23,6 +23,7 @@ import {
   subtreeIds,
   taskFromRow,
   withOutOfSprint,
+  isOpenSprint,
   withParentSprint,
   type SprintLite,
   type Status,
@@ -234,7 +235,12 @@ async function notifyTaskChange(notify: Notify, w: World, before: Task | null, a
 
 // ---------------------------------------------------------------------------
 
-/** Emits: task new (the task's project). */
+/**
+ * A sprint picked in CreateTaskDialog must be one of the workspace's open
+ * sprints, as for sprint.moveTasks (whoever may create the task may put it in
+ * a sprint, a task edit); otherwise 409 and nothing is created.
+ * Emits: task new (the task's project).
+ */
 const taskCreate = defineMutation({
   name: "task.create",
   scope: "workspace",
@@ -243,6 +249,7 @@ const taskCreate = defineMutation({
     const w = await loadWorld(tx, ctx);
     allowTask(ctx, w, "create", input.projectId);
     assertMembers(w, input.projectId, [input.assignee, input.pm]);
+    if (input.sprintId && !isOpenSprint(w.sprints, input.sprintId)) throw new HttpError(409, "conflict");
     let parent: Task | undefined;
     if (input.parent) {
       parent = await loadTask(tx, ctx, w, input.parent);
@@ -267,7 +274,7 @@ const taskCreate = defineMutation({
       time: input.time,
       estimate: input.estimate,
       repeat: input.repeat,
-      sprintId: "",
+      sprintId: input.sprintId ?? "",
       outOfSprint: "",
       outcome: null,
       completedAt: "",

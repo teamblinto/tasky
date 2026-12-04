@@ -25,6 +25,7 @@ import type { CtVals } from "./dialogValues";
 import type { DateFormatPrefs } from "@/lib/dateFormat";
 import type { DetailDeps } from "./detailValues";
 import { EstimateEditor } from "./EstimateEditor";
+import { SelectMenu } from "@/ui/SelectMenu";
 
 export function CreateTaskDialog({ v: e }: { v: { ct: CtVals; stop: (event: MouseEvent) => void; datePrefs: DateFormatPrefs; unsaved: DetailDeps["unsaved"] } }) {
   // The Estimate chip the time estimate editor is open under.
@@ -241,6 +242,29 @@ export function CreateTaskDialog({ v: e }: { v: { ct: CtVals; stop: (event: Mous
                     </Fragment>
                   )}
                 </button>
+                {e.ct.hasSprints ? (
+                  <span className="inline-flex">
+                    <SelectMenu
+                      value={e.ct.sprintValue}
+                      options={e.ct.sprintOptions}
+                      onPick={e.ct.setSprint}
+                      label="Sprint"
+                      placeholder="Sprint"
+                      chevron
+                      className="zt-btn [height:34px] box-border flex items-center [gap:6px] [padding:0_8px_0_12px] [border:1px_solid_#E5E7EB] [border-radius:8px] [background:#FFFFFF] font-sans [font-size:13px] [color:#111827] whitespace-nowrap cursor-pointer max-w-[220px]"
+                    />
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled
+                    aria-label="Sprint: no open sprints"
+                    data-tip="No open sprints. Create one on the Sprints page."
+                    className="[height:34px] box-border flex items-center [padding:0_12px] [border:1px_solid_#E5E7EB] [border-radius:8px] [background:#FFFFFF] font-sans [font-size:13px] [color:#9CA3AF] whitespace-nowrap cursor-default"
+                  >
+                    No open sprints
+                  </button>
+                )}
               </div>
               {!!e.ct.isBlocked && (
                 <div className="flex flex-col [gap:6px]">

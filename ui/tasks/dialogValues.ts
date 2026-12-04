@@ -23,7 +23,8 @@ import {
   type RepeatFreq,
 } from "@/lib/repeat";
 import { groupScopeKey, type TaskContext } from "@/lib/selectors/tasks";
-import { PRIORITIES, type Priority } from "@/lib/tasks";
+import { isOpenSprint, PRIORITIES, type Priority } from "@/lib/tasks";
+import { sprintsOf } from "@/lib/sprints";
 import type { TaskArgs, TaskPatch } from "@/lib/taskMutations";
 import type { Snapshot } from "@/server/snapshot";
 import { PRIORITY_COLORS } from "@/ui/palette";
@@ -61,6 +62,7 @@ export function newCtDraft(s: Snapshot, projectId: string): CtDraft {
     repeat: null,
     links: [],
     blockNote: "",
+    sprintId: "",
     id: createId(),
     files: [],
   };
@@ -398,6 +400,10 @@ export function dialogValues(server: Snapshot, ui: UiState, d: TaskDeps, ctx: Ta
     const est = typeof at.estimate.estimate === "string" ? at.estimate.estimate : "";
     const rule = repeatDraft(at.repeat);
     const spaces = [...server.spaces].sort((a, b) => a.position - b.position);
+    // Sprint: the workspace's open sprints (active first, then planned by date), as Add tasks on the Sprints page offers them.
+    const openSprints = sprintsOf(server.sprints.filter((x) => isOpenSprint(server.sprints, x.id)));
+    // A sprint completed or deleted while the dialog is open drops out of the draft.
+    const sprintPick = isOpenSprint(openSprints, at.sprintId) ? at.sprintId : "";
     const closeCt = (e?: Ev) => {
       stop(e);
       d.setUi({ ct: null, ctBase: null, ctTried: false, menu: null, lk: null, lkEdit: null });
@@ -470,6 +476,11 @@ export function dialogValues(server: Snapshot, ui: UiState, d: TaskDeps, ctx: Ta
       openPm: openField("_ct", "pm"),
       openPrio: openField("_ct", "priority"),
       openDept: openField("_ct", "dept"),
+      sprintValue: sprintPick,
+      hasSprints: openSprints.length > 0,
+      // "No sprint" clears a pick; with none picked the chip just reads "Sprint".
+      sprintOptions: [...(sprintPick ? [{ id: "", name: "No sprint" }] : []), ...openSprints.map((x) => ({ id: x.id, name: x.name + (x.status === "active" ? " (active)" : "") }))],
+      setSprint: (id: string) => setCt({ sprintId: id }),
       statusLabel: chip.label,
       statusBg: chip.bg,
       statusFg: chip.fg,
@@ -574,6 +585,8 @@ export function dialogValues(server: Snapshot, ui: UiState, d: TaskDeps, ctx: Ta
       descHtml: u.descHtml,
       links: u.links,
       ...(u.status === "blocked" && u.blockNote ? { blockNoteHtml: u.blockNote } : {}),
+      // Only a sprint still open (it may have been completed meanwhile); the server checks again.
+      ...(u.sprintId && isOpenSprint(s.sprints, u.sprintId) ? { sprintId: u.sprintId } : {}),
     });
     // The files go up once the task exists, then its detail is read again.
     const files = d.files;
