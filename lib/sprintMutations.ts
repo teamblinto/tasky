@@ -8,7 +8,7 @@ import type { Snapshot } from "../server/snapshot.ts";
 import { todayIso } from "./dates.ts";
 import { ID_PATTERN } from "./ids.ts";
 import type { Mutation } from "./store.ts";
-import { completeSprint, OUT_OF_SPRINT, sprintDraftError, type Sprint } from "./sprints.ts";
+import { completeSprint, MAX_EXCLUDED_DAYS, normalizeExcluded, OUT_OF_SPRINT, sprintDraftError, workDaysOf, type Sprint } from "./sprints.ts";
 import { withOutOfSprint, type Task } from "./tasks.ts";
 
 type S = Snapshot;
@@ -17,8 +17,8 @@ const newId = z.string().regex(ID_PATTERN);
 /** An existing row; the server looks it up (seed ids predate R3). */
 const ref = z.string().min(1).max(64);
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
-/** SprintDialog: Name (maxLength 80), the dates; a goal saved earlier is kept. */
-const draft = { name: z.string().max(80), goal: z.string().max(2000).optional(), start: isoDate, end: isoDate };
+/** SprintDialog: Name (maxLength 80), the dates and the days left out; a goal saved earlier is kept. Without `excludedDays`, an edit keeps the saved ones. */
+const draft = { name: z.string().max(80), goal: z.string().max(2000).optional(), start: isoDate, end: isoDate, excludedDays: z.array(isoDate).max(MAX_EXCLUDED_DAYS).optional() };
 
 export const SPRINT_SCHEMAS = {
   /** New sprint (owners and managers). */
@@ -43,6 +43,9 @@ export type SprintArgs<N extends SprintMutationName> = z.infer<(typeof SPRINT_SC
 export type SprintResult = { sprints: Sprint[]; tasks: Task[] };
 
 const isManager = (s: S) => s.membership.role === "owner" || s.membership.role === "manager";
+/** The draft's excluded days as the server stores them (normalizeExcluded), or the sprint's own when the edit leaves them out. */
+const excludedOf = (s: S, a: { start: string; end: string; excludedDays?: string[] }, before?: Sprint) =>
+  normalizeExcluded(a.excludedDays ?? before?.excludedDays, a.start, a.end, workDaysOf(s.wsSettings));
 const isOpen = (s: S, id: string) => s.sprints.some((x) => x.id === id && x.status !== "done");
 
 /** Tasks with their sprint set to `sprintId` ("" = backlog), as TM.setState would store them. */
@@ -59,13 +62,18 @@ function moveTo(s: S, ids: readonly string[], sprintId: string): Record<string, 
 export function sprintApply(now: () => number = Date.now, today: () => string = todayIso): { [N in SprintMutationName]: (s: S, a: SprintArgs<N>) => S } {
   return {
     "sprint.create": (s, a) =>
-      !isManager(s) || sprintDraftError(a) || s.sprints.some((x) => x.id === a.id)
+      !isManager(s) || sprintDraftError(a, workDaysOf(s.wsSettings)) || s.sprints.some((x) => x.id === a.id)
         ? s
-        : { ...s, sprints: [...s.sprints, { id: a.id, name: a.name.trim(), goal: (a.goal || "").trim(), start: a.start, end: a.end, status: "planned", createdAt: now() }] },
+        : { ...s, sprints: [...s.sprints, { id: a.id, name: a.name.trim(), goal: (a.goal || "").trim(), start: a.start, end: a.end, excludedDays: excludedOf(s, a), status: "planned", createdAt: now() }] },
     "sprint.update": (s, a) =>
-      !isManager(s) || sprintDraftError(a)
+      !isManager(s) || sprintDraftError(a, workDaysOf(s.wsSettings))
         ? s
-        : { ...s, sprints: s.sprints.map((x) => (x.id === a.id ? { ...x, name: a.name.trim(), goal: a.goal === undefined ? x.goal : a.goal.trim(), start: a.start, end: a.end } : x)) },
+        : {
+            ...s,
+            sprints: s.sprints.map((x) =>
+              x.id === a.id ? { ...x, name: a.name.trim(), goal: a.goal === undefined ? x.goal : a.goal.trim(), start: a.start, end: a.end, excludedDays: excludedOf(s, a, x) } : x,
+            ),
+          },
     "sprint.delete": (s, a) => {
       if (!isManager(s)) return s;
       const tasks = Object.fromEntries(

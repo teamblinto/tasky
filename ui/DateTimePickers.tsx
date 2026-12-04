@@ -13,9 +13,34 @@ import { Fragment, useEffect, useRef, useState } from "react";
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 /** Month calendar. `min` ("YYYY-MM-DD") disables earlier days. */
-export function CalendarGrid({ value, today, min, onPick, prefs }: { value?: string; today?: string; min?: string; onPick: (iso: string) => void; prefs?: DateFormatPrefs }) {
+export function CalendarGrid({
+  value,
+  today,
+  min,
+  max,
+  disabled,
+  marked,
+  month,
+  onPick,
+  prefs,
+}: {
+  value?: string;
+  today?: string;
+  min?: string;
+  /** The last day that can be picked. */
+  max?: string;
+  /** Other days that can't be picked. */
+  disabled?: (iso: string) => boolean;
+  /** Days shown as picked besides `value` (a multi-day choice, e.g. a sprint's excluded days). */
+  marked?: readonly string[];
+  /** A day in the month to open on when there is no `value` (else today's). */
+  month?: string;
+  onPick: (iso: string) => void;
+  prefs?: DateFormatPrefs;
+}) {
   const now = today || todayIso();
-  const start = value || now;
+  const start = value || month || now;
+  const isOff = (iso: string) => (!!min && iso < min) || (!!max && iso > max) || !!disabled?.(iso);
   const [view, setView] = useState({ y: +start.slice(0, 4), m: +start.slice(5, 7) - 1 });
   const days = monthGrid(view.y, view.m);
   const shift = (n: number) => setView(shiftMonth(view, n));
@@ -24,7 +49,7 @@ export function CalendarGrid({ value, today, min, onPick, prefs }: { value?: str
     selected: value,
     today: now,
     shift,
-    disabled: min ? (iso) => iso < min : undefined,
+    disabled: min || max || disabled ? isOff : undefined,
   });
   return (
     <div className="[padding:6px_10px_10px] flex flex-col [gap:6px]">
@@ -33,7 +58,7 @@ export function CalendarGrid({ value, today, min, onPick, prefs }: { value?: str
         <button
           className="zt-cell [height:26px] [padding:0_8px] [border:0] [border-radius:6px] [background:transparent] font-sans [font-size:12px] font-medium [color:#374151] cursor-pointer disabled:[color:#C4C9D1] disabled:cursor-default"
           type="button"
-          disabled={!!min && now < min}
+          disabled={isOff(now)}
           onClick={() => onPick(now)}
         >
           Today
@@ -66,9 +91,9 @@ export function CalendarGrid({ value, today, min, onPick, prefs }: { value?: str
       </div>
       <div onKeyDown={keys.onKeyDown} className="grid [grid-template-columns:repeat(7,_minmax(0,_1fr))] [gap:2px]">
         {days.map((d) => {
-          const sel = d.iso === value;
+          const sel = d.iso === value || !!marked?.includes(d.iso);
           const isToday = d.iso === now;
-          const off = !!min && d.iso < min;
+          const off = isOff(d.iso);
           return (
             <button
               key={d.iso}

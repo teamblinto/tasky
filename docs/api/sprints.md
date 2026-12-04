@@ -45,6 +45,7 @@ incremental pulls).
       "id": "sp_9f2",
       "name": "Sprint 14",
       "working_days": 10,
+      "excluded_days": ["2026-11-19"],
       "goal": "Launch checkout",
       "status": "active",
       "start": "2026-11-16",
@@ -68,6 +69,8 @@ incremental pulls).
 }
 ```
 
+- `excluded_days`: days between `start` and `end` left out of the sprint (holidays,
+  off-sites). They are not working days: `working_days`, capacity and load leave them out.
 - `summary` for a `done` sprint is frozen at completion (`doneStats` in the app);
   tasks moved on to the next sprint aren't counted again.
 - `remaining_minutes` = estimate of unfinished tasks minus time logged on them, never below 0.

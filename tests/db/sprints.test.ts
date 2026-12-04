@@ -139,6 +139,29 @@ describe.skipIf(!hasDb)("Phase 12: sprints", () => {
     expect((await call(OWNER, "sprint.create", { id: NEW_ID, name: "Bad", goal: "", start: "2027-01-15", end: "2027-01-04" })).status).toBe(400);
   });
 
+  it("excluded days: stored inside the sprint's working days only, kept on edit, read back by everyone", async () => {
+    // 2027-01-04 is a Monday; Jan 9 a Saturday; Jan 20 after the end.
+    const draft = { id: NEW_ID, name: "Sprint 9", goal: "", start: "2027-01-04", end: "2027-01-15" };
+    expect((await call(MANAGER, "sprint.create", { ...draft, excludedDays: ["2027-01-06", "2027-01-09", "2027-01-20", "2027-01-06"] })).status).toBe(200);
+    expect((await sprintRow(NEW_ID)).excludedDays).toEqual(["2027-01-06"]);
+    // Left out of an edit: kept, trimmed to the new dates.
+    expect((await call(MANAGER, "sprint.update", { ...draft, name: "Renamed" })).status).toBe(200);
+    expect((await sprintRow(NEW_ID)).excludedDays).toEqual(["2027-01-06"]);
+    expect((await call(MANAGER, "sprint.update", { ...draft, start: "2027-01-07" })).status).toBe(200);
+    expect((await sprintRow(NEW_ID)).excludedDays).toEqual([]);
+    expect((await call(MANAGER, "sprint.update", { ...draft, excludedDays: ["2027-01-05", "2027-01-04"] })).status).toBe(200);
+    const snap = (await snapshot(GUEST)) as unknown as { sprints: { id: string; excludedDays?: string[] }[] };
+    expect(snap.sprints.find((s) => s.id === NEW_ID)?.excludedDays).toEqual(["2027-01-04", "2027-01-05"]);
+    // Members can't change them (a sprint edit).
+    expect((await call(MEMBER, "sprint.update", { ...draft, excludedDays: [] })).status).toBe(403);
+  });
+
+  it("excluded days that leave no working day are refused", async () => {
+    const draft = { id: NEW_ID, name: "Short", goal: "", start: "2027-01-04", end: "2027-01-05" };
+    expect((await call(OWNER, "sprint.create", { ...draft, excludedDays: ["2027-01-04", "2027-01-05"] })).status).toBe(400);
+    expect(await sprintRow(NEW_ID)).toBeUndefined();
+  });
+
   it("complete moves unfinished tasks to the picked sprint, records done_stats and writes an audit row (SEC-22)", async () => {
     const unfinished = (await liveTasks()).filter((t) => t.sprintId === ACTIVE && t.status !== "done").map((t) => t.id);
     const finished = (await liveTasks()).filter((t) => t.sprintId === ACTIVE && t.status === "done").map((t) => t.id);

@@ -23,6 +23,8 @@ export type Sprint = {
   status: SprintStatus;
   start: string;
   end: string;
+  /** Days between start and end that don't count (holidays, off-sites); sorted, unique. Older rows: none. */
+  excludedDays?: string[];
   createdAt: number;
   doneStats?: DoneStats | null;
 };
@@ -46,31 +48,52 @@ const weekday = (iso: string) => new Date(iso + "T12:00:00Z").getUTCDay();
 
 export const workDaysOf = (s: { workDays?: number[] } | null | undefined) => (s?.workDays?.length ? s.workDays : [1, 2, 3, 4, 5]);
 
-/** `iso`, or the next working day after it. */
-export function firstWorkDay(iso: string, wd: number[]): string {
+// A sprint's excluded days are never working days: every count below (length,
+// end date, capacity, load) goes through `counts`, so they apply everywhere.
+const counts = (d: string, wd: readonly number[], off: ReadonlySet<string>) => wd.includes(weekday(d)) && !off.has(d);
+
+/** `iso`, or the next working day after it (skipping `excluded` days). */
+export function firstWorkDay(iso: string, wd: number[], excluded: readonly string[] = []): string {
+  const off = new Set(excluded);
   let d = iso;
-  for (let i = 0; i < 7 && !wd.includes(weekday(d)); i++) d = addDays(d, 1);
+  for (let i = 0; i < 7 + off.size && !counts(d, wd, off); i++) d = addDays(d, 1);
   return d;
 }
 
-/** The last day of a sprint of `count` working days starting on `start`. */
-export function endAfterWorkDays(start: string, count: number, wd: number[]): string {
-  let d = firstWorkDay(start, wd);
+/** The last day of a sprint of `count` working days starting on `start` (`excluded` days don't count). */
+export function endAfterWorkDays(start: string, count: number, wd: number[], excluded: readonly string[] = []): string {
+  const off = new Set(excluded);
+  let d = firstWorkDay(start, wd, excluded);
   for (let n = 1; n < count; ) {
     d = addDays(d, 1);
-    if (wd.includes(weekday(d))) n++;
+    if (counts(d, wd, off)) n++;
   }
   return d;
 }
 
-/** The working days from `start` to `end`, both included. */
-export function workDates(start: string, end: string, wd: number[]): string[] {
+/** The working days from `start` to `end`, both included, without the `excluded` ones. */
+export function workDates(start: string, end: string, wd: number[], excluded: readonly string[] = []): string[] {
   if (!isIso(start) || !isIso(end) || end < start) return [];
+  const off = new Set(excluded);
   const dates: string[] = [];
-  for (let d = start; d <= end; d = addDays(d, 1)) if (wd.includes(weekday(d))) dates.push(d);
+  for (let d = start; d <= end; d = addDays(d, 1)) if (counts(d, wd, off)) dates.push(d);
   return dates;
 }
-export const workDaysBetween = (start: string, end: string, wd: number[]) => workDates(start, end, wd).length;
+export const workDaysBetween = (start: string, end: string, wd: number[], excluded: readonly string[] = []) => workDates(start, end, wd, excluded).length;
+
+/** The most days a sprint can exclude (a sprint is at most ~3 months, sprintDraftError). */
+export const MAX_EXCLUDED_DAYS = 93;
+
+/**
+ * The excluded days as stored: valid dates between `start` and `end` that
+ * would otherwise be working days (`wd`), unique and sorted. Anything else
+ * (outside the sprint after its dates moved, a weekend) is dropped, as it
+ * would change nothing.
+ */
+export function normalizeExcluded(days: readonly string[] | undefined, start: string, end: string, wd: number[]): string[] {
+  if (!days?.length || !isIso(start) || !isIso(end)) return [];
+  return [...new Set(days)].filter((d) => isIso(d) && !Number.isNaN(Date.parse(d)) && d >= start && d <= end && wd.includes(weekday(d))).sort();
+}
 
 // ---- Sprint rules (Settings → Sprints; sprintRules.js) ---------------------
 
@@ -115,14 +138,20 @@ export function personTime(w: WorkSchedule, own: number | null, daysOff: readonl
 
 // ---- Drafts -----------------------------------------------------------------
 
-export type SprintDraft = { name: string; goal?: string; start: string; end: string };
+export type SprintDraft = { name: string; goal?: string; start: string; end: string; excludedDays?: string[] };
 
-/** sprintDraftError (sprints.js:118): the message, or "" when it can be saved. */
-export function sprintDraftError(draft: Partial<SprintDraft> | null | undefined): string {
+/**
+ * sprintDraftError (sprints.js:118): the message, or "" when it can be saved.
+ * With the working days `wd`, excluded days must also leave at least one
+ * working day.
+ */
+export function sprintDraftError(draft: Partial<SprintDraft> | null | undefined, wd?: number[]): string {
   if (!String(draft?.name || "").trim()) return "Give the sprint a name.";
   if (!isIso(draft!.start) || !isIso(draft!.end)) return "Choose a start date.";
   if (draft!.end < draft!.start) return "The end date must be on or after the start date.";
   if (daysBetween(draft!.start, draft!.end) > 92) return "A sprint can be at most 3 months long.";
+  if ((draft!.excludedDays?.length ?? 0) > MAX_EXCLUDED_DAYS) return "Too many excluded days.";
+  if (wd && draft!.excludedDays?.length && !workDaysBetween(draft!.start, draft!.end, wd, draft!.excludedDays)) return "Leave at least one working day in the sprint.";
   return "";
 }
 
@@ -236,9 +265,10 @@ export function completeSprint(
   let target = moveTo;
   let fresh: Sprint | null = null;
   if (moveTo === "new") {
-    const count = workDaysBetween(sp.start, sp.end, wd) || sprintDaysOf(opts.settings);
+    // The same number of working days as this sprint had (its excluded days didn't count).
+    const count = workDaysBetween(sp.start, sp.end, wd, sp.excludedDays) || sprintDaysOf(opts.settings);
     const start = firstWorkDay(addDays(isIso(sp.end) && sp.end >= opts.today ? sp.end : opts.today, 1), wd);
-    fresh = { id: opts.newId, name: "Sprint " + (list.length + 1), goal: "", start, end: endAfterWorkDays(start, count, wd), status: "planned", createdAt: opts.now };
+    fresh = { id: opts.newId, name: "Sprint " + (list.length + 1), goal: "", start, end: endAfterWorkDays(start, count, wd), excludedDays: [], status: "planned", createdAt: opts.now };
     next = [...next, fresh];
     target = fresh.id;
   } else if (target && !list.some((x) => x.id === target && x.status === "planned")) target = "";
