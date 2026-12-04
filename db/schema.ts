@@ -147,6 +147,9 @@ export const workspaces = pgTable("workspaces", {
   statuses: jsonb("statuses"),
   /** IANA zone captured from the creator's browser; "today" for jobs. Not shown. */
   timezone: text("timezone").notNull().default("UTC"),
+  /** Soft delete (Settings → General → Danger zone): restorable by the owner for WORKSPACE_RESTORE_DAYS, then purged. */
+  deletedAt: tstz("deleted_at"),
+  deletedBy: text("deleted_by").references(() => user.id, { onDelete: "set null" }),
   createdAt: createdAt(),
 });
 
@@ -293,6 +296,8 @@ export const sprints = pgTable(
     goal: text("goal").notNull().default(""),
     start: date("start"),
     end: date("end"),
+    /** Days between start and end that don't count (holidays, off-sites): no working day, no capacity. */
+    excludedDays: date("excluded_days").array().notNull().default(sql`'{}'::date[]`),
     status: sprintStatusEnum("status").notNull(),
     startedAt: tstz("started_at"),
     doneAt: tstz("done_at"),
