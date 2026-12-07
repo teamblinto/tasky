@@ -36,7 +36,7 @@ import { canPlace, canTask, HttpError, isProjectMember, loadAccessData, type Mem
 import { loadTasks, TASK_COLUMNS } from "./snapshot.ts";
 import { notifier, type Notify } from "./notify.ts";
 import { loadTaskDetail } from "./taskDetail.ts";
-import { DETAIL_SCHEMAS, type DetailResult } from "../lib/taskDetail.ts";
+import { DETAIL_SCHEMAS, pmEstimateInput, type DetailResult } from "../lib/taskDetail.ts";
 
 const forbidden = () => new HttpError(403, "forbidden");
 const notFound = () => new HttpError(404, "not_found");
@@ -605,7 +605,7 @@ const taskSetPmEstimate = defineMutation({
     const t = await loadTask(tx, ctx, w, input.id);
     allowTask(ctx, w, "edit", t.projectId);
     if ((t.pm || ctx.userId) !== ctx.userId && ctx.role !== "owner" && ctx.role !== "manager") throw forbidden();
-    await tx.update(schema.tasks).set({ pmEstimate: input.pmEstimate.trim() || null }).where(eq(schema.tasks.id, t.id));
+    await tx.update(schema.tasks).set(pmEstimateInput(input)).where(eq(schema.tasks.id, t.id));
     emit(ev("task", t.id, "upd"), atProjects(t.projectId));
     return detailResult(tx, ctx, t.id);
   },

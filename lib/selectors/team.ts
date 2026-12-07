@@ -165,7 +165,9 @@ function teamDetail(s: Snapshot, tv: TimeViewsUi, team: TeamDef, members: Snapsh
           for (const l of logs(id)) if ((l.who || me) === sp.key && l.date >= fo && l.date <= YE) add(id, dayIndex(fo, l.date), l.mins);
         }
       }
-      const L = ALL_DAYS.reduce((w, i) => w + (cap.dayCap(sh(i)) || 0), 0);
+      // Their own capacity: leave days have none.
+      const pc = capacityOf(s, sp.key);
+      const L = ALL_DAYS.reduce((w, i) => w + (pc.dayCap(sh(i)) || 0), 0);
       const j = ALL_DAYS.reduce((w, i) => w + (p[i] || 0), 0);
       const C = !!tv.tpOpen[sp.key];
       u.sort((a, b) => {
@@ -177,15 +179,24 @@ function teamDetail(s: Snapshot, tv: TimeViewsUi, team: TeamDef, members: Snapsh
       return {
         ...sp,
         capText: Be(L),
-        capTip: capTip(L, L - cap.weekWork),
+        capTip: capTip(L, L - pc.workIn(week.days)),
         open: C,
         openStr: C ? ("true" as const) : ("false" as const),
         chev: C ? "90deg" : "0deg",
         cells: go.map((w) => {
           const B = p[w] || 0;
-          const oe = cap.dayCap(sh(w)) || 0;
+          const oe = pc.dayCap(sh(w)) || 0;
           const bar = teamBar(B, oe);
-          return { label: Be(B), okH: bar.okH, overH: bar.overH, boxBg: oe ? "#F3F4F6" : "#ECEEF1", fg: B ? "#111827" : "#9CA3AF", weight: B ? 600 : 400, title: Be(B) + (oe ? " of " + Be(oe) : " (day off)") };
+          const leave = pc.leave(sh(w));
+          return {
+            label: leave && !B ? "Leave" : Be(B),
+            okH: bar.okH,
+            overH: bar.overH,
+            boxBg: oe ? "#F3F4F6" : "#ECEEF1",
+            fg: B ? "#111827" : "#9CA3AF",
+            weight: B ? 600 : 400,
+            title: Be(B) + (oe ? " of " + Be(oe) : leave ? " (leave)" : " (day off)"),
+          };
         }),
         total: { label: Be(j), okH: tot.okH, overH: tot.overH, fg: j > L ? "#B91C1C" : "#111827" },
         tasks: u.map((id) => {

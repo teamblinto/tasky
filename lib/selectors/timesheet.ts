@@ -82,7 +82,23 @@ export function cellHint(val: string, work: Snapshot["settings"]["work"], day: s
 
 // ---- The page ---------------------------------------------------------------
 
-export type TsDay = { iso: string; label: string; today: boolean; labelFg: string; labelWeight: number; total: string; okW: string; overW: string; topBorder: string; colBg: string };
+export type TsDay = {
+  iso: string;
+  label: string;
+  /** On leave that day (the total reads "Leave" when no time is logged). */
+  leave: boolean;
+  today: boolean;
+  labelFg: string;
+  labelWeight: number;
+  total: string;
+  totalFg: string;
+  /** "Leave" under the time logged on a leave day; "" otherwise. */
+  note: string;
+  okW: string;
+  overW: string;
+  topBorder: string;
+  colBg: string;
+};
 
 export type TsCell = CellHint & {
   iso: string;
@@ -122,7 +138,7 @@ export function selectTimesheet(s: Snapshot, tv: TimeViewsUi, today: string) {
   const c = taskContext(s, today);
   const me = s.me.id;
   const work = s.settings.work;
-  const cap = capacityOf(s);
+  const cap = capacityOf(s, s.me.id);
   const week = weekOf(today, tv.tsWeek);
   const days = week.days;
   const hideWk = tv.tsHideWk !== false;
@@ -180,7 +196,7 @@ export function selectTimesheet(s: Snapshot, tv: TimeViewsUi, today: string) {
         tip: w ? breakSplit(w, wk) : "",
         fg: w ? "#111827" : "#B8BEC6",
         weight: w ? 500 : 400,
-        colBg: cap.offDay(iso) ? "#F3F4F6" : "#FAFAFB",
+        colBg: cap.offDay(iso) || cap.leave(iso) ? "#F3F4F6" : "#FAFAFB",
         aria: (w ? durLabel(w) + " logged" : "Log time") + " on " + WEEKDAYS[col] + " " + c.dateLabel(iso),
         title: w ? "Add or edit time" : "Log time",
         work: Math.round(wk),
@@ -201,24 +217,30 @@ export function selectTimesheet(s: Snapshot, tv: TimeViewsUi, today: string) {
 
   // Week total: all seven days, also with days off hidden.
   const weekTotal = dayTotals.reduce((a, n) => a + n, 0);
-  const [wkOkW, wkOverW] = capBar(weekTotal, cap.weekCap);
+  const [wkOkW, wkOverW] = capBar(weekTotal, cap.capIn(days));
 
   const dayHeads: TsDay[] = cols.map((col) => {
     const iso = days[col];
     const isToday = iso === today;
     const [okW, overW] = capBar(dayTotals[col], cap.dayCap(iso));
+    const leave = cap.leave(iso);
+    const none = leave && !dayTotals[col];
     return {
       iso,
       // No year (the week above shows it), so it fits the column.
       label: WEEKDAYS[col] + ", " + formatDate(iso, c.prefs, { today, year: "never" }),
+      leave,
       today: isToday,
       labelFg: isToday ? "#0060AD" : "#6B7280",
       labelWeight: isToday ? 600 : 400,
-      total: durLabel(dayTotals[col]),
+      // On leave: "Leave", or the time logged anyway with "Leave" under it.
+      total: none ? "Leave" : durLabel(dayTotals[col]),
+      totalFg: none ? "#6B7280" : "#111827",
+      note: leave && !none ? "Leave" : "",
       okW,
       overW,
       topBorder: isToday ? "#0091FF" : "transparent",
-      colBg: cap.offDay(iso) ? "#F7F8F9" : "#FFFFFF",
+      colBg: cap.offDay(iso) || leave ? "#F7F8F9" : "#FFFFFF",
     };
   });
 
@@ -247,7 +269,7 @@ export function selectTimesheet(s: Snapshot, tv: TimeViewsUi, today: string) {
         // No year: the week above shows it.
         label: WEEKDAYS[days.indexOf(iso)] + ", " + formatDate(iso, c.prefs, { today, year: "never" }) + (isToday ? " · Today" : ""),
         labelFg: isToday ? "#0060AD" : "#111827",
-        total: durLabel(list.reduce((a, e) => a + e.mins, 0)),
+        total: durLabel(list.reduce((a, e) => a + e.mins, 0)) + (cap.leave(iso) ? " · Leave" : ""),
         items: list.map((e) => {
           const t = s.tasks[e.taskId];
           return {

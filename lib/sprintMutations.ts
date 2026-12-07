@@ -6,9 +6,10 @@
 import { z } from "zod";
 import type { Snapshot } from "../server/snapshot.ts";
 import { todayIso } from "./dates.ts";
+import { isIsoDate } from "./estimates.ts";
 import { ID_PATTERN } from "./ids.ts";
 import type { Mutation } from "./store.ts";
-import { completeSprint, MAX_EXCLUDED_DAYS, normalizeExcluded, OUT_OF_SPRINT, sprintDraftError, workDaysOf, type Sprint } from "./sprints.ts";
+import { canSetLeave, completeSprint, MAX_EXCLUDED_DAYS, normalizeExcluded, OUT_OF_SPRINT, sprintDraftError, workDaysOf, type Sprint } from "./sprints.ts";
 import { isOpenSprint, withOutOfSprint, type Task } from "./tasks.ts";
 
 type S = Snapshot;
@@ -17,6 +18,8 @@ const newId = z.string().regex(ID_PATTERN);
 /** An existing row; the server looks it up (seed ids predate R3). */
 const ref = z.string().min(1).max(64);
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+/** The most days one leave change may mark (a sprint is at most 3 months). */
+export const MAX_LEAVE_CHANGE = 100;
 /** SprintDialog: Name (maxLength 80), the dates and the days left out; a goal saved earlier is kept. Without `excludedDays`, an edit keeps the saved ones. */
 const draft = { name: z.string().max(80), goal: z.string().max(2000).optional(), start: isoDate, end: isoDate, excludedDays: z.array(isoDate).max(MAX_EXCLUDED_DAYS).optional() };
 
@@ -35,14 +38,28 @@ export const SPRINT_SCHEMAS = {
   "sprint.moveTasks": z.object({ ids: z.array(ref).min(1).max(2000), sprintId: z.union([ref, z.literal("")]) }).strict(),
   /** Task detail → Sprint: the active sprint's id, or "out" (Out of sprint). */
   "task.setSprint": z.object({ id: ref, sprint: z.union([ref, z.literal(OUT_OF_SPRINT)]) }).strict(),
+  /** Leave: mark `days` as `userId`'s leave, or not. Their own, or anyone's for owners and managers. */
+  "leave.set": z.object({ userId: ref, days: z.array(z.string().refine(isIsoDate)).min(1).max(MAX_LEAVE_CHANGE), leave: z.boolean() }).strict(),
 } as const;
 
 export type SprintMutationName = keyof typeof SPRINT_SCHEMAS;
 export type SprintArgs<N extends SprintMutationName> = z.infer<(typeof SPRINT_SCHEMAS)[N]>;
 /** What these return: the sprint list as the caller may see it, and the committed rows of the tasks that changed. */
 export type SprintResult = { sprints: Sprint[]; tasks: Task[] };
+/** What leave.set returns: the person's leave days as stored now. */
+export type LeaveResult = { userId: string; days: string[] };
 
 const isManager = (s: S) => s.membership.role === "owner" || s.membership.role === "manager";
+
+export { canSetLeave };
+
+/** `days` with `change` marked as leave (`leave`) or not: sorted, unique. */
+export function withLeave(days: readonly string[] | undefined, change: readonly string[], leave: boolean): string[] {
+  const set = new Set(days ?? []);
+  for (const d of change) if (leave) set.add(d);
+  else set.delete(d);
+  return [...set].sort();
+}
 /** The draft's excluded days as the server stores them (normalizeExcluded), or the sprint's own when the edit leaves them out. */
 const excludedOf = (s: S, a: { start: string; end: string; excludedDays?: string[] }, before?: Sprint) =>
   normalizeExcluded(a.excludedDays ?? before?.excludedDays, a.start, a.end, workDaysOf(s.wsSettings));
@@ -102,11 +119,19 @@ export function sprintApply(now: () => number = Date.now, today: () => string = 
       if (a.sprint !== active.id) return s;
       return { ...s, tasks: { ...s.tasks, [a.id]: { ...before, sprintId: active.id, outOfSprint: "" } } };
     },
+    "leave.set": (s, a) => {
+      if (!canSetLeave(s.membership.role, s.me.id, a.userId)) return s;
+      return { ...s, sprintTime: { ...s.sprintTime, daysOff: { ...s.sprintTime.daysOff, [a.userId]: withLeave(s.sprintTime.daysOff[a.userId], a.days, a.leave) } } };
+    },
   };
 }
 
 /** Merges a committed result: the sprint list as returned, and the task rows. */
 export function mergeSprintResult(s: S, result: unknown): S {
+  const leave = result as Partial<LeaveResult> | null;
+  if (leave && typeof leave.userId === "string" && Array.isArray(leave.days)) {
+    return { ...s, sprintTime: { ...s.sprintTime, daysOff: { ...s.sprintTime.daysOff, [leave.userId]: leave.days } } };
+  }
   const r = result as Partial<SprintResult> | null;
   if (!r?.sprints) return s;
   const tasks = { ...s.tasks };

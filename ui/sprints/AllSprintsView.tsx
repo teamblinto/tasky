@@ -294,7 +294,7 @@ function DepartmentTable({ title, depts, emptyText }: { title: string; depts: De
               aria-expanded={isOpen}
               onClick={() => setOpenDepts((now) => (isOpen ? now.filter((x) => x !== d.dept) : [...now, d.dept]))}
             >
-              <svg className="max-w-none transition-transform" style={{ transform: isOpen ? "none" : "rotate(-90deg)" }} width="16" height="16" viewBox="0 0 24 24" fill="#6B7280" stroke="#6B7280" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">
+              <svg className="relative pointer-events-none max-w-none transition-transform" style={{ transform: isOpen ? "none" : "rotate(-90deg)" }} width="16" height="16" viewBox="0 0 24 24" fill="#6B7280" stroke="#6B7280" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">
                 <path d="M7 10l5 5 5-5z" />
               </svg>
               <span className="truncate text-[14px] text-[#111827]">{name}</span>
@@ -671,6 +671,65 @@ function BreakdownCells({ row, estimate }: { row: OpenTaskRow; estimate: string 
   );
 }
 
+type LeaveDeps = { set: (uid: string, days: string[], leave: boolean) => void; prefs: Parameters<typeof formatDate>[1] };
+
+/**
+ * A person's Available days in the Team view, and their leave: the sprint's
+ * working days to tick as leave (it takes those days out of their available
+ * hours). Their own, or anyone's for owners and managers; others see the list.
+ */
+function LeaveCell({ person: p, deps }: { person: PersonLoad; deps: LeaveDeps }) {
+  const [open, setOpen] = useState(false);
+  const ref = useDismiss(open, setOpen);
+  const on = new Set(p.leave);
+  const away = p.leave.length;
+  return (
+    <span className="relative min-w-0 inline-flex" ref={ref}>
+      <button
+        type="button"
+        className="zt-cell h-[28px] -ml-[6px] px-[6px] rounded-[6px] border-0 bg-transparent font-sans text-[13px] text-[#374151] tabular-nums cursor-pointer inline-flex items-center gap-[4px] whitespace-nowrap"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={`${p.name}: ${daysLabel(p.days)} available${away ? `, ${daysLabel(away)} on leave` : ""}. ${p.canSetLeave ? "Edit leave" : "Show leave"}`}
+        data-tip={away ? `${daysLabel(away)} on leave` : undefined}
+        onClick={() => setOpen(!open)}
+      >
+        {daysLabel(p.days)}
+        {away > 0 && <span className="h-[18px] px-[5px] rounded-[4px] bg-[#FEF3C7] text-[#92400E] text-[11px] font-medium inline-flex items-center">−{away}</span>}
+      </button>
+      {open && (
+        <div role="dialog" aria-label={`${p.name}’s leave`} className={popover + " left-[-6px] top-[32px] w-[260px] cursor-default"}>
+          <div className={menuTitle}>Leave · {p.name}</div>
+          <p className="m-0 px-[8px] pb-[6px] text-[12px] leading-[17px] text-[#6B7280]">
+            {p.canSetLeave ? "Tick the days off. They don’t count toward the available hours." : "Days off in this sprint. They don’t count toward the available hours."}
+          </p>
+          <ul className="zt-scroll m-0 p-0 list-none max-h-[280px] overflow-y-auto flex flex-col gap-[2px]">
+            {p.dates.map((d) => (
+              <li key={d}>
+                <label className={menuOpt + (p.canSetLeave ? "" : " cursor-default")}>
+                  <input
+                    type="checkbox"
+                    className="m-0 w-[15px] h-[15px] accent-[#0070C9]"
+                    checked={on.has(d)}
+                    disabled={!p.canSetLeave}
+                    onChange={(ev) => deps.set(p.uid, [d], ev.target.checked)}
+                  />
+                  <span className="flex-1">{formatDate(d, deps.prefs, { weekday: true })}</span>
+                  {on.has(d) && <span className="text-[12px] text-[#92400E]">Leave</span>}
+                </label>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-[4px] px-[8px] pt-[8px] pb-[4px] border-t border-solid border-x-0 border-b-0 border-[#F3F4F6] flex items-center justify-between text-[12px] text-[#6B7280] tabular-nums">
+            <span>{daysLabel(p.days)} available</span>
+            <span className="font-semibold text-[#111827]">{p.capLabel}</span>
+          </div>
+        </div>
+      )}
+    </span>
+  );
+}
+
 /**
  * Team view of a sprint: one row per person with how much of their work is
  * completed (estimates of finished tasks of all they have in it) and the hours
@@ -679,7 +738,20 @@ function BreakdownCells({ row, estimate }: { row: OpenTaskRow; estimate: string 
  * tasks they manage. `estimateOnly` (out of sprint work, which isn't planned
  * against anyone's hours): just the estimated time, no bar or capacity.
  */
-function TeamTable({ sprint, dept, estimateOnly = false, emptyText = "No one in this department." }: { sprint: SprintRowV; dept: string; estimateOnly?: boolean; emptyText?: string }) {
+function TeamTable({
+  sprint,
+  dept,
+  estimateOnly = false,
+  emptyText = "No one in this department.",
+  leave,
+}: {
+  sprint: SprintRowV;
+  dept: string;
+  estimateOnly?: boolean;
+  emptyText?: string;
+  /** The Available cell's leave editor (the sprint's own table only). */
+  leave?: LeaveDeps;
+}) {
   const [openIds, setOpenIds] = useState<string[]>([]);
   const people = sprint.load.filter((p) => (p.member || p.planned > 0) && (!dept || (p.dept || "~") === dept)).sort((a, b) => b.planned - a.planned || a.name.localeCompare(b.name));
   if (!people.length) {
@@ -704,27 +776,42 @@ function TeamTable({ sprint, dept, estimateOnly = false, emptyText = "No one in 
         const breakdown: [string, OpenTaskRow, string, boolean?][] = [...assigned.map((r): [string, OpenTaskRow, string] => [r.id, r, r.estLabel]), ...managed.map((r): [string, OpenTaskRow, string, boolean] => ["pm-" + r.id, r, hoursLabel(r.pmEstimate), true])];
         return (
           <div key={p.uid} className="border-b border-solid border-x-0 border-t-0 border-[#F3F4F6] last:border-b-0">
-            <button
-              type="button"
-              className={"zt-row w-full h-[44px] px-[20px] border-0 bg-transparent font-sans text-left cursor-pointer " + grid}
-              aria-expanded={isOpen}
-              onClick={() => setOpenIds(isOpen ? openIds.filter((x) => x !== p.uid) : [...openIds, p.uid])}
-            >
+            {/* The row opens the breakdown (a button behind its cells); the Available cell has its own leave button. */}
+            <div className={"zt-row relative w-full h-[44px] px-[20px] box-border font-sans text-left " + grid}>
+              <button
+                type="button"
+                className="absolute inset-0 w-full h-full border-0 bg-transparent p-0 cursor-pointer"
+                aria-expanded={isOpen}
+                aria-label={(isOpen ? "Hide " : "Show ") + p.name + "’s tasks"}
+                onClick={() => setOpenIds(isOpen ? openIds.filter((x) => x !== p.uid) : [...openIds, p.uid])}
+              />
               <svg className="max-w-none transition-transform" style={{ transform: isOpen ? "none" : "rotate(-90deg)" }} width="16" height="16" viewBox="0 0 24 24" fill="#6B7280" stroke="#6B7280" strokeWidth="1.5" strokeLinejoin="round" aria-hidden="true">
                 <path d="M7 10l5 5 5-5z" />
               </svg>
-              <span className="min-w-0 flex items-center gap-[10px]">
+              <span className="relative pointer-events-none min-w-0 flex items-center gap-[10px]">
                 <Avatar person={p} size={24} />
                 <span className="truncate text-[14px] text-[#111827]">{p.name}</span>
               </span>
-              <span className="text-[13px] text-[#374151] tabular-nums">{p.tasks}</span>
-              <span className="text-[13px] text-[#374151] tabular-nums">{estimateOnly ? "" : daysLabel(p.days)}</span>
-              {estimateOnly ? <span /> : <ProgressBar completed={p.completed} planned={p.planned} label={`${p.name}: ${hoursLabel(p.completed)} of ${hoursLabel(p.planned)} completed`} />}
-              <span className="text-right text-[13px] tabular-nums" data-tip={estimateOnly ? undefined : levelTip(p.level, sprint.limits)}>
+              <span className="relative pointer-events-none text-[13px] text-[#374151] tabular-nums">{p.tasks}</span>
+              {estimateOnly ? (
+                <span />
+              ) : leave ? (
+                <LeaveCell person={p} deps={leave} />
+              ) : (
+                <span className="relative pointer-events-none text-[13px] text-[#374151] tabular-nums">{daysLabel(p.days)}</span>
+              )}
+              {estimateOnly ? (
+                <span />
+              ) : (
+                <span className="relative pointer-events-none">
+                  <ProgressBar completed={p.completed} planned={p.planned} label={`${p.name}: ${hoursLabel(p.completed)} of ${hoursLabel(p.planned)} completed`} />
+                </span>
+              )}
+              <span className="relative pointer-events-none text-right text-[13px] tabular-nums" data-tip={estimateOnly ? undefined : levelTip(p.level, sprint.limits)}>
                 <span style={{ color: (!estimateOnly && LEVEL_TEXT[p.level]) || "#111827", fontWeight: 600 }}>{p.plannedLabel}</span>
                 {!estimateOnly && <span className="text-[#9CA3AF]"> / {p.capLabel}</span>}
               </span>
-            </button>
+            </div>
             {isOpen && (
               <div className="bg-[#FAFBFC] border-t border-solid border-x-0 border-b-0 border-[#F3F4F6]">
                 {!breakdown.length ? (
@@ -923,7 +1010,7 @@ export function AllSprintsView({ asp }: { asp: Asp }) {
             </div>
           </header>
           {team ? (
-            <TeamTable key={sprint.id} sprint={sprint} dept={dept} />
+            <TeamTable key={sprint.id} sprint={sprint} dept={dept} leave={{ set: asp.setLeave, prefs: asp.datePrefs }} />
           ) : (
             <SprintTaskTable
               key={sprint.id}

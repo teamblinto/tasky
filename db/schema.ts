@@ -313,6 +313,25 @@ export const sprints = pgTable(
 );
 
 /** Trash entries, one per visible entry (mockData.js:1365-1378). Rows stay in their tables. */
+/**
+ * Leave: the days a person is away (recorded in Tasky, not an HRMS). A leave
+ * day isn't available in a sprint (no capacity) and shows as "Leave" in
+ * Workload and Timesheet. Owners and managers set anyone's, everyone their own.
+ */
+export const leaveDays = pgTable(
+  "leave_days",
+  {
+    workspaceId: ws(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    day: date("day").notNull(),
+    createdBy: text("created_by").references(() => user.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.userId, t.day] })],
+);
+
 export const trash = pgTable(
   "trash",
   {
@@ -359,6 +378,8 @@ export const tasks = pgTable(
     estimate: jsonb("estimate").notNull().default({}),
     /** The manager's estimate (model/managerTime.js:11). */
     pmEstimate: text("pm_estimate"),
+    /** The manager's estimate per day (ISO date → working minutes as typed); null: all of pm_estimate on the due date. */
+    pmEstimateDays: jsonb("pm_estimate_days"),
     repeat: jsonb("repeat"),
     sprintId: text("sprint_id").references(() => sprints.id, { onDelete: "set null" }),
     /** The sprint this task was unplanned work in (model/sprints.js:40). */

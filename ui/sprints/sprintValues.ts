@@ -5,7 +5,7 @@
 import type { Mutation } from "@/lib/store";
 import type { Snapshot } from "@/server/snapshot";
 import { createId } from "@/lib/ids";
-import { sprintMutation } from "@/lib/sprintMutations";
+import { canSetLeave, sprintMutation } from "@/lib/sprintMutations";
 import { selectSprints, type Outcome, type SprintRow, type SprintsData, type SprintStats, type SprintTaskRow } from "@/lib/selectors/sprints";
 import type { SprintDraft } from "@/lib/sprints";
 
@@ -33,6 +33,8 @@ export type SprintVals =
       /** `moveTo`: a planned sprint's id, "" for the backlog, or "new". */
       complete: (id: string, moveTo: string) => void;
       moveTasks: (ids: string[], sprintId: string) => void;
+      /** Marks `days` as `uid`'s leave, or not (their own, or anyone's for owners and managers). */
+      setLeave: (uid: string, days: string[], leave: boolean) => void;
     });
 
 export type SprintDeps = { mutate: (m: Mutation<Snapshot>) => void; openTask: (id: string) => void; today: string };
@@ -72,5 +74,6 @@ export function sprintValues(server: Snapshot, page: string, deps: SprintDeps): 
     start: (id) => data.canManage && run(sprintMutation("sprint.start", { id })),
     complete: (id, moveTo) => data.canManage && run(sprintMutation("sprint.complete", { id, moveTo, newId: createId() })),
     moveTasks: (ids, sprintId) => ids.length > 0 && run(sprintMutation("sprint.moveTasks", { ids, sprintId })),
+    setLeave: (uid, days, leave) => days.length > 0 && canSetLeave(server.membership.role, server.me.id, uid) && run(sprintMutation("leave.set", { userId: uid, days, leave })),
   };
 }

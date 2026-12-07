@@ -4,6 +4,7 @@
 // inheritance and out-of-sprint marking. Pure: no DB, no DOM.
 // Prototype: model/statuses.js, model/defaults.js, model/folders.js,
 // model/links.js, model/sprints.js, TM.setState (TaskyModel.js:717-1000).
+import { pmDaysOf } from "./estimates.ts";
 
 /** A task as the client store holds it. Empty values are "" as in the prototype's state. */
 export type Task = {
@@ -31,6 +32,8 @@ export type Task = {
   completedAt: string;
   /** The manager's own estimate ("2h"; managerTime.js), read by sprint load (Phase 12). */
   pmEstimate?: string;
+  /** Its days (ISO date → working minutes) when the manager split it; else all on the due date. */
+  pmEstimateDays?: Record<string, number>;
 };
 
 export type Repeat = Record<string, unknown>;
@@ -263,6 +266,7 @@ export type TaskRow = {
   outcome: boolean | null;
   completedAt: string | null;
   pmEstimate?: string | null;
+  pmEstimateDays?: unknown;
 };
 
 export function taskFromRow(r: TaskRow): Task {
@@ -287,5 +291,6 @@ export function taskFromRow(r: TaskRow): Task {
     outcome: r.outcome,
     completedAt: r.completedAt ?? "",
     ...(r.pmEstimate ? { pmEstimate: r.pmEstimate } : {}),
+    ...(r.pmEstimate && pmDaysOf(r.pmEstimateDays) ? { pmEstimateDays: pmDaysOf(r.pmEstimateDays) } : {}),
   };
 }

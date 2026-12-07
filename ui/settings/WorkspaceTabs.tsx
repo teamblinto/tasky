@@ -592,7 +592,7 @@ export function SprintsTab({ sg }: { sg: SettingsVals }) {
         <div className="[padding:16px_24px] flex flex-wrap items-center justify-between [gap:12px]">
           <span className="flex items-center [gap:4px]">
             <h2 className="[margin:0] [font-size:16px] font-semibold [color:#111827]">Working hours</h2>
-            <InfoTip text="Full-time employees follow the Work schedule unless you change their hours. Days off come from the HRMS." />
+            <InfoTip text="Full-time employees follow the Work schedule unless you change their hours. Leave days are set in Sprints → Team (Available)." />
           </span>
           <input
             className={SPRINT_INPUT + " w-[200px]"}

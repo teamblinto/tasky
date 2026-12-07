@@ -5,6 +5,7 @@
 import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
+import { pmDaysOf } from "../lib/estimates.ts";
 import { MAX_TASK_ACTIVITY, type DetailFile, type TaskDetail } from "../lib/taskDetail.ts";
 import { canTask, loadAccessData, type MemberCtx } from "./policy.ts";
 
@@ -34,6 +35,7 @@ export async function loadTaskDetail(db: Db = getDb(), ctx: MemberCtx, taskId: s
       blockNoteHtml: schema.tasks.blockNoteHtml,
       links: schema.tasks.links,
       pmEstimate: schema.tasks.pmEstimate,
+      pmEstimateDays: schema.tasks.pmEstimateDays,
       createdBy: schema.tasks.createdBy,
       createdAt: schema.tasks.createdAt,
     })
@@ -89,6 +91,7 @@ export async function loadTaskDetail(db: Db = getDb(), ctx: MemberCtx, taskId: s
     blockNote: t.blockNoteHtml ?? "",
     links: Array.isArray(t.links) ? (t.links as { url: string; title: string }[]) : [],
     pmEstimate: t.pmEstimate ?? "",
+    ...(t.pmEstimate && pmDaysOf(t.pmEstimateDays) ? { pmEstimateDays: pmDaysOf(t.pmEstimateDays) } : {}),
     createdBy: t.createdBy ?? "",
     createdAt: ms(t.createdAt),
     logged: { mins: logs?.mins ?? 0, count: logs?.count ?? 0, pmMins: logs?.pmMins ?? 0 },

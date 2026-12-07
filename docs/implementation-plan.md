@@ -113,7 +113,7 @@ The critical path is 0 → 1 → 2 → 3 → 5 → 6 → 7 → 8 → 13 → 16 �
 | O11 | Due-date reminders: build the job, or keep parity (none)? Digest: not built (#2) | Parity: none | Phase 16 |
 | O12 | Workspace timezone column for "today" in jobs | Add it hidden, captured at workspace creation | Phase 16 |
 | O13 | API token default expiry (D7) | "Never", as in the prototype | Phase 15 |
-| O14 | HRMS days-off source (#21, D5) | Sample days off from the seed in preview; none in prod | Phase 12 |
+| O14 | HRMS days-off source (#21, D5) | Decided 2026-12-07: leave recorded in Tasky (`leave_days`, Sprints → Team), set by the person or an owner/manager; the seed's sample days stay in preview and test builds | Phase 12 |
 | O15 | Preview environment access (D11) | Behind platform auth; seed data only | Phase 1 |
 | O16 | Profile control replacing the demo AccountSwitcher (needs a design) | Reuse the WorkspaceSwitcher's menu styles with "Sign out" | Phase 2 |
 

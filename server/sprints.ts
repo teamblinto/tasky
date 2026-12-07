@@ -8,10 +8,10 @@
 // sprint. Completing records `done_stats` over every task of the workspace
 // and is audited (security.md §8.5, SEC-22). Also: the sprint list and the
 // sprint time (days off, own hours) the snapshot carries.
-import { and, asc, eq, ne } from "drizzle-orm";
+import { and, asc, eq, inArray, ne } from "drizzle-orm";
 import type { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
-import { SPRINT_SCHEMAS, type SprintResult } from "../lib/sprintMutations.ts";
+import { canSetLeave, SPRINT_SCHEMAS, withLeave, type LeaveResult, type SprintResult } from "../lib/sprintMutations.ts";
 import { completeSprint, normalizeExcluded, OUT_OF_SPRINT, ownDayMinutes, sprintDraftError, workDaysOf, type DoneStats, type Sprint } from "../lib/sprints.ts";
 import { wsSettingsOf, type WsSettings } from "../lib/settings.ts";
 import { withOutOfSprint } from "../lib/tasks.ts";
@@ -49,26 +49,52 @@ export async function loadSprints(db: Db, ctx: Pick<MemberCtx, "workspaceId" | "
 }
 
 /**
- * HRMS days off (open decision 21, O14): the seed's sample days off on the
- * preview and in test builds, none in production. They are the prototype's
- * src/demo/hrms.js sample (Yusuf the 6th working day, Amina the 3rd and 4th)
- * from the seed's day, 2026-11-30.
+ * Sample days off (open decision 21, O14): the prototype's src/demo/hrms.js
+ * sample (Yusuf the 6th working day, Amina the 3rd and 4th) from the seed's
+ * day, 2026-11-30, on the preview and in test builds only, added to the leave
+ * recorded in Tasky (`leave_days`).
  */
 const SEED_DAYS_OFF: Record<string, string[]> = { "demo-yusuf": ["2026-12-08"], "demo-amina": ["2026-12-03", "2026-12-04"] };
 export const sampleDaysOffOn = () => process.env.TASKY_ENV === "preview" || process.env.TASKY_TEST_BUILD === "1";
 
+/** One person's leave days in the workspace, sorted. */
+async function leaveOf(db: Db, workspaceId: string, userId: string): Promise<string[]> {
+  const rows = await db
+    .select({ day: schema.leaveDays.day })
+    .from(schema.leaveDays)
+    .where(and(eq(schema.leaveDays.workspaceId, workspaceId), eq(schema.leaveDays.userId, userId)))
+    .orderBy(asc(schema.leaveDays.day));
+  return rows.map((r) => r.day);
+}
+
+/** The leave days of `peopleIds` in the workspace (leave_days), by person. */
+export async function loadLeave(db: Db, workspaceId: string, peopleIds: readonly string[]): Promise<Record<string, string[]>> {
+  if (!peopleIds.length) return {};
+  const rows = await db
+    .select({ userId: schema.leaveDays.userId, day: schema.leaveDays.day })
+    .from(schema.leaveDays)
+    .where(and(eq(schema.leaveDays.workspaceId, workspaceId), inArray(schema.leaveDays.userId, [...peopleIds])))
+    .orderBy(asc(schema.leaveDays.day));
+  const out: Record<string, string[]> = {};
+  for (const r of rows) (out[r.userId] ??= []).push(r.day);
+  return out;
+}
+
 /**
- * Sprint time for the people `ctx` sees: their days off and their own hours a
- * day (Settings → Sprints, as minutes; null follows the Work schedule). Sprint
- * capacity reads them for every person (sprints.js:344). Prototype behaviour
- * until the owner decides D5: everyone who sees a person sees their days off.
+ * Sprint time for the people `ctx` sees: their days off (leave) and their own
+ * hours a day (Settings → Sprints, as minutes; null follows the Work
+ * schedule). Sprint capacity, Workload and Timesheet read them
+ * (sprints.js:344). Prototype behaviour until the owner decides D5: everyone
+ * who sees a person sees their days off.
  */
-export function sprintTimeFor(stored: WsSettings, peopleIds: readonly string[]): { daysOff: Record<string, string[]>; ownMinutes: Record<string, number | null> } {
-  const off = sampleDaysOffOn() ? SEED_DAYS_OFF : {};
-  return {
-    daysOff: Object.fromEntries(peopleIds.filter((id) => off[id]).map((id) => [id, off[id]])),
-    ownMinutes: Object.fromEntries(peopleIds.map((id) => [id, ownDayMinutes(stored, id)])),
-  };
+export function sprintTimeFor(stored: WsSettings, peopleIds: readonly string[], leave: Record<string, string[]> = {}): { daysOff: Record<string, string[]>; ownMinutes: Record<string, number | null> } {
+  const sample = sampleDaysOffOn() ? SEED_DAYS_OFF : {};
+  const daysOff: Record<string, string[]> = {};
+  for (const id of peopleIds) {
+    const days = withLeave(sample[id], leave[id] ?? [], true);
+    if (days.length) daysOff[id] = days;
+  }
+  return { daysOff, ownMinutes: Object.fromEntries(peopleIds.map((id) => [id, ownDayMinutes(stored, id)])) };
 }
 
 // ---------------------------------------------------------------------------
@@ -296,4 +322,37 @@ const taskSetSprint = defineMutation({
   },
 });
 
-export const SPRINT_MUTATIONS = [sprintCreate, sprintUpdate, sprintDelete, sprintStart, sprintComplete, sprintMoveTasks, taskSetSprint];
+/**
+ * Leave (Sprints → Team): marks days as a person's leave, or not. Their own,
+ * or anyone's in the workspace for owners and managers. Emits: member upd
+ * (everyone's snapshot: sprint capacity, Workload, Timesheet).
+ */
+const leaveSet = defineMutation({
+  name: "leave.set",
+  scope: "workspace",
+  schema: SPRINT_SCHEMAS["leave.set"],
+  run: async ({ ctx, input, tx, emit }): Promise<LeaveResult> => {
+    if (!canSetLeave(ctx.role, ctx.userId, input.userId)) throw forbidden();
+    const [member] = await tx
+      .select({ userId: schema.memberships.userId })
+      .from(schema.memberships)
+      .where(and(eq(schema.memberships.workspaceId, ctx.workspaceId), eq(schema.memberships.userId, input.userId), eq(schema.memberships.status, "active")));
+    if (!member) throw notFound();
+    const days = [...new Set(input.days)];
+    if (input.leave) {
+      await tx
+        .insert(schema.leaveDays)
+        .values(days.map((day) => ({ workspaceId: ctx.workspaceId, userId: input.userId, day, createdBy: ctx.userId })))
+        .onConflictDoNothing();
+    } else {
+      await tx
+        .delete(schema.leaveDays)
+        .where(and(eq(schema.leaveDays.workspaceId, ctx.workspaceId), eq(schema.leaveDays.userId, input.userId), inArray(schema.leaveDays.day, days)));
+    }
+    emit(ev("member", input.userId, "upd"), "workspace");
+    const sample = sampleDaysOffOn() ? (SEED_DAYS_OFF[input.userId] ?? []) : [];
+    return { userId: input.userId, days: withLeave(sample, await leaveOf(tx, ctx.workspaceId, input.userId), true) };
+  },
+});
+
+export const SPRINT_MUTATIONS = [sprintCreate, sprintUpdate, sprintDelete, sprintStart, sprintComplete, sprintMoveTasks, taskSetSprint, leaveSet];

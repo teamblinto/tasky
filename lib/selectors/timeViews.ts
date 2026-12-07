@@ -43,30 +43,42 @@ export type Capacity = {
   workMins: (wd: number) => number;
   /** `je`: the week's working minutes without breaks. */
   weekWork: number;
-  /** `Qe(iso)`: the day's capacity, break included (0 off). */
+  /** `Qe(iso)`: the day's capacity, break included (0 off or on leave). */
   dayCap: (iso: string) => number;
   /** `offDay(iso)`: not a work day in the schedule. */
   offDay: (iso: string) => boolean;
+  /** A work day the person is on leave (their days off, Sprints → Team): no capacity, shown as "Leave". */
+  leave: (iso: string) => boolean;
+  /** The capacity of `days` (a week), break included, leave taken out. */
+  capIn: (days: readonly string[]) => number;
+  /** The working minutes of `days` without breaks, leave taken out. */
+  workIn: (days: readonly string[]) => number;
   /** `workCols`: the week columns (0 = Monday … 6 = Sunday) that are work days. */
   workCols: number[];
   /** `De`: the week's capacity, break included. */
   weekCap: number;
 };
 
-/** The workspace's schedule (Settings → Work schedule), as the time views read it. */
-export function capacityOf(s: Pick<Snapshot, "settings" | "wsSettings">): Capacity {
+/** The workspace's schedule (Settings → Work schedule), as the time views read it; with `uid`, that person's leave too. */
+export function capacityOf(s: Pick<Snapshot, "settings" | "wsSettings"> & { sprintTime?: Pick<Snapshot["sprintTime"], "daysOff"> }, uid?: string): Capacity {
   const w: WorkSchedule = s.settings.work;
   const workDays = s.wsSettings.workDays?.length ? s.wsSettings.workDays : [1, 2, 3, 4, 5];
   const dayMins = workdayMinutes(w);
   const workMins = (wd: number) => (workDays.includes(wd) ? Math.max(0, dayMins - breakMinutesFor(w, wd)) : 0);
   const offDay = (iso: string) => !workDays.includes(weekdayOf(iso));
+  const away = new Set(uid ? (s.sprintTime?.daysOff?.[uid] ?? []) : []);
+  const leave = (iso: string) => away.has(iso) && !offDay(iso);
+  const dayCap = (iso: string) => (offDay(iso) || leave(iso) ? 0 : dayMins);
   return {
     workDays,
     dayMins,
     workMins,
     weekWork: workDays.reduce((a, wd) => a + workMins(wd), 0),
-    dayCap: (iso) => (offDay(iso) ? 0 : dayMins),
+    dayCap,
     offDay,
+    leave,
+    capIn: (days) => days.reduce((a, d) => a + dayCap(d), 0),
+    workIn: (days) => days.reduce((a, d) => a + (leave(d) ? 0 : workMins(weekdayOf(d))), 0),
     workCols: [0, 1, 2, 3, 4, 5, 6].filter((c) => workDays.includes((c + 1) % 7)),
     weekCap: dayMins * workDays.length,
   };

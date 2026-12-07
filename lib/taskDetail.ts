@@ -8,6 +8,7 @@
 // input (security.md §8.3).
 import { z } from "zod";
 import type { Snapshot } from "../server/snapshot.ts";
+import { formatDuration, isIsoDate, MAX_PM_MINS } from "./estimates.ts";
 import { ID_PATTERN } from "./ids.ts";
 import { richTextToPlain } from "./richText.ts";
 import type { Mutation } from "./store.ts";
@@ -45,6 +46,8 @@ export type TaskDetail = {
   attachments: DetailFile[];
   /** The manager's estimate (model/managerTime.js). */
   pmEstimate: string;
+  /** Its days (ISO date → working minutes), when the manager split it; else it is all on the due date. */
+  pmEstimateDays?: Record<string, number>;
   createdBy: string;
   /** ms since epoch. */
   createdAt: number;
@@ -84,7 +87,17 @@ export const DETAIL_SCHEMAS = {
   /** The task's links, in order (add, edit, delete from the link menu). */
   "task.setLinks": z.object({ id: ref, links: z.array(link).max(50) }).strict(),
   /** The manager's own estimate ("2h", "" to clear): the manager, or an owner or manager role. */
-  "task.setPmEstimate": z.object({ id: ref, pmEstimate: z.string().max(40) }).strict(),
+  "task.setPmEstimate": z
+    .object({
+      id: ref,
+      pmEstimate: z.string().max(40),
+      /** Per day (ISO date → working minutes); left out: the whole estimate goes on the due date. */
+      pmEstimateDays: z
+        .record(z.string().refine(isIsoDate), z.number().int().positive().max(MAX_PM_MINS))
+        .refine((d) => Object.keys(d).length <= 400 && Object.values(d).reduce((x, y) => x + y, 0) <= MAX_PM_MINS)
+        .optional(),
+    })
+    .strict(),
   /** Remove an attachment (soft, in a batch): anyone who can edit its task or comment. */
   "file.remove": z.object({ id: ref }).strict(),
   /** Bring a removed batch back (Undo, Phase 13). */
@@ -96,6 +109,18 @@ export type DetailArgs<N extends DetailMutationName> = z.infer<(typeof DETAIL_SC
 
 /** What these mutations return: the committed detail of the task, when the caller can still open it. */
 export type DetailResult = { detail: TaskDetail | null; taskId: string; batch?: string };
+
+/**
+ * What task.setPmEstimate stores: with days, their total as the label (days
+ * of 0 dropped; none at all clears it); without, the label as typed and no
+ * days. Server and optimistic apply alike.
+ */
+export function pmEstimateInput(a: { pmEstimate: string; pmEstimateDays?: Record<string, number> }): { pmEstimate: string | null; pmEstimateDays: Record<string, number> | null } {
+  if (!a.pmEstimateDays) return { pmEstimate: a.pmEstimate.trim() || null, pmEstimateDays: null };
+  const days = Object.fromEntries(Object.entries(a.pmEstimateDays).filter(([, m]) => m > 0).sort(([x], [y]) => x.localeCompare(y)));
+  const total = Object.values(days).reduce((x, y) => x + y, 0);
+  return total ? { pmEstimate: formatDuration(total), pmEstimateDays: days } : { pmEstimate: null, pmEstimateDays: null };
+}
 
 type S = Snapshot;
 
@@ -145,10 +170,16 @@ export function detailApply(me: string, now: () => number = Date.now): { [N in D
     "task.setText": (s, a) => withDetail(s, a.id, (d) => ({ ...d, [a.field]: a.html })),
     "task.setLinks": (s, a) => withDetail(s, a.id, (d) => ({ ...d, links: a.links })),
     "task.setPmEstimate": (s, a) => {
-      const next = withDetail(s, a.id, (d) => ({ ...d, pmEstimate: a.pmEstimate.trim() }));
+      const pm = pmEstimateInput(a);
+      const fields = { pmEstimate: pm.pmEstimate ?? "", pmEstimateDays: pm.pmEstimateDays ?? undefined };
+      const next = withDetail(s, a.id, (d) => ({ ...d, ...fields }));
       const t = next.tasks[a.id];
-      // The task's copy too: sprint load reads it (Phase 12).
-      return t ? { ...next, tasks: { ...next.tasks, [a.id]: { ...t, pmEstimate: a.pmEstimate.trim() } } } : next;
+      const pmEstimates = { ...(next.time?.pmEstimates ?? {}) };
+      if (fields.pmEstimate) pmEstimates[a.id] = fields.pmEstimate;
+      else delete pmEstimates[a.id];
+      const time = next.time ? { ...next.time, pmEstimates } : next.time;
+      // The task's copy too: sprint load and Workload read it (Phase 12).
+      return { ...next, time, tasks: t ? { ...next.tasks, [a.id]: { ...t, ...fields } } : next.tasks };
     },
     "file.remove": (s, a) => {
       const details = Object.fromEntries(

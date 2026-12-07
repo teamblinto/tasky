@@ -8,6 +8,7 @@ import { formatDate, formatDateRange, type DateFormatPrefs } from "../dateFormat
 import { formatDuration } from "../estimates.ts";
 import { personalOf, workScheduleOf } from "../settings.ts";
 import {
+  canSetLeave,
   addDays,
   endAfterWorkDays,
   hoursOf,
@@ -79,6 +80,11 @@ export type PersonLoad = SprintPerson & {
   days: number;
   totalDays: number;
   freeMins: number;
+  /** The sprint's working days, and those of them they're on leave. */
+  dates: string[];
+  leave: string[];
+  /** Whether the viewer may change their leave (their own, or an owner's or manager's). */
+  canSetLeave: boolean;
 };
 
 /** An outcome or step as shown (a task that is gone keeps its recorded name and status, without a link). */
@@ -252,7 +258,8 @@ export function selectSprints(snap: Snapshot, today: string): SprintsData {
     return [...loadBy.entries()]
       .map(([uid, v]) => {
         const p = personOf(uid);
-        const time = personTime(work, ownMinutes(uid), snap.sprintTime.daysOff[uid], dates);
+        const off = snap.sprintTime.daysOff[uid] ?? [];
+        const time = personTime(work, ownMinutes(uid), off, dates);
         const capacity = time.mins;
         const level = dates.length ? plannedLevel(limits, v.planned, capacity) : "";
         return {
@@ -270,6 +277,9 @@ export function selectSprints(snap: Snapshot, today: string): SprintsData {
           capLabel: hoursOf(capacity),
           days: time.days,
           totalDays: dates.length,
+          dates,
+          leave: dates.filter((d) => off.includes(d)),
+          canSetLeave: canSetLeave(snap.membership.role, snap.me.id, uid),
           freeMins: Math.max(0, (capacity * limits.max) / 100 - v.planned),
         } satisfies PersonLoad;
       })

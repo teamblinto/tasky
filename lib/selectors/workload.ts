@@ -15,6 +15,8 @@ import { addDays, capacityOf, capBar, capTip, durLabel, projectPath, weekdayOf, 
 
 export type WorkloadDay = {
   label: string;
+  /** On leave that day (the total reads "Leave" when nothing is planned). */
+  leave: boolean;
   today: boolean;
   labelFg: string;
   labelWeight: number;
@@ -82,10 +84,10 @@ export function wlManaged(s: Pick<Snapshot, "time">, me: string, t: Task | undef
   return !!t && (t.assignee || me) !== me && t.pm === me && parseDurationMinutes(pmEstimateOf(s, t)) > 0;
 }
 
-/** `WL` (TMB:7553-7563): the estimate the week counts. A managed task's is my manager estimate, all on its due date. */
+/** `WL` (TMB:7553-7563): the estimate the week counts. A managed task's is my manager estimate, on the days I gave it (else its due date). */
 export function wlEstimate(s: Pick<Snapshot, "time">, me: string, t: Task): EstimateFields & { start?: string; due?: string } {
   const e = (t.estimate ?? {}) as EstimateFields;
-  if (wlManaged(s, me, t)) return { estimate: pmEstimateOf(s, t), start: t.start, due: t.due };
+  if (wlManaged(s, me, t)) return { estimate: pmEstimateOf(s, t), ...(t.pmEstimateDays ? { estimateDays: t.pmEstimateDays } : {}), start: t.start, due: t.due };
   return { ...e, start: t.start, due: t.due };
 }
 
@@ -93,8 +95,9 @@ export function wlEstimate(s: Pick<Snapshot, "time">, me: string, t: Task): Esti
 export function selectWorkload(s: Snapshot, tv: TimeViewsUi, today: string, menu?: unknown): WorkloadData {
   const me = s.me.id;
   const prefs = personalOf(s.membership.profile);
-  const cap = capacityOf(s);
+  const cap = capacityOf(s, me);
   const week = weekOf(today, tv.wlWeek);
+  const weekCap = cap.capIn(week.days);
   const { start: po, end: endDay } = week;
   const showDone = tv.wlShowDone !== false;
   const hideWk = tv.wlHideWk !== false;
@@ -147,13 +150,13 @@ export function selectWorkload(s: Snapshot, tv: TimeViewsUi, today: string, menu
           label: m > 0 ? durLabel(m) : "—",
           fg: m > 0 ? "#111827" : "#B8BEC6",
           weight: m > 0 ? 600 : 400,
-          colBg: cap.offDay(week.days[j]) ? "#F3F4F6" : "#FAFAFB",
+          colBg: cap.offDay(week.days[j]) || cap.leave(week.days[j]) ? "#F3F4F6" : "#FAFAFB",
         };
       }),
     };
   });
   const planned = dayTotals.reduce((a, b) => a + b, 0);
-  const bar = capBar(planned, cap.weekCap);
+  const bar = capBar(planned, weekCap);
   // Hide completed drops the rows only: the totals above still count them.
   const rows = allRows.filter((_, i) => showDone || s.tasks[sorted[i]].status !== "done");
   const noEst = sorted.filter((id) => !parseDurationMinutes(wlEstimate(s, me, s.tasks[id]).estimate)).length;
@@ -184,27 +187,31 @@ export function selectWorkload(s: Snapshot, tv: TimeViewsUi, today: string, menu
       const iso = addDays(po, j);
       const isToday = iso === today;
       const off = cap.offDay(iso);
+      const leave = cap.leave(iso);
       const dayCap = cap.dayCap(iso);
-      const b = capBar(total, dayCap);
+      // Work planned on a leave day is all over (a day off in the schedule shows it as a full ok bar).
+      const b = leave && total ? ["0%", "100%"] : capBar(total, dayCap);
       return {
         label: DAY_NAMES[j] + ", " + formatDate(iso, prefs, { today, year: "never" }),
+        leave,
         today: isToday,
         labelFg: isToday ? "#0060AD" : "#6B7280",
         labelWeight: isToday ? 600 : 400,
-        total: durLabel(total),
-        totalFg: !off && total > dayCap ? "#B91C1C" : "#111827",
-        capText: off ? "" : " / " + durLabel(dayCap),
-        capTip: off ? "" : capTip(dayCap, dayCap - cap.workMins(weekdayOf(iso))),
+        // On leave: "Leave", or the work planned anyway (over) with "Leave" under it.
+        total: leave && !total ? "Leave" : durLabel(total),
+        totalFg: leave && !total ? "#6B7280" : !off && total > dayCap ? "#B91C1C" : "#111827",
+        capText: leave ? (total ? "Leave" : "") : off ? "" : " / " + durLabel(dayCap),
+        capTip: off || leave ? "" : capTip(dayCap, dayCap - cap.workMins(weekdayOf(iso))),
         okW: b[0],
         overW: b[1],
         topBorder: isToday ? "#0091FF" : "transparent",
-        colBg: off ? "#F7F8F9" : "#FFFFFF",
+        colBg: off || leave ? "#F7F8F9" : "#FFFFFF",
       };
     }),
     rows,
     empty: !rows.length,
-    weekCap: durLabel(cap.weekCap),
-    weekCapTip: capTip(cap.weekCap, cap.weekCap - cap.weekWork),
+    weekCap: durLabel(weekCap),
+    weekCapTip: capTip(weekCap, weekCap - cap.workIn(week.days)),
     dayCap: durLabel(cap.dayMins),
   };
 }

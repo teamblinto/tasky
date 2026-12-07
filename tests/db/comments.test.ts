@@ -305,6 +305,17 @@ describe.skipIf(!hasDb)("Phase 6: comments, notify, task detail", () => {
       expect((await call(MANAGER, "task.setPmEstimate", { id: DEV, pmEstimate: " 2h " })).status).toBe(200);
       expect((await detail(OWNER, DEV)).body.detail!.pmEstimate).toBe("2h");
     });
+    it("the manager's estimate per day: stored with its total as the label; a label alone drops the days", async () => {
+      const days = { "2026-12-01": 90, "2026-12-02": 30 };
+      expect((await call(MANAGER, "task.setPmEstimate", { id: DEV, pmEstimate: "ignored", pmEstimateDays: days })).status).toBe(200);
+      const [row] = await db().select({ pmEstimate: schema.tasks.pmEstimate, pmEstimateDays: schema.tasks.pmEstimateDays }).from(schema.tasks).where(eq(schema.tasks.id, DEV));
+      expect(row).toEqual({ pmEstimate: "2h", pmEstimateDays: days });
+      expect((await detail(OWNER, DEV)).body.detail).toMatchObject({ pmEstimate: "2h", pmEstimateDays: days });
+      expect((await call(MANAGER, "task.setPmEstimate", { id: DEV, pmEstimate: "bad", pmEstimateDays: { "2026-02-30": 60 } })).status).toBe(400);
+      expect((await call(MANAGER, "task.setPmEstimate", { id: DEV, pmEstimate: "3h" })).status).toBe(200);
+      const [after] = await db().select({ pmEstimate: schema.tasks.pmEstimate, pmEstimateDays: schema.tasks.pmEstimateDays }).from(schema.tasks).where(eq(schema.tasks.id, DEV));
+      expect(after).toEqual({ pmEstimate: "3h", pmEstimateDays: null });
+    });
     it("comment events carry the task id and reach its project only", async () => {
       await call(OWNER, "comment.create", { id: nid(), taskId: TEMPLATES, html: "<p>x</p>" });
       expect(events.filter((e) => e.event.type === "comment")).toEqual([{ event: { type: "comment", id: TEMPLATES, op: "new" }, to: { places: [{ type: "project", id: CAMPAIGN }] } }]);

@@ -19,6 +19,7 @@ import {
   formatDuration,
   parseDurationMinutes,
   parseEstimateInput,
+  pmEstimateByDay,
   taskDateSpan,
   taskSpanDays,
   withWorkEstimate,
@@ -28,7 +29,18 @@ import {
 import type { DraftSource } from "./detailValues";
 
 type EstimateTask = EstimateFields & { start?: string; due?: string; projectId?: string; name?: string };
-type People = { first: string; photo: string; estimate: string; canEdit: boolean; saveEstimate: (text: string) => boolean; assigneeFirst: string; assigneePhoto: string };
+type People = {
+  first: string;
+  photo: string;
+  estimate: string;
+  /** The manager's own days (working minutes), when they split their estimate. */
+  days?: Record<string, number>;
+  canEdit: boolean;
+  /** Saves the total as typed, or the minutes per day (`days`, a task over several days); false when it can't be saved. */
+  saveEstimate: (text: string, days?: Record<string, number>) => boolean;
+  assigneeFirst: string;
+  assigneePhoto: string;
+};
 type Props = {
   anchor: HTMLElement;
   task: EstimateTask;
@@ -67,8 +79,15 @@ export function DurationSuggest({ value, onPick, className = "" }: { value: stri
 export function EstimateEditor({ anchor: e, task: t, taskId, settings: n, datePrefs, onSave: a, onClose: i, unsaved: r, people }: Props) {
   // `people` (task detail, see src/model/managerTime.js): when the task has a
   // manager other than its assignee, the estimate is split per person — the
-  // assignee's (the task estimate) and the manager's own (`pmEstimate`).
+  // assignee's (the task estimate) and the manager's own (`pmEstimate`), each
+  // with a field per day when the task spans several days.
   const [pm, setPm] = useState(people?.estimate || "");
+  const [pmInit] = useState(() =>
+    Object.fromEntries(
+      Object.entries(pmEstimateByDay({ pmEstimate: people?.estimate, pmEstimateDays: people?.days, start: t.start, due: t.due })).map(([D, O]) => [D, formatDuration(O)]),
+    ),
+  );
+  const [pmDays, setPmDays] = useState<Record<string, string>>(pmInit);
   const pmMins = people ? parseEstimateInput(pm) : 0;
   const l = withWorkEstimate(t);
   const [d, f] = useState<Record<string, string>>(() =>
@@ -82,7 +101,8 @@ export function EstimateEditor({ anchor: e, task: t, taskId, settings: n, datePr
     total: formatDuration(estimateMinutes(l)),
     entries: JSON.stringify(d),
   }));
-  const dirty = g !== S.total || JSON.stringify(d) !== S.entries || (!!people && pm.trim() !== (people.estimate || ""));
+  const pmDirty = !!people && (pm.trim() !== (people.estimate || "") || JSON.stringify(pmDays) !== JSON.stringify(pmInit));
+  const dirty = g !== S.total || JSON.stringify(d) !== S.entries || pmDirty;
   const y = useRef(false);
   useLayoutEffect(() => {
     y.current = dirty;
@@ -152,8 +172,20 @@ export function EstimateEditor({ anchor: e, task: t, taskId, settings: n, datePr
       F("The total including break is too large. Enter a shorter duration.");
       return false;
     }
-    if (people?.canEdit && pm.trim() !== (people.estimate || "")) {
-      if (pmMins === null || !people.saveEstimate(pm)) {
+    if (people?.canEdit && pmDirty) {
+      let pmSplit: Record<string, number> | undefined;
+      if (I.count > 1) {
+        pmSplit = {};
+        for (const [ce, ae] of Object.entries(pmDays)) {
+          const ue = parseEstimateInput(ae);
+          if (ue === null) {
+            F(`Enter ${people.first}'s time like 2h or 30m.`);
+            return false;
+          }
+          if (ue) pmSplit[ce] = ue;
+        }
+      }
+      if (pmMins === null || !people.saveEstimate(pm, pmSplit)) {
         F(`Enter ${people.first}'s time like 2h or 30m.`);
         return false;
       }
@@ -180,7 +212,7 @@ export function EstimateEditor({ anchor: e, task: t, taskId, settings: n, datePr
         },
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- re-registered when the fields change, as in the prototype
-    [r, d, g, pm],
+    [r, d, g, pm, pmDays],
   );
   const R = (D: string, O: string) => {
     const P = {
@@ -193,6 +225,20 @@ export function EstimateEditor({ anchor: e, task: t, taskId, settings: n, datePr
     if (he.every((ce) => ce !== null)) {
       M(formatDuration((he as number[]).reduce((ce, ae) => ce + ae, 0)));
     }
+  };
+  /** A manager's day changed: the total follows when every day reads. */
+  const setPmDay = (D: string, O: string) => {
+    const P = { ...pmDays, [D]: O };
+    setPmDays(P);
+    F("");
+    const he = Object.values(P).map(parseEstimateInput);
+    if (he.every((ce) => ce !== null)) setPm(formatDuration((he as number[]).reduce((ce, ae) => ce + ae, 0)));
+  };
+  const setPmTotal = (v: string) => {
+    setPm(v);
+    F("");
+    // As the assignee's: a new total goes on the due date.
+    if (I.count > 1) setPmDays({ [t.due!]: v });
   };
   return createPortal(
     <form
@@ -292,11 +338,11 @@ export function EstimateEditor({ anchor: e, task: t, taskId, settings: n, datePr
       )}
       {people && (
         <Fragment>
-          <label className="mt-2 flex items-center justify-between gap-3 text-sm">
+          <label className={(I.count > 1 ? "mt-3 pt-3 border-t border-[#EEF0F3] " : "mt-2 ") + "flex items-center justify-between gap-3 text-sm"}>
             <span className="flex items-center gap-2 min-w-0">
               <Avatar photo={people.photo} name={people.first} />
               {people.first}
-              <span className="text-[12px] text-[#9CA3AF]">manager</span>
+              <span className="text-[12px] text-[#9CA3AF]">manager{I.count > 1 ? " · total" : ""}</span>
             </span>
             <input
               aria-label={`${people.first}'s estimate as manager`}
@@ -304,14 +350,28 @@ export function EstimateEditor({ anchor: e, task: t, taskId, settings: n, datePr
               placeholder="–"
               value={pm}
               disabled={!people.canEdit}
-              onChange={(D) => {
-                setPm(D.target.value);
-                F("");
-              }}
+              onChange={(D) => setPmTotal(D.target.value)}
             />
           </label>
           {people.canEdit && (
-            <DurationSuggest className="mt-2 justify-end" value={pm} onPick={(s) => setPm(s)} />
+            <DurationSuggest className="mt-2 justify-end" value={pm} onPick={(s) => setPmTotal(s)} />
+          )}
+          {I.count > 1 && (
+            <div className="zt-scroll mt-3 max-h-[250px] overflow-y-auto flex flex-col gap-2 border-t border-[#EEF0F3] pt-3">
+              {(z as string[]).map((D) => (
+                <label className="flex items-center justify-between gap-3 text-sm" key={D}>
+                  <span>{formatDate(D, datePrefs, { weekday: true })}</span>
+                  <input
+                    aria-label={`${people.first}'s estimate as manager for ${formatDate(D, datePrefs, { weekday: true, year: "always" })}`}
+                    className="zt-valin w-[110px] h-8 rounded-md border border-[#E5E7EB] px-2 outline-none text-sm disabled:bg-[#F9FAFB] disabled:text-[#6B7280]"
+                    placeholder="Empty"
+                    value={pmDays[D] || ""}
+                    disabled={!people.canEdit}
+                    onChange={(O) => setPmDay(D, O.target.value)}
+                  />
+                </label>
+              ))}
+            </div>
           )}
           <div className="mt-3 pt-3 border-t border-[#EEF0F3] flex items-center justify-between text-[13px] text-[#6B7280]">
             <span>Total</span>

@@ -16,7 +16,7 @@ import { loadTime } from "./time.ts";
 import { fileUrl, normalizeEmail, personalOf, wsSettingsOf, type WsSettings } from "../lib/settings.ts";
 import { canAccessProject, canSeePlace, loadAccessData, type AccessRow, type MemberCtx, type Role } from "./policy.ts";
 import type { Sprint } from "../lib/sprints.ts";
-import { loadSprints, sprintTimeFor } from "./sprints.ts";
+import { loadLeave, loadSprints, sprintTimeFor } from "./sprints.ts";
 
 /** An active person. `name`, `title` and `image` are their own Profile settings over the account's. */
 export type PersonView = { id: string; name: string; image: string | null; role: Role; email?: string; title?: string; dept?: string };
@@ -108,6 +108,7 @@ export const TASK_COLUMNS = {
   outcome: schema.tasks.outcome,
   completedAt: schema.tasks.completedAt,
   pmEstimate: schema.tasks.pmEstimate,
+  pmEstimateDays: schema.tasks.pmEstimateDays,
 };
 
 /** Live tasks of `projectIds` (optionally only `ids`), keyed by id. The caller passes visible projects only. */
@@ -372,7 +373,7 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?
     tasks,
     notes,
     sprints,
-    sprintTime: sprintTimeFor(stored, people.map((p) => p.id)),
+    sprintTime: sprintTimeFor(stored, people.map((p) => p.id), await loadLeave(db, ctx.workspaceId, people.map((p) => p.id))),
     time: opts.tasks === false ? { entries: {}, pmEstimates: {} } : await loadTime(db, ctx.workspaceId, Object.keys(tasks)),
     teamPriorities: limited
       ? {}

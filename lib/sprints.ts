@@ -3,7 +3,7 @@
 // capacity formulas, out-of-sprint work, outcomes and what completing a
 // sprint records and moves. Pure: the client's selectors and optimistic
 // applies and the server's mutations run the same code.
-import { breakMinutesFor, estimateMinutes, formatDuration, parseDurationMinutes, workdayMinutes, workToTotalMinutes, type EstimateFields, type WorkSchedule } from "./estimates.ts";
+import { breakMinutesFor, estimateMinutes, formatDuration, parseDurationMinutes, pmEstimateByDay, workdayMinutes, workToTotalMinutes, type EstimateFields, type WorkSchedule } from "./estimates.ts";
 import { dayMinutes, validPlanLimits, validSprintDays } from "./settings.ts";
 import { inSprintDates, type Task } from "./tasks.ts";
 
@@ -187,11 +187,16 @@ export function taskEstimate(task: Pick<Task, "estimate">): number {
   return estimateMinutes((task.estimate ?? {}) as EstimateFields);
 }
 
-/** A manager's own time on a task (entered as working time) with the due date's (else `day`'s) proportional break time. */
-export function managerEstimate(task: Pick<Task, "pmEstimate" | "due">, w: WorkSchedule, day: string): number {
+/** A manager's own time on a task (entered as working time) with each of its days' (no due date: `day`'s) proportional break time. */
+export function managerEstimate(task: Pick<Task, "pmEstimate" | "pmEstimateDays" | "due" | "start">, w: WorkSchedule, day: string): number {
+  const days = Object.entries(pmEstimateByDay(task));
+  if (days.length) return days.reduce((sum, [d, m]) => sum + workToTotalMinutes(m, w, d), 0);
   const mins = parseDurationMinutes(task.pmEstimate);
   return mins ? workToTotalMinutes(mins, w, task.due || day) : 0;
 }
+
+/** Who may change `userId`'s leave (their days off): themselves, or an owner or manager. */
+export const canSetLeave = (role: string, me: string, userId: string) => me === userId || role === "owner" || role === "manager";
 
 /** "54h" / "54h 30m", "0h" for none (sprints.js label). */
 export const hoursOf = (mins: number) => formatDuration(Math.round(mins || 0)) || "0h";

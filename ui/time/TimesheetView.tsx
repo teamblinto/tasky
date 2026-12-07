@@ -115,7 +115,10 @@ Hide weekends
                   <span className="[font-size:12px] whitespace-nowrap" style={{ color: t.labelFg, fontWeight: t.labelWeight }}>
                     {t.label}
                   </span>
-                  <span className="[font-size:15px] font-semibold [color:#111827]">{t.total}</span>
+                  <span className="[font-size:15px] font-semibold" style={{ color: t.totalFg }}>
+                    {t.total}
+                    {t.note && <span className="block [font-size:12px] font-normal [color:#9CA3AF]">{t.note}</span>}
+                  </span>
                   <span className="[height:4px] [border-radius:2px] [background:#EEF0F3] overflow-hidden flex">
                     <span className="h-full [background:#66B8FF]" style={{ width: t.okW }} />
                     <span className="h-full [background:#EF4444]" style={{ width: t.overW }} />

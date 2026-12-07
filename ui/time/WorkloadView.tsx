@@ -133,7 +133,7 @@ Hide completed
                 </span>
                 <span className="[font-size:15px] font-semibold" style={{ color: t.totalFg }}>
                   {t.total}
-                  <span className="[font-size:12px] font-normal [color:#9CA3AF]" data-tip={t.capTip || undefined}>
+                  <span className={"[font-size:12px] font-normal [color:#9CA3AF]" + (t.leave ? " block" : "")} data-tip={t.capTip || undefined}>
                     {t.capText}
                   </span>
                 </span>

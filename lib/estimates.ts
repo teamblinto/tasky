@@ -95,6 +95,26 @@ export function estimateByDay(e: EstimateFields & Dated): Record<string, number>
   return out;
 }
 
+/** The most a manager's estimate may hold, in working minutes (999h, as the editor allows). */
+export const MAX_PM_MINS = 999 * 60;
+
+/** A manager's per-day estimate as stored (ISO date → working minutes), or undefined when it isn't one. */
+export function pmDaysOf(v: unknown): Record<string, number> | undefined {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const out: Record<string, number> = {};
+  for (const [d, m] of Object.entries(v)) if (isIsoDate(d) && isValidMinutes(m)) out[d] = m;
+  return out;
+}
+
+/**
+ * A manager's own estimate (working time, no break) per day of the task:
+ * their per-day estimate kept within the task's dates, else the whole of it
+ * on the due date (as the assignee's estimate is). No due date: {}.
+ */
+export function pmEstimateByDay(t: { pmEstimate?: string; pmEstimateDays?: Record<string, number>; start?: string; due?: string }): Record<string, number> {
+  return estimateByDay({ estimate: t.pmEstimate, estimateDays: pmDaysOf(t.pmEstimateDays), start: t.start, due: t.due });
+}
+
 /** The working-time side of an estimate (what was typed), for the editor's fields. */
 export function withWorkEstimate<T extends EstimateFields>(e: T): T {
   return { ...e, estimate: formatDuration(e.estimateWork ?? estimateMinutes(e)), estimateDays: e.estimateWorkDays ?? e.estimateDays };

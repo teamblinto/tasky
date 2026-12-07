@@ -6,7 +6,7 @@
 // detail read (lib/taskDetail.ts); writes go through the store's queue.
 import type { ChangeEvent, KeyboardEvent, MouseEvent } from "react";
 import { formatDate, formatDateTime } from "@/lib/dateFormat";
-import { estimateMinutes, formatDuration, parseDurationMinutes, parseEstimateInput } from "@/lib/estimates";
+import { estimateMinutes, formatDuration, MAX_PM_MINS, parseDurationMinutes, parseEstimateInput } from "@/lib/estimates";
 import { attachmentKind, fileSizeLabel, fileUrl } from "@/lib/files";
 import { docName } from "@/lib/docNames";
 import { createId } from "@/lib/ids";
@@ -624,12 +624,20 @@ export function detailValues(
         assigneeFirst: firstOf(asgPerson?.name || "Former member"),
         assigneePhoto: asgPerson?.image ?? "",
         estimate: detail?.pmEstimate ?? "",
+        days: detail?.pmEstimate ? detail.pmEstimateDays : undefined,
         canEdit: pmId === me || server.membership.role === "owner" || server.membership.role === "manager",
-        saveEstimate: (text: string) => {
+        /** The total as typed, or (`days`, a task over several days) the minutes per day. */
+        saveEstimate: (text: string, days?: Record<string, number>) => {
+          if (days) {
+            const total = Object.values(days).reduce((a, b) => a + b, 0);
+            if (total > MAX_PM_MINS) return false;
+            act("task.setPmEstimate", { id, pmEstimate: formatDuration(total), pmEstimateDays: days });
+            return true;
+          }
           const raw = text.trim();
           if (raw && raw !== "0" && parseEstimateInput(raw) === null) return false;
           const mins = parseDurationMinutes(raw);
-          if (raw && raw !== "0" && (!mins || mins > 999 * 60)) return false;
+          if (raw && raw !== "0" && (!mins || mins > MAX_PM_MINS)) return false;
           act("task.setPmEstimate", { id, pmEstimate: raw && raw !== "0" ? formatDuration(mins) || "0h" : "" });
           return true;
         },

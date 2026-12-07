@@ -248,7 +248,7 @@ Keep the global DOM-observer primitives (`PopoverClamp`, `useModalFocus`, `Toolt
 | Drop | Where | Replacement |
 |---|---|---|
 | `DemoStore`, `demoSession`, `workspaces.js` (`APPROVED_CREATORS`, last workspace), `mockData.js`, `sampleTime.js` | `demo/*` | The snapshot, Better Auth and a `creator_allowlist` table. `mockData` survives only as the source of the test seed (§12). |
-| `hrms.js` days off | `demo/hrms.js` | Stays sample data until an HRMS is chosen ([feature-inventory decision 21](feature-inventory.md#open-product-decisions-consolidated)). |
+| `hrms.js` days off | `demo/hrms.js` | Leave recorded in Tasky (`leave_days`, set in Sprints → Team; O14 decided 2026-12-07). The sample stays on preview and test builds ([feature-inventory decision 21](feature-inventory.md#open-product-decisions-consolidated)). |
 | `AccountSwitcher`, `DemoControls`, the Sidebar demo entry | `components/AccountSwitcher.jsx`, `DemoControls.jsx`, `Sidebar.jsx:1080-1108` | A real profile control (new UI, §3.8). |
 | `.demo-*` CSS | `globals.css:3328-3519`, `:2304, :2348-2358` | — |
 | Mock sign-in, client membership check, localStorage persistence | `components/TaskyDemo.jsx` | The server layout and the store. The URL-sync part is ported. |
