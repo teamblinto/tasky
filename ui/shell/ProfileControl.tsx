@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { usePopoverPosition } from "@/ui/hooks/usePopoverPosition";
+import { promptInstall, useInstall } from "@/ui/pwa/install";
 import type { Shell } from "./types";
 
 const FOOTPRINT = { flexShrink: 0, minWidth: 0, marginTop: "auto", maxWidth: "none" } as const;
@@ -16,6 +17,7 @@ const TRIGGER = { width: "100%", height: 48.578125, boxSizing: "border-box", pad
 export function ProfileControl({ v }: { v: Shell }) {
   const [open, setOpen] = useState(false);
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
+  const install = useInstall();
   const wrapperRef = useRef<HTMLDivElement>(null);
   const { ref: menuRef, style: menuStyle } = usePopoverPosition(open ? trigger : null, `profile-control:${open}`, "above");
 
@@ -97,6 +99,23 @@ export function ProfileControl({ v }: { v: Shell }) {
             <span className="zt-ws-title" role="presentation">
               {v.myEmail}
             </span>
+            {(install === "prompt" || install === "ios") && (
+              <button
+                className="zt-ws-option"
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setOpen(false);
+                  // iOS has no prompt: Settings → Notifications shows the steps.
+                  if (install === "prompt") void promptInstall();
+                  else v.goDevice();
+                }}
+              >
+                <span className="zt-ws-name">
+                  <strong>Install app</strong>
+                </span>
+              </button>
+            )}
             <button
               className="zt-ws-option"
               type="button"

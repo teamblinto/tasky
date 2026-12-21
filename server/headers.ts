@@ -34,6 +34,8 @@ export function contentSecurityPolicy(nonce?: string): string {
   return [
     "default-src 'self'",
     `script-src 'self'${nonce ? ` 'nonce-${nonce}'` : ""} 'strict-dynamic'${dev}`,
+    // Without it the service worker falls under script-src, where 'strict-dynamic' ignores 'self'.
+    "worker-src 'self'",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' blob: https://lh3.googleusercontent.com",
     `connect-src 'self'${socketOrigin()}`,

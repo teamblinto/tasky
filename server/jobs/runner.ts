@@ -11,7 +11,10 @@ import * as schema from "../../db/schema.ts";
 import { logLine } from "../log.ts";
 import { todayIn } from "../tasks.ts";
 import { runAuthCleanup, runDocSizeLog, runInboxCap, runTrashPurge } from "./daily.ts";
+import { runDueReminders } from "./due.ts";
 import { runRepeats } from "./repeats.ts";
+import { kickPush } from "../pushSend.ts";
+import { dateParts } from "../../lib/dateFormat.ts";
 import { runWorkspacePurge } from "../workspaces.ts";
 
 type Counts = Record<string, number>;
@@ -20,12 +23,15 @@ export type Job = {
   /** Once per workspace-local day (or, `global`, once per UTC day) instead of every tick. */
   daily: boolean;
   global?: boolean;
+  /** Daily jobs: not before this hour, workspace time. */
+  fromHour?: number;
   run: (workspaceId: string, today: string, now: Date) => Promise<Counts>;
 };
 
-// No `due-reminders`: the prototype has none (O11; docs/differences.md #105).
 export const JOBS: Job[] = [
   { name: "repeats", daily: false, run: (ws, today, now) => runRepeats(ws, today, now) },
+  // After `repeats`, which may have moved a missed task on.
+  { name: "due-reminders", daily: true, fromHour: 8, run: (ws, today) => runDueReminders(ws, today) },
   { name: "trash-purge", daily: true, run: (ws, _today, now) => runTrashPurge(ws, now) },
   { name: "inbox-cap", daily: true, run: (ws) => runInboxCap(ws) },
   { name: "doc-size-log", daily: true, run: (ws) => runDocSizeLog(ws) },
@@ -62,6 +68,7 @@ async function work(job: Job, now: Date): Promise<void> {
     const started = Date.now();
     const today = todayIn(ws.timezone, now);
     try {
+      if (job.fromHour && dateParts(now, { timeZone: ws.timezone })!.h < job.fromHour) continue;
       const counts = job.daily ? await once(`${job.name}:${ws.id}`, today, () => job.run(ws.id, today, now)) : await job.run(ws.id, today, now);
       report(ws.id, counts, started);
     } catch (error) {
@@ -123,6 +130,7 @@ export function startJobs(): void {
   if (timer || !getPool() || off) return;
   const tick = () => {
     if (!running) running = runJobs().finally(() => (running = null));
+    kickPush();
   };
   timer = setInterval(tick, EVERY_MS);
   tick();

@@ -25,6 +25,8 @@ export default defineConfig({
     timezoneId: "UTC",
     locale: "en-US",
     deviceScaleFactor: 1,
+    // Requests go straight to the network, so page.route sees them; pwa.spec.ts allows the worker.
+    serviceWorkers: "block",
   },
   projects: [
     { name: "guards", testMatch: /guards\/.*\.spec\.ts/, metadata: { APP_URL, PROD_URL } },

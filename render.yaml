@@ -68,6 +68,10 @@ services:
         sync: false
       - key: S3_SECRET
         sync: false
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
 
   - type: web
     name: tasky-preview
@@ -108,6 +112,10 @@ services:
       - key: S3_KEY
         sync: false
       - key: S3_SECRET
+        sync: false
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
         sync: false
 
   - type: cron

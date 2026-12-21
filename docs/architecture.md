@@ -344,6 +344,8 @@ All tables have `created_at timestamptz default now()`. "ws" means `workspace_id
 | `files` | id, ws, key, name, size, mime, uploaded_by, owner_type enum(task, comment, note, taskdesc, logo, avatar), owner_id, deleted_at, deleted_batch | Access follows the owner row (§9) |
 | `imports` | id, ws, kind, by, at, status, total, done, failed, error, meta jsonb | Import history (`mockData.js:1379-1424`) |
 | `audit_log` | id, ws, actor_id, via enum(session, token, job), action, target_type, target_id, at, ip_hash, details jsonb | Events listed in [security.md §8.5](security.md#85-audit-log). Not for task edits, which `activity` covers. |
+| `push_subscriptions` | id, user_id, session_id, endpoint, p256dh, auth, created_at | `unique(endpoint)`. One browser's Web Push subscription. Deleted with its session, so signing out ends push there. |
+| `push_deliveries` | subscription_id, recipient_id, notification_id, attempts, next_at, created_at | PK (subscription_id, notification_id). The queue of pushes to send, written in the notification's own transaction; a row goes once sent, refused or no longer visible to its recipient. |
 | `job_runs` | job, day | PK both; makes once-a-day jobs idempotent |
 
 ---
@@ -679,7 +681,9 @@ All jobs run from one `setInterval(60 s)` in `server.ts`. Each one:
 | Trash purge after 30 days | `lib/trash.js:4-21`; on load in `DemoStore.js:406-409` | `trash-purge`, daily: hard-delete trash roots older than 30 days with their rows, files and bucket objects, plus batch-deleted comments and entries older than 30 days. Closes sockets on purged docs. | Deleting is idempotent; deleting a missing bucket key is fine |
 | Inbox cap: newest 200 plus unread | `DemoStore.js:162-170` | `inbox-cap`, daily, per recipient | Idempotent |
 | Sprint start and complete | Manual only (`model/sprints.js:578-590`) | **No job.** The prototype has no auto-rollover, so none is built. | — |
-| Due-date reminders, daily digest | Settings toggles (TMB:10532, 10550) with no generating code | **No job** ([feature-inventory decision 2](feature-inventory.md#open-product-decisions-consolidated)). If the owner wants reminders: `due-reminders` at 08:00 workspace time with `dedupe_key = due:<task>:<date>`. | `unique(recipient, dedupe_key)` |
+| Due-date reminders | Settings toggle (TMB:10532) with no generating code | `due-reminders`, daily from 08:00 workspace time: the assignee of an open task due today, and again the day after it was missed | `unique(recipient, dedupe_key)`, `due:<task>:<due>:<day>` |
+| Daily digest | Preference (TMB:10550) with no UI and no generating code | **No job** ([feature-inventory decision 2](feature-inventory.md#open-product-decisions-consolidated)) | — |
+| — (v2 only) | — | Queued pushes left by a failure or a restart, every minute (`server/pushSend.ts`) | Rows are leased with `FOR UPDATE SKIP LOCKED` |
 | — (v2 only) | — | Expired sessions and verifications, daily | Idempotent |
 | — (v2 only) | — | Log docs over 1 MiB, daily | — |
 

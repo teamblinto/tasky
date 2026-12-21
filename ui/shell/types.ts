@@ -54,6 +54,8 @@ export type Shell = ShellValues & PlaceValues & TaskValues & TimeVals & {
   openCreate: () => void;
   openShortcuts: () => void;
   closeMenus: () => void;
+  /** Settings → Notifications, where this device is set up. */
+  goDevice: () => void;
   signOut: () => void;
   myWorkspaces: { list: { slug: string; name: string; current: boolean; logo: string; switchTo: () => void }[] };
   myEmail: string;

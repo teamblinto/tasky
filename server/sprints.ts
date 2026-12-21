@@ -18,6 +18,7 @@ import { withOutOfSprint } from "../lib/tasks.ts";
 import type { AppEvent, Route } from "./events.ts";
 import { defineMutation, type Tx } from "./mutation.ts";
 import { canSeeSprintStats, canTask, HttpError, sprintChangesAllowed, type MemberCtx } from "./policy.ts";
+import { notifier } from "./notify.ts";
 import { audit } from "./settings.ts";
 import { loadTasks } from "./snapshot.ts";
 import { actorOf, loadTask, loadWorld, todayIn, type World } from "./tasks.ts";
@@ -129,6 +130,14 @@ async function result(tx: Tx, ctx: MemberCtx, w: World | null, taskIds: string[]
   return { sprints: await loadSprints(tx, ctx), tasks };
 }
 
+/** Notifies the people with tasks in a sprint (assignee or manager) about it. `sprintId` still holds its tasks. */
+async function notifySprint(tx: Tx, ctx: MemberCtx, w: World, emit: (e: AppEvent, to: Route) => void, sprintId: string, text: string) {
+  const t = schema.tasks;
+  const rows = await tx.select({ assignee: t.assigneeId, pm: t.pmId }).from(t).where(and(eq(t.workspaceId, ctx.workspaceId), eq(t.sprintId, sprintId), isNull(t.deletedAt)));
+  const notify = await notifier(tx, ctx, w.data, emit);
+  for (const to of new Set(rows.flatMap((r) => [r.assignee, r.pm]))) if (to) await notify({ to, kind: "sprint", sprintId, text });
+}
+
 /** Tells everyone about tasks that changed, in their projects (also ones the caller can't see). */
 function emitTasks(emit: (e: AppEvent, to: Route) => void, rows: { id: string; projectId: string }[]) {
   for (const r of rows) emit(ev("task", r.id, "upd"), atProjects([r.projectId]));
@@ -164,7 +173,7 @@ const sprintCreate = defineMutation({
  * Edit sprint: name, goal, dates and excluded days (sprints.js update).
  * Excluded days left out of the input stay as saved, trimmed to the new
  * dates. A completed sprint's days can still change; its record doesn't.
- * Emits: sprint upd.
+ * New dates of the active sprint notify its people. Emits: sprint upd.
  */
 const sprintUpdate = defineMutation({
   name: "sprint.update",
@@ -180,6 +189,7 @@ const sprintUpdate = defineMutation({
       .update(schema.sprints)
       .set({ name: input.name.trim(), start: input.start, end: input.end, excludedDays, ...(input.goal !== undefined ? { goal: input.goal.trim() } : {}) })
       .where(eq(schema.sprints.id, input.id));
+    if (sp.status === "active" && (sp.start !== input.start || sp.end !== input.end)) await notifySprint(tx, ctx, await loadWorld(tx, ctx), emit, sp.id, "changed the sprint’s dates");
     emit(ev("sprint", input.id, "upd"), "workspace");
     return result(tx, ctx, null, []);
   },
@@ -208,7 +218,7 @@ const sprintDelete = defineMutation({
   },
 });
 
-/** Start sprint: only a planned one, and only when no sprint is active (sprints.js start). Emits: sprint upd. */
+/** Start sprint: only a planned one, and only when no sprint is active (sprints.js start). Notifies its people. Emits: sprint upd. */
 const sprintStart = defineMutation({
   name: "sprint.start",
   scope: "workspace",
@@ -220,6 +230,7 @@ const sprintStart = defineMutation({
     if (!sp) throw notFound();
     if (sp.status !== "planned" || list.some((s) => s.status === "active")) throw conflict();
     await tx.update(schema.sprints).set({ status: "active", startedAt: new Date() }).where(eq(schema.sprints.id, sp.id));
+    await notifySprint(tx, ctx, await loadWorld(tx, ctx), emit, sp.id, "started the sprint");
     emit(ev("sprint", sp.id, "upd"), "workspace");
     return result(tx, ctx, null, []);
   },
@@ -259,6 +270,7 @@ const sprintComplete = defineMutation({
       .from(t)
       .where(and(eq(t.workspaceId, ctx.workspaceId), or(eq(t.sprintId, input.id), and(isNull(t.sprintId), eq(t.outOfSprint, input.id)), inArray(t.id, done.out))));
     if (recorded.length) await tx.insert(schema.sprintTasks).values(recorded.map((r) => ({ sprintId: input.id, taskId: r.id, out: r.sprintId !== input.id, status: r.status })));
+    await notifySprint(tx, ctx, w, emit, input.id, "completed the sprint");
     // Unfinished tasks move on, trashed ones too (as the prototype's did); finished ones keep the sprint as its record.
     const moved = await tx
       .update(schema.tasks)

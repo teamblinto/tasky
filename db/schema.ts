@@ -614,6 +614,49 @@ export const notifications = pgTable(
   ],
 );
 
+/**
+ * A browser that gets push notifications (server/push.ts). It belongs to the
+ * session that turned it on: signing out, or the session expiring, removes it.
+ */
+export const pushSubscriptions = pgTable(
+  "push_subscriptions",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    sessionId: text("session_id")
+      .notNull()
+      .references(() => session.id, { onDelete: "cascade" }),
+    endpoint: text("endpoint").notNull().unique(),
+    p256dh: text("p256dh").notNull(),
+    auth: text("auth").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [index("push_subscriptions_user_idx").on(t.userId), index("push_subscriptions_session_idx").on(t.sessionId)],
+);
+
+/** Pushes still to send, one per notification and browser (server/pushSend.ts); a sent one's row is deleted. */
+export const pushDeliveries = pgTable(
+  "push_deliveries",
+  {
+    subscriptionId: text("subscription_id")
+      .notNull()
+      .references(() => pushSubscriptions.id, { onDelete: "cascade" }),
+    recipientId: text("recipient_id").notNull(),
+    notificationId: text("notification_id").notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    /** Not before this moment: the backoff, and the lease while one is being sent. */
+    nextAt: tstz("next_at").notNull().defaultNow(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.subscriptionId, t.notificationId] }),
+    foreignKey({ columns: [t.recipientId, t.notificationId], foreignColumns: [notifications.recipientId, notifications.id], name: "push_deliveries_notification_fk" }).onDelete("cascade"),
+    index("push_deliveries_next_at_idx").on(t.nextAt),
+  ],
+);
+
 /** Bucket objects. Access follows the owner row (architecture.md §9). */
 export const files = pgTable(
   "files",

@@ -65,6 +65,7 @@ const NOTIF_ROWS: [NotifKey, string, string][] = [
   ["comment", "Comments on my tasks", "Comments on tasks you are assigned to or manage."],
   ["due", "Due date reminders", "The morning a task is due, and when it becomes overdue."],
   ["status", "Status changes", "When a task you're assigned to or manage moves to a new status."],
+  ["sprint", "Sprint updates", "When a sprint with your tasks starts, ends or changes its dates."],
 ];
 
 /** The tab shown for `setTab` (Base:8683-8695): unknown, legacy or closed tabs fall back to Profile. */
@@ -264,6 +265,7 @@ export function settingsValues(server: Snapshot, ui: UiState, deps: SettingsDeps
     },
     // Notifications.
     notifs,
+    pushKey: server.pushKey,
     notifKeys: NOTIF_KEYS,
     // Workspaces.
     myWorkspaces: {

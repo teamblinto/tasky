@@ -16,6 +16,7 @@ import { loadTime } from "./time.ts";
 import { fileUrl, normalizeEmail, personalOf, wsSettingsOf, type WsSettings } from "../lib/settings.ts";
 import { canAccessProject, canSeePlace, loadAccessData, type AccessRow, type MemberCtx, type Role } from "./policy.ts";
 import type { Sprint } from "../lib/sprints.ts";
+import { pushKey } from "./push.ts";
 import { loadLeave, loadSprints, sprintTimeFor } from "./sprints.ts";
 
 /** An active person. `name`, `title` and `image` are their own Profile settings over the account's. */
@@ -41,6 +42,8 @@ export type Snapshot = {
   /** The caller's own workspaces, for the workspace switcher; and whether they may create one. */
   myWorkspaces: { slug: string; name: string; role: Role; logo: string }[];
   canCreateWorkspace: boolean;
+  /** This deployment's public VAPID key; null while push isn't set up (server/push.ts). */
+  pushKey: string | null;
   people: PersonView[];
   spaces: { id: string; name: string; position: number; statuses: Status[] | null }[];
   folders: { id: string; spaceId: string; name: string; position: number; statuses: Status[] | null }[];
@@ -363,6 +366,7 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?
     invites,
     myWorkspaces: mineAll.map((w) => ({ slug: w.slug, name: companyOf(w.settings) || w.name, role: w.role, logo: fileUrl(wsSettingsOf(w.settings).coLogo) })),
     canCreateWorkspace: !!creator,
+    pushKey: pushKey(),
     people,
     spaces,
     folders,

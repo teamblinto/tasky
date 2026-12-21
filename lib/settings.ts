@@ -61,10 +61,10 @@ export function canEditSetting(role: SettingsRole, section: string, key: string)
   return ["profile", "notif", "prefs"].includes(section);
 }
 
-/** Inbox notification switches (Settings → Notifications) and their defaults: all on but status. */
-export const NOTIF_KEYS = ["assign", "mention", "like", "comment", "due", "status"] as const;
+/** Notification switches (Settings → Notifications), for the Inbox and push alike, and their defaults: all on but status. */
+export const NOTIF_KEYS = ["assign", "mention", "like", "comment", "due", "status", "sprint"] as const;
 export type NotifKey = (typeof NOTIF_KEYS)[number];
-export const DEFAULT_NOTIF: Record<NotifKey | "digest", boolean> = { assign: true, mention: true, like: true, comment: true, due: true, status: false, digest: false };
+export const DEFAULT_NOTIF: Record<NotifKey | "digest", boolean> = { assign: true, mention: true, like: true, comment: true, due: true, status: false, sprint: true, digest: false };
 /** On unless switched off; `status` only when switched on (Base:10535). */
 export const notifOn = (notif: unknown, key: NotifKey): boolean => {
   const v = (notif as Record<string, unknown> | null | undefined)?.[key];
@@ -321,7 +321,7 @@ export const SETTINGS_SCHEMAS = {
     .object({
       name: z.string().max(100).optional(),
       title: z.string().max(100).optional(),
-      notif: z.object({ assign: z.boolean(), mention: z.boolean(), like: z.boolean(), comment: z.boolean(), due: z.boolean(), status: z.boolean(), digest: z.boolean().optional() }).strict().optional(),
+      notif: z.object({ assign: z.boolean(), mention: z.boolean(), like: z.boolean(), comment: z.boolean(), due: z.boolean(), status: z.boolean(), sprint: z.boolean().optional(), digest: z.boolean().optional() }).strict().optional(),
       dateFmt: z.enum(["text", "mdy", "dmy", "ymd"]).optional(),
       time24: z.boolean().optional(),
       navHidden: z.array(z.enum(NAV_KEYS)).max(NAV_KEYS.length).optional(),

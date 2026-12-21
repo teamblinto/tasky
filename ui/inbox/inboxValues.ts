@@ -41,6 +41,7 @@ const BUILTIN: Record<string, { c: string; f: string; l: string }> = {
   done: { c: "#16A34A", f: "#16A34A", l: "Complete" },
 };
 const FORMER_ROW = { name: "Former member", ini: "?", bg: "#F3F4F6", fg: "#6B7280" };
+const REMINDER = { name: "Reminder", ini: "!", bg: "#FEF3C7", fg: "#92400E" };
 const FORMER_MSG = { name: "Former member", ini: "?", bg: "#DBEAFE", fg: "#1E40AF" };
 
 /** The Inbox conversation's comment anchors (model/links.js commentAnchorId "thread"). */
@@ -65,7 +66,8 @@ export function inboxValues(server: Snapshot, ui: UiState, d: InboxDeps) {
   const circles: Record<string, { c: string; f: string; l: string }> = { ...BUILTIN };
   for (const s of ctx.statusList()) if (!(BUILTIN[s.id] && BUILTIN[s.id].c === s.color && BUILTIN[s.id].l === s.label)) circles[s.id] = { c: s.color, f: s.id === "done" ? s.color : "transparent", l: s.label };
   const people = new Map(server.people.map((p) => [p.id, p]));
-  const personOf = (uid: string, fallback: typeof FORMER_ROW) => {
+  const personOf = ({ who: uid, reminder }: InboxNote, fallback: typeof FORMER_ROW) => {
+    if (reminder) return REMINDER;
     if (!uid || !people.has(uid)) return fallback;
     const [name, ini, bg, fg] = ctx.person(uid);
     return { name, ini, bg, fg };
@@ -83,7 +85,8 @@ export function inboxValues(server: Snapshot, ui: UiState, d: InboxDeps) {
   /** Opens a conversation, marking it read (`B`, Base:12309-12318). */
   const openNote = (n: InboxNote) => {
     if (!n.read) mark([n.id], { read: true });
-    d.open({ page: "inbox", inboxId: n.id });
+    // A sprint has no conversation: its page opens instead.
+    d.open(n.sprintId ? { page: "sprints" } : { page: "inbox", inboxId: n.id });
   };
 
   // ---- The list, grouped by day (Base:12280-12384) ----------------------------
@@ -93,9 +96,9 @@ export function inboxValues(server: Snapshot, ui: UiState, d: InboxDeps) {
     id: label,
     label,
     items: items.map((u, p) => {
-      const h = personOf(u.who, FORMER_ROW);
+      const h = personOf(u, FORMER_ROW);
       const task = server.tasks[u.taskId];
-      const name = task?.name ?? "Task";
+      const name = (u.sprintId ? server.sprints.find((s) => s.id === u.sprintId)?.name : task?.name) ?? "Task";
       const status = task?.status ?? "todo";
       const j = circles[status] ?? circles.todo;
       const read = u.read;
@@ -175,7 +178,7 @@ export function inboxValues(server: Snapshot, ui: UiState, d: InboxDeps) {
   });
 
   // ---- The conversation (`cv`, Base:12420-12615) ---------------------------------
-  const cur = ui.inboxId ? notes.find((n) => n.id === ui.inboxId) : undefined;
+  const cur = ui.inboxId ? notes.find((n) => n.id === ui.inboxId && !n.sprintId) : undefined;
   let cv: ReturnType<typeof conversation> | { open: false } = { open: false };
   function conversation(kt: (typeof notes)[number]) {
     const task = server.tasks[kt.taskId];
@@ -183,7 +186,7 @@ export function inboxValues(server: Snapshot, ui: UiState, d: InboxDeps) {
     const st = circles[task?.status ?? "todo"] ?? circles.todo;
     // Previous / Next walk the current tab's list (plus this one).
     const ids = new Set(shown.map((n) => n.id));
-    const list = notes.filter((n) => ids.has(n.id) || n.id === kt.id);
+    const list = notes.filter((n) => !n.sprintId && (ids.has(n.id) || n.id === kt.id));
     const at = list.findIndex((n) => n.id === kt.id);
     const go = (n: InboxNote | undefined) => n && openNote(n);
     const th = d.threadOf(kt.taskId);
@@ -191,7 +194,7 @@ export function inboxValues(server: Snapshot, ui: UiState, d: InboxDeps) {
     const back = () => d.open({ page: "inbox" });
     const clearedNow = kt.cleared;
     // A task notification whose thread is empty: a synthetic message (Base:12447-12467).
-    const actor = personOf(kt.who, FORMER_MSG);
+    const actor = personOf(kt, FORMER_MSG);
     const synthetic =
       !comments.length && kt.kind === "task" && !!server.details?.[kt.taskId]
         ? [
@@ -232,6 +235,7 @@ export function inboxValues(server: Snapshot, ui: UiState, d: InboxDeps) {
       },
     }));
     const first = (actor.name === "Former member" ? "them" : actor.name).split(" ")[0];
+    const replyHint = kt.reminder ? "Write a comment…" : `Reply to ${first}…`;
     return {
       open: true as const,
       /** The task detail's composer and comment values (null until its detail is read). */
@@ -268,7 +272,7 @@ export function inboxValues(server: Snapshot, ui: UiState, d: InboxDeps) {
         mark([kt.id], { cleared: !clearedNow });
         back();
       },
-      replyHint: `Reply to ${first}…`,
+      replyHint,
     };
   }
   if (cur) cv = conversation(cur);

@@ -1,4 +1,6 @@
 import type { Metadata, Viewport } from "next";
+import { SPLASHES } from "@/lib/splash";
+import { Pwa } from "@/ui/pwa/Pwa";
 import { ZodConfig } from "@/ui/ZodConfig";
 import "./globals.css";
 
@@ -9,6 +11,12 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "Tasky",
   description: "Projects, tasks and time in one workspace.",
+  // Installed on iOS: a full-screen app with its own icon and launch screen.
+  // Naming one icon here turns the automatic app/icon.svg link off, so both are named.
+  icons: { icon: { url: "/icon.svg", type: "image/svg+xml", sizes: "any" }, apple: "/assets/apple-touch-icon.png" },
+  appleWebApp: { capable: true, title: "Tasky", statusBarStyle: "default", startupImage: SPLASHES.map(({ url, media }) => ({ url, media })) },
+  // Next writes only the unprefixed tag; iOS shows launch screens with its own.
+  other: { "apple-mobile-web-app-capable": "yes" },
 };
 
 export const viewport: Viewport = {
@@ -24,6 +32,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body>
         {/* The modal focus manager observes #root, as in the original design. */}
         <ZodConfig />
+        <Pwa />
         <div id="root">{children}</div>
       </body>
     </html>

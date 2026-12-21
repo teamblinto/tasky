@@ -55,6 +55,7 @@ import { workWeekValues } from "@/ui/time/workWeekValues";
 import { teamValues } from "@/ui/time/teamValues";
 import type { TimeViewDeps } from "@/ui/time/viewDeps";
 import { timeViewsFromPrefs } from "@/lib/selectors/timeViews";
+import { dropPush, syncPush } from "@/ui/pwa/push";
 import { SearchDialog } from "@/ui/search/SearchDialog";
 import { searchValues } from "@/ui/search/searchValues";
 
@@ -353,6 +354,21 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     void fetch(`/api/w/${encodeURIComponent(slug)}/m/workspace.visit`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }).catch(() => undefined);
   }, [slug]);
 
+  // Push already on in this browser: keep the server's copy right (a new session, new keys).
+  const pushKey = snapshot.pushKey;
+  useEffect(() => {
+    if (pushKey) void syncPush(pushKey).catch(() => undefined);
+  }, [pushKey]);
+
+  // Back online: changes that couldn't be sent go now.
+  useEffect(() => {
+    const online = () => {
+      if (store.hasFailed()) void store.retry();
+    };
+    window.addEventListener("online", online);
+    return () => window.removeEventListener("online", online);
+  }, [store]);
+
   // ---- Unsaved-changes guard (TaskyDemo.jsx:276-348) -------------------
   const [leaveRequest, setLeaveRequest] = useState<(LeaveRequest & { action: () => void }) | null>(null);
   const leaveRef = useRef(leaveRequest);
@@ -572,7 +588,9 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   );
   const signOut = () =>
     confirmLeave(() => {
-      void fetch("/api/auth/sign-out", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" })
+      // The server forgets this browser with the session; the browser forgets it too.
+      void dropPush()
+        .then(() => fetch("/api/auth/sign-out", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }))
         .catch(() => undefined)
         .then(() => router.replace("/login"));
     });
@@ -796,6 +814,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       event.stopPropagation();
       go("settings");
     },
+    goDevice: () => openPage({ page: "settings", setTab: "notif" }),
     toggleSidebar: () => store.setUi((s) => ({ collapsed: !s.collapsed })),
     toggleFavSec: () => store.setUi((s) => ({ favSecOpen: !s.favSecOpen })),
     toggleWsSec: () => store.setUi((s) => ({ wsSecOpen: !s.wsSecOpen })),

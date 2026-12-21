@@ -20,7 +20,7 @@ export function proxy(request: NextRequest) {
 export const config = {
   matcher: [
     {
-      source: "/((?!api/|_next/static|_next/image|icon.svg|favicon.ico).*)",
+      source: "/((?!api/|_next/static|_next/image|icon.svg|favicon.ico|assets/|sw.js|offline.html|manifest.webmanifest).*)",
       // Prefetches render nothing a nonce applies to.
       missing: [
         { type: "header", key: "next-router-prefetch" },

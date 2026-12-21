@@ -8,8 +8,9 @@
 #   secrets: DEPLOY_SSH_KEY (private key for DEPLOY_USER), DEPLOY_KNOWN_HOSTS
 #            (ssh-keyscan of DEPLOY_HOST), POSTGRES_PASSWORD, S3_SECRET,
 #            BETTER_AUTH_SECRET, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET,
-#            CREATOR_EMAILS (comma-separated: who may create a workspace)
-# Deploys keep the data (named volumes) and never seed it.
+#            CREATOR_EMAILS (comma-separated: who may create a workspace),
+#            VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY (optional: push notifications)
+# Deploys keep the data (named volumes), back the database up before migrating, and never seed it.
 # A production deploy is a `production` environment with its own values (and
 # required reviewers), plus a trigger change below.
 # It doesn't wait for CI (ci.yml): a red check doesn't block a test deploy.
@@ -105,11 +106,13 @@ jobs:
           BETTER_AUTH_SECRET: ${{ secrets.BETTER_AUTH_SECRET }}
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          VAPID_PUBLIC_KEY: ${{ secrets.VAPID_PUBLIC_KEY }}
+          VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
         run: |
           umask 077
           {
             echo "COMPOSE_PROJECT=tasky-${{ inputs.environment || 'test' }}"
-            for k in APP_IMAGE APP_HOST TASKY_ENV POSTGRES_PASSWORD S3_SECRET BETTER_AUTH_SECRET GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET; do
+            for k in APP_IMAGE APP_HOST TASKY_ENV POSTGRES_PASSWORD S3_SECRET BETTER_AUTH_SECRET GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY; do
               printf '%s=%s\n' "$k" "${!k}"
             done
           } > deploy.env
@@ -135,6 +138,13 @@ jobs:
           docker compose pull --quiet app
           docker logout ghcr.io >/dev/null
           docker compose up -d --wait db minio
+          # A readable dump first, or nothing is migrated. The newest 10 are kept.
+          umask 077
+          mkdir -p backups
+          docker compose exec -T db pg_dump -U tasky -d tasky -Fc </dev/null >backups/new.part
+          docker compose exec -T db pg_restore --list <backups/new.part >/dev/null
+          mv backups/new.part "backups/tasky-\$(date -u +%Y%m%dT%H%M%SZ).dump"
+          ls -1 backups/tasky-*.dump | head -n -10 | xargs -r rm --
           # Migrations run before the new version takes traffic, never at boot.
           # -T and </dev/null: a run container would otherwise read the rest of this script from stdin.
           docker compose run --rm -T --no-deps app node dist/db/migrate.js </dev/null

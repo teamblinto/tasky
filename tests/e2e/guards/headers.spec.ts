@@ -24,6 +24,7 @@ const DIRECTIVES = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' blob: https://lh3.googleusercontent.com",
   "font-src 'self'",
+  "worker-src 'self'",
   "frame-ancestors 'none'",
   "base-uri 'none'",
   "form-action 'self' https://accounts.google.com",

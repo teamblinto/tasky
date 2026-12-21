@@ -28,7 +28,8 @@ refuses to run unless `TASKY_ALLOW_SEED=1` (set on preview only).
    Use separate values for prod and preview. Leave the auth and files ones
    empty until Phases 2 and 7 use them:
    `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `GOOGLE_CLIENT_ID`,
-   `GOOGLE_CLIENT_SECRET`, `S3_ENDPOINT`, `S3_BUCKET`, `S3_KEY`, `S3_SECRET`.
+   `GOOGLE_CLIENT_SECRET`, `S3_ENDPOINT`, `S3_BUCKET`, `S3_KEY`, `S3_SECRET`,
+   `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` ([Push notifications](#push-notifications)).
 4. **R2:**
    - a private bucket for files (Phase 7) with **object versioning on**;
    - a separate private bucket for backups, with a **lifecycle rule that
@@ -72,11 +73,27 @@ A test stack runs at https://tasky.blinto.co on a single Docker host
   `/srv/tasky`, run by the `tasky-deploy` user (docker group, key-only SSH).
   The host's shared Traefik (`proxy-network`) routes the hostname to the app
   and gets the Let's Encrypt certificate; nothing else on the host changed.
-- **Each deploy:** pull the image, start db and MinIO, migrate, add
+- **Each deploy:** pull the image, start db and MinIO, back the database up
+  (below), migrate, add
   `CREATOR_EMAILS` to the creator allow-list, start the app and wait for its
   health check, then check `https://<APP_HOST>/healthz`. Nothing is seeded;
   data lives in the `tasky-test_db` and `tasky-test_files` volumes and
   survives deploys.
+- **Backups:** a `pg_dump` is taken before every migration, into
+  `/srv/tasky/backups` (the newest 10 stay). If it fails or can't be read, the
+  deploy stops with nothing changed. The dumps are on the same disk as the
+  database, so copy them elsewhere too. When only the code is wrong, redeploy
+  the previous image and keep the data: migrations only add. To restore the
+  data (anything saved after the dump is lost), load it into a new database and
+  swap the two; the old one stays as `tasky_old`:
+
+  ```sh
+  cd /srv/tasky && docker compose stop app
+  docker compose exec -T db createdb -U tasky tasky_new
+  docker compose exec -T db pg_restore -U tasky -d tasky_new --exit-on-error < backups/<file>
+  docker compose exec -T db psql -U tasky -d postgres -c 'alter database tasky rename to tasky_old' -c 'alter database tasky_new rename to tasky'
+  docker compose start app
+  ```
 - **Who can sign in:** a `CREATOR_EMAILS` address (it can create a
   workspace), or anyone a workspace invites (Settings → Team). Everyone else
   lands on `/no-access`. Removing an email from the secret doesn't remove it
@@ -85,7 +102,8 @@ A test stack runs at https://tasky.blinto.co on a single Docker host
   `DEPLOY_USER`, `DEPLOY_PATH`, `APP_HOST`. Secrets: `DEPLOY_SSH_KEY`,
   `DEPLOY_KNOWN_HOSTS`, `POSTGRES_PASSWORD`, `S3_SECRET`,
   `BETTER_AUTH_SECRET`, `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (redirect
-  URI `https://tasky.blinto.co/api/auth/callback/google`), `CREATOR_EMAILS`.
+  URI `https://tasky.blinto.co/api/auth/callback/google`), `CREATOR_EMAILS`, and for push
+  `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`.
 - **Cloudflare:** the hostname is proxied; SSL mode must be Full or Full
   (strict). Flexible loops on the https redirect.
 - **Logs:** `ssh tasky-deploy@209.126.83.109`, then
@@ -96,3 +114,23 @@ secrets (and required reviewers), and deploy it
 with Run workflow → `production` (`TASKY_ENV` becomes `production`). For R2
 instead of MinIO, add `S3_ENDPOINT`/`S3_KEY` to the generated `.env` and drop
 the `minio` service.
+
+## Push notifications
+
+Push needs a key pair per environment. Without it the app installs and works,
+nothing is queued, and Settings → Notifications says push isn't set up.
+
+1. Make a pair: `pnpm exec web-push generate-vapid-keys --json`.
+2. Save the two values as `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`: secrets of
+   the GitHub environment, or Render env vars. For the test stack:
+   `gh secret set VAPID_PUBLIC_KEY --env test`, then the same for
+   `VAPID_PRIVATE_KEY` (each asks for its value).
+3. Deploy.
+
+**Keep the pair.** A new one ends every browser's subscription; each comes back
+the next time its person opens Tasky. The server must reach the browsers' push
+services over https (Google, Mozilla, Apple, Microsoft; `server/push.ts` has the
+hosts).
+
+A subscription lives as long as the session that made it: signing out ends it,
+and so does not opening Tasky on that device for 7 days.

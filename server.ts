@@ -7,6 +7,7 @@ import { handleHealth, waitForDatabase } from "./server/health.ts";
 import { contentSecurityPolicy, cspHeaderName, FIXED_HEADERS } from "./server/headers.ts";
 import { startJobs, stopJobs } from "./server/jobs/runner.ts";
 import { logLine, logRequests, pathOnly, redactConsole } from "./server/log.ts";
+import { kickPush } from "./server/pushSend.ts";
 import { endAllStreams, handleEvents, publishToBus } from "./server/sse.ts";
 
 // The one entry point (architecture.md §2.1): Next, the health checks,
@@ -36,7 +37,10 @@ const server = createServer();
 const app = next({ dev, dir: process.cwd(), hostname, port, httpServer: server });
 const handle = app.getRequestHandler();
 // Committed mutations (in the Next bundle) reach the streams through globalThis.
-setPublisher(publishToBus);
+setPublisher((workspaceId, events, tab) => {
+  publishToBus(workspaceId, events, tab);
+  if (events.some((e) => e.event.type === "inbox" && e.event.op === "new")) kickPush();
+});
 
 server.on("request", (req, res) => {
   logRequests(req, res);

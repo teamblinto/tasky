@@ -8,6 +8,7 @@
 import Link from "next/link";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { InfoTip } from "@/ui/InfoTip";
+import { DeviceSection } from "@/ui/pwa/DeviceSection";
 import { ApiTokensSection } from "./ApiTokensSection";
 import { ImportsSection } from "./ImportsSection";
 import type { SettingsVals } from "./settingsValues";
@@ -315,30 +316,33 @@ function PrefsTab({ sg }: { sg: SettingsVals }) {
 
 function NotifTab({ sg }: { sg: SettingsVals }) {
   return (
-    <section className={CARD}>
-      <div className="[padding:20px_24px_16px] flex items-center [gap:4px]">
-        <h2 className="[margin:0] [font-size:16px] font-semibold [color:#111827]">Inbox notifications</h2>
-        <InfoTip text="Choose what shows up in your Inbox." />
-      </div>
-      {sg.notifs.map((t) => (
-        <button
-          key={t.id}
-          className="w-full [min-height:64px] box-border [padding:12px_24px] flex items-center justify-between [gap:24px] [border-top:1px_solid_#F3F4F6] [border-left:0] [border-right:0] [border-bottom:0] [background:transparent] font-sans text-left cursor-pointer"
-          type="button"
-          onClick={t.toggle}
-          role="switch"
-          aria-checked={t.onStr}
-        >
-          <span className="flex flex-col [gap:2px]">
-            <span className="[font-size:14px] font-medium [color:#111827]">{t.label}</span>
-            <span className="[font-size:12px] [color:#6B7280]">{t.desc}</span>
-          </span>
-          <span className={SWITCH} style={{ background: t.swBg, justifyContent: t.swJustify }}>
-            <span className={KNOB} />
-          </span>
-        </button>
-      ))}
-    </section>
+    <>
+      <DeviceSection pushKey={sg.pushKey} />
+      <section className={CARD}>
+        <div className="[padding:20px_24px_16px] flex items-center [gap:4px]">
+          <h2 className="[margin:0] [font-size:16px] font-semibold [color:#111827]">Inbox notifications</h2>
+          <InfoTip text="Choose what shows up in your Inbox. Devices with push notifications on get the same ones." />
+        </div>
+        {sg.notifs.map((t) => (
+          <button
+            key={t.id}
+            className="w-full [min-height:64px] box-border [padding:12px_24px] flex items-center justify-between [gap:24px] [border-top:1px_solid_#F3F4F6] [border-left:0] [border-right:0] [border-bottom:0] [background:transparent] font-sans text-left cursor-pointer"
+            type="button"
+            onClick={t.toggle}
+            role="switch"
+            aria-checked={t.onStr}
+          >
+            <span className="flex flex-col [gap:2px]">
+              <span className="[font-size:14px] font-medium [color:#111827]">{t.label}</span>
+              <span className="[font-size:12px] [color:#6B7280]">{t.desc}</span>
+            </span>
+            <span className={SWITCH} style={{ background: t.swBg, justifyContent: t.swJustify }}>
+              <span className={KNOB} />
+            </span>
+          </button>
+        ))}
+      </section>
+    </>
   );
 }
 

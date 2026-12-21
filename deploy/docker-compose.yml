@@ -59,6 +59,9 @@ services:
       S3_BUCKET: ${S3_BUCKET:-tasky}
       S3_KEY: ${S3_KEY:-tasky}
       S3_SECRET: ${S3_SECRET}
+      # Push notifications; empty turns them off (docs/deploy.md).
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
     depends_on:
       db: { condition: service_healthy }
       minio: { condition: service_healthy }
@@ -73,7 +76,7 @@ services:
       resources:
         limits: { memory: 1G }
     # internal: the database and bucket; proxy-network: Traefik, and outbound
-    # access (Google sign-in).
+    # access (Google sign-in, the browsers' push services).
     networks: [internal, proxy-network]
     labels:
       - traefik.enable=true

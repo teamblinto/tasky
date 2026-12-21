@@ -63,6 +63,7 @@ function snap(tasks: Task[], over: Partial<Snapshot> = {}): Snapshot {
     settings: { defPrio: "Normal", depts: [], subtaskLevels: 3, work: {} },
     myWorkspaces: [],
     canCreateWorkspace: false,
+    pushKey: null,
     people: [],
     spaces: [{ id: "s1", name: "S", position: 0, statuses: null }],
     folders: [{ id: "f1", spaceId: "s1", name: "F", position: 0, statuses: CUSTOM }],

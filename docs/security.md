@@ -572,6 +572,14 @@ Cross-Origin-Opener-Policy: same-origin
 - Redact the `Authorization` and `Cookie` headers in request logs.
 - Error reports must not include request bodies.
 
+### 8.13 Push notifications and the installed app
+- **Same rules as the Inbox (F10).** A push is queued only by `notify()`, in the notification's transaction. Access, membership, read state and the session are checked again when it is sent.
+- **Tied to the session.** A subscription belongs to the session that turned push on and is deleted with it, so signing out or expiring ends push on that browser. One browser belongs to one person: turning push on takes it over from whoever used it before.
+- **SSRF.** The server POSTs to a URL the browser gives it, so only the browsers' own push services are accepted, over https on the default port (`isPushEndpoint`, `server/push.ts`).
+- **Contents.** The payload (task name, a clipped comment, a link) is encrypted for the browser (RFC 8291); the push service can't read it. Logs carry counts and status codes, never an endpoint.
+- **Keys.** `VAPID_PRIVATE_KEY` is a secret (§8.9). Only the public key reaches the browser.
+- **Service worker** (`public/sw.js`). It caches the offline page and the logo only, so no workspace data is stored in the browser (SEC-27). It opens this origin's links only.
+
 ---
 
 ## 9. Open decisions for the owner

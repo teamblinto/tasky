@@ -17,6 +17,10 @@ const nextConfig: NextConfig = {
   experimental: {
     agentFeedback: true,
   },
+  // A new service worker must reach browsers at once, past any CDN in front.
+  headers() {
+    return Promise.resolve([{ source: "/sw.js", headers: [{ key: "Cache-Control", value: "no-cache, no-store, must-revalidate" }] }]);
+  },
   // As in the prototype: browsers ask for /favicon.ico; the icon is app/icon.svg.
   redirects() {
     return Promise.resolve([{ source: "/favicon.ico", destination: "/icon.svg", permanent: false }]);

@@ -12,6 +12,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { generateVAPIDKeys } from "web-push";
 
 const root = path.resolve(import.meta.dirname, "../../..");
 const mode = process.argv[2];
@@ -40,6 +41,9 @@ Object.assign(env, {
   GOOGLE_CLIENT_ID: "e2e-client-id",
   GOOGLE_CLIENT_SECRET: "e2e-client-secret",
 });
+// Push notifications: a new pair each run (tests/e2e/live/pwa.spec.ts).
+const vapid = generateVAPIDKeys();
+Object.assign(env, { VAPID_PUBLIC_KEY: vapid.publicKey, VAPID_PRIVATE_KEY: vapid.privateKey });
 // shell on Windows: pnpm is a .cmd shim there.
 const run = (cmd, args) => execFileSync(cmd, args, { cwd: root, stdio: "inherit", env, shell: process.platform === "win32" });
 

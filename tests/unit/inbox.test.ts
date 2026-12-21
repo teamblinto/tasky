@@ -5,7 +5,7 @@ import { INBOX_APPLY, INBOX_SCHEMAS, MAX_NOTES, inboxCount, keepNotes, tabNotes,
 import type { Snapshot } from "@/server/snapshot";
 
 const note = (id: string, over: Partial<InboxNote> = {}): InboxNote => ({ id, kind: "task", taskId: "t1", who: "u2", createdAt: 1000, pre: "", hl: "", post: "", read: false, cleared: false, ...over });
-const snap = (inbox: InboxNote[], tasks: string[] = ["t1"]) => ({ inbox, tasks: Object.fromEntries(tasks.map((t) => [t, {}])) }) as unknown as Snapshot;
+const snap = (inbox: InboxNote[], tasks: string[] = ["t1"]) => ({ inbox, sprints: [{ id: "s1" }], tasks: Object.fromEntries(tasks.map((t) => [t, {}])) }) as unknown as Snapshot;
 
 describe("tabs and count (Base:12256-12276, 12659-12673)", () => {
   const notes = [note("a"), note("b", { read: true }), note("c", { cleared: true }), note("d", { read: true, cleared: true })];
@@ -17,6 +17,8 @@ describe("tabs and count (Base:12256-12276, 12659-12673)", () => {
   it("the badge counts unread, not cleared, of tasks still in the snapshot", () => {
     expect(inboxCount(snap(notes))).toBe(1);
     expect(inboxCount(snap([...notes, note("e", { taskId: "gone" })]))).toBe(1);
+    // A sprint's has no task: it counts while the sprint is there.
+    expect(inboxCount(snap([note("f", { taskId: "", sprintId: "s1" }), note("g", { taskId: "", sprintId: "gone" })]))).toBe(1);
     expect(inboxCount(snap([]))).toBe(0);
     expect(inboxCount({ tasks: {} } as unknown as Snapshot)).toBe(0);
   });
