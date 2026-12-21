@@ -8,7 +8,7 @@
 // sprint. Completing records `done_stats` over every task of the workspace
 // and is audited (security.md §8.5, SEC-22). Also: the sprint list and the
 // sprint time (days off, own hours) the snapshot carries.
-import { and, asc, eq, inArray, ne } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, or } from "drizzle-orm";
 import type { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { canSetLeave, SPRINT_SCHEMAS, withLeave, type LeaveResult, type SprintResult } from "../lib/sprintMutations.ts";
@@ -228,9 +228,9 @@ const sprintStart = defineMutation({
 /**
  * Complete sprint (sprints.js complete): only the active one. Records
  * `done_stats` over every live task of the workspace (not only the
- * caller's projects), moves its unfinished tasks to `moveTo` (a planned
+ * caller's projects) and each of its tasks (`sprint_tasks`), moves its unfinished tasks to `moveTo` (a planned
  * sprint, the backlog, or a new sprint right after it), and writes an audit
- * row. Emits: sprint upd (and new), task upd for each moved task.
+ * row. Emits: sprint upd (and new), task upd for each of its tasks.
  */
 const sprintComplete = defineMutation({
   name: "sprint.complete",
@@ -252,6 +252,13 @@ const sprintComplete = defineMutation({
       await tx.insert(schema.sprints).values({ id: f.id, workspaceId: ctx.workspaceId, name: f.name, goal: "", start: f.start, end: f.end, status: "planned", createdBy: ctx.userId });
       emit(ev("sprint", f.id, "new"), "workspace");
     }
+    // The sprint's record, before its tasks move on: trashed ones too, so a restored task still has its sprint.
+    const t = schema.tasks;
+    const recorded = await tx
+      .select({ id: t.id, projectId: t.projectId, sprintId: t.sprintId, status: t.status })
+      .from(t)
+      .where(and(eq(t.workspaceId, ctx.workspaceId), or(eq(t.sprintId, input.id), and(isNull(t.sprintId), eq(t.outOfSprint, input.id)), inArray(t.id, done.out))));
+    if (recorded.length) await tx.insert(schema.sprintTasks).values(recorded.map((r) => ({ sprintId: input.id, taskId: r.id, out: r.sprintId !== input.id, status: r.status })));
     // Unfinished tasks move on, trashed ones too (as the prototype's did); finished ones keep the sprint as its record.
     const moved = await tx
       .update(schema.tasks)
@@ -262,8 +269,8 @@ const sprintComplete = defineMutation({
     const s = done.doneStats;
     await audit(tx, ctx, "sprint.complete", "sprint", input.id, { moveTo: done.target || "backlog", created: done.fresh?.id ?? null, moved: moved.length, total: s.total, done: s.done, out: s.out ?? 0, outDone: s.outDone ?? 0 });
     emit(ev("sprint", input.id, "upd"), "workspace");
-    emitTasks(emit, moved);
-    return result(tx, ctx, w, moved.map((r) => r.id));
+    emitTasks(emit, recorded);
+    return result(tx, ctx, w, recorded.map((r) => r.id));
   },
 });
 

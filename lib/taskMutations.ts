@@ -20,6 +20,7 @@ import {
   projectStatuses,
   statusForPlacement,
   subtreeIds,
+  withOpenSprint,
   withOutOfSprint,
   isOpenSprint,
   withParentSprint,
@@ -195,7 +196,7 @@ function complete(s: S, before: Task, after: Task, copyId: string | undefined, t
     // lastDone is server-owned and not in the store's Task.
     done = { ...rp.task };
     delete (done as Partial<typeof rp.task>).lastDone;
-    if (rp.copy && copyId) out[copyId] = { ...rp.copy, id: copyId };
+    if (rp.copy && copyId) out[copyId] = { ...withOpenSprint(rp.copy, s.sprints), id: copyId };
   }
   out[before.id] = done;
   return out;

@@ -410,6 +410,26 @@ export const tasks = pgTable(
   ],
 );
 
+/**
+ * A completed sprint's tasks, written once when it completes: those in it and
+ * (`out`) its out-of-sprint work, with their status at that moment.
+ * `tasks.sprint_id` and `out_of_sprint` move on to later sprints; this doesn't.
+ */
+export const sprintTasks = pgTable(
+  "sprint_tasks",
+  {
+    sprintId: text("sprint_id")
+      .notNull()
+      .references(() => sprints.id, { onDelete: "cascade" }),
+    taskId: text("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
+    out: boolean("out").notNull(),
+    status: text("status").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.sprintId, t.taskId] }), index("sprint_tasks_task_idx").on(t.taskId)],
+);
+
 export const taskFollowers = pgTable(
   "task_followers",
   {

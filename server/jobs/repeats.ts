@@ -12,7 +12,7 @@ import { getDb } from "../../db/client.ts";
 import * as schema from "../../db/schema.ts";
 import { createId } from "../../lib/ids.ts";
 import { nextOccurrence } from "../../lib/repeat.ts";
-import { taskFromRow, type Task } from "../../lib/tasks.ts";
+import { taskFromRow, withOpenSprint, type Task } from "../../lib/tasks.ts";
 import { publish, type Routed } from "../events.ts";
 import { isProjectMember } from "../policy.ts";
 import { TASK_COLUMNS } from "../snapshot.ts";
@@ -63,7 +63,7 @@ async function repeatOne(workspaceId: string, w: World, id: string, today: strin
     if (rp.copy) {
       // Someone who left the project can't be on the copy. The prototype gives
       // it to whoever's tab ran the catch-up; here nobody did, so it is unassigned.
-      const copy: Task = { ...rp.copy, id: createId() };
+      const copy: Task = { ...withOpenSprint(rp.copy, w.sprints), id: createId() };
       for (const k of ["assignee", "pm"] as const) {
         if (copy[k] && !isProjectMember(w.roles.get(copy[k]), copy[k], copy.projectId, w.data)) copy[k] = "";
       }

@@ -10,8 +10,8 @@ type Field = { show: true; value: string; label: string; filled: boolean; option
 
 /**
  * Task detail fields after Department:
- * - Sprint (`v.dt.sprint`, see src/model/sprints.js): while a sprint runs, the
- *   active sprint, or Out of sprint (unplanned work in its dates).
+ * - Sprint (`v.dt.sprint`, lib/sprints.ts sprintField): the sprint it is or was
+ *   in, or was out-of-sprint work of; while a sprint runs, a menu to pick it.
  * - Outcome (`v.dt.outcome`), on main tasks in a sprint: Yes or No, whether the
  *   sprint's outcome lists it.
  */
@@ -58,6 +58,7 @@ function PlanningField({ e, left, label, icon, field }: { e: { dt: DtVals }; lef
             options={field.options}
             onPick={field.set}
             placeholder={field.label}
+            filled={field.filled}
           />
         ) : (
           <span className="text-[14px] truncate" style={{ color: field.filled ? "#111827" : "#9CA3AF" }}>

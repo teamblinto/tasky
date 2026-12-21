@@ -6,7 +6,7 @@
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
-import { asStatusList, taskFromRow, type Status, type Task } from "../lib/tasks.ts";
+import { asStatusList, taskFromRow, type SprintRecord, type Status, type Task } from "../lib/tasks.ts";
 import type { TaskDetail } from "../lib/taskDetail.ts";
 import type { InboxNote } from "../lib/inbox.ts";
 import type { WorkSchedule } from "../lib/estimates.ts";
@@ -105,6 +105,7 @@ export const TASK_COLUMNS = {
   repeat: schema.tasks.repeat,
   sprintId: schema.tasks.sprintId,
   outOfSprint: schema.tasks.outOfSprint,
+  sprints: sql<SprintRecord[] | null>`(select jsonb_agg(jsonb_build_object('id', st.sprint_id, 'out', st.out, 'status', st.status) order by s.done_at, s.seq) from ${schema.sprintTasks} st join ${schema.sprints} s on s.id = st.sprint_id where st.task_id = ${schema.tasks}.id)`,
   outcome: schema.tasks.outcome,
   completedAt: schema.tasks.completedAt,
   pmEstimate: schema.tasks.pmEstimate,

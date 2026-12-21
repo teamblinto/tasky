@@ -36,6 +36,13 @@
       "when": 1796639693107,
       "tag": "0004_pm_estimate_days_leave",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797826659773,
+      "tag": "0005_sprint_tasks",
+      "breakpoints": true
     }
   ]
 }

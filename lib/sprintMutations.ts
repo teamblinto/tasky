@@ -105,6 +105,10 @@ export function sprintApply(now: () => number = Date.now, today: () => string = 
       const done = completeSprint(s.sprints, s.tasks, a.id, a.moveTo, { today: today(), settings: s.wsSettings, newId: a.newId, now: now() });
       if (!done) return s;
       const tasks = { ...s.tasks };
+      const out = new Set(done.out);
+      for (const t of Object.values(s.tasks)) {
+        if (t.sprintId === a.id || out.has(t.id)) tasks[t.id] = { ...t, sprints: [...(t.sprints ?? []), { id: a.id, out: out.has(t.id), status: t.status }] };
+      }
       for (const id of done.moved) tasks[id] = { ...tasks[id], sprintId: done.target };
       // The record is the owner's to see (security.md F21); the server's copy replaces this one.
       const sprints = s.membership.role === "owner" ? done.list : done.list.map((x) => (x.id === a.id ? { ...x, doneStats: null } : x));

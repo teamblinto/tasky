@@ -193,6 +193,33 @@ describe.skipIf(!hasDb)("Phase 12: sprints", () => {
     expect(await audits("sprint.complete")).toHaveLength(0);
   });
 
+  it("completing records each task's sprint, and later sprints don't change it", async () => {
+    const before = await liveTasks();
+    const inIt = before.filter((t) => t.sprintId === ACTIVE);
+    const [open] = inIt.filter((t) => t.status !== "done");
+    const [extra] = before.filter((t) => !t.sprintId && t.status !== "done");
+    expect((await call(OWNER, "task.setSprint", { id: extra.id, sprint: "out" })).status).toBe(200);
+    expect((await call(OWNER, "sprint.complete", { id: ACTIVE, moveTo: "", newId: NEW_ID })).status).toBe(200);
+    const record = () => db().select().from(schema.sprintTasks).where(eq(schema.sprintTasks.sprintId, ACTIVE));
+    const rows = await record();
+    const stats = (await sprintRow(ACTIVE)).doneStats as { total: number; done: number; out: number };
+    expect(rows.filter((r) => !r.out)).toHaveLength(stats.total);
+    expect(rows.filter((r) => !r.out && r.status === "done")).toHaveLength(stats.done);
+    expect(rows.filter((r) => r.out)).toHaveLength(stats.out);
+    const history = async (id: string) => ((await snapshot(OWNER)).tasks[id] as { sprints?: unknown }).sprints;
+    const wasIn = [{ id: ACTIVE, out: false, status: open.status }];
+    const wasOut = [{ id: ACTIVE, out: true, status: extra.status }];
+    expect(await history(open.id)).toEqual(wasIn);
+    expect(await history(extra.id)).toEqual(wasOut);
+    // The next sprint takes one and marks the other: the completed sprint's record stays.
+    await call(OWNER, "sprint.start", { id: PLANNED });
+    await call(OWNER, "sprint.moveTasks", { ids: [extra.id], sprintId: PLANNED });
+    await call(OWNER, "task.setSprint", { id: open.id, sprint: "out" });
+    expect(await history(open.id)).toEqual(wasIn);
+    expect(await history(extra.id)).toEqual(wasOut);
+    expect(await record()).toEqual(rows);
+  });
+
   it("deleting a sprint takes its tasks back to the backlog", async () => {
     await call(OWNER, "sprint.delete", { id: ACTIVE });
     expect((await liveTasks()).filter((t) => t.sprintId === ACTIVE || t.outOfSprint === ACTIVE)).toHaveLength(0);

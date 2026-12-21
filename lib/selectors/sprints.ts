@@ -290,12 +290,21 @@ export function selectSprints(snap: Snapshot, today: string): SprintsData {
     depts ? depts.map((d) => ({ ...d, people: (d.people || []).map((p) => ({ ...personOf(p.uid), ...p })) })) : null;
 
   const sprintRows: SprintRow[] = sprints.map((sp) => {
-    const inSprint = scoped.filter((t) => t.sprintId === sp.id);
-    const rows = inSprint.map(row).sort(byPlan);
+    // A completed sprint shows its tasks as they were then, wherever they are now.
+    const isDone = sp.status === "done";
+    const tasksThen = (outTasks: boolean) =>
+      scoped.flatMap((t) => {
+        const r = t.sprints?.find((x) => x.id === sp.id);
+        if (!r) return (outTasks ? isOutOfSprint(t, sp, ids) : t.sprintId === sp.id) ? [t] : [];
+        return r.out === outTasks ? [{ ...t, sprintId: outTasks ? "" : sp.id, status: r.status }] : [];
+      });
+    const inSprint = isDone ? tasksThen(false) : scoped.filter((t) => t.sprintId === sp.id);
+    const asRow = (t: Task) => (isDone ? { ...row(t), overdue: false } : row(t));
+    const rows = inSprint.map(asRow).sort(byPlan);
     const excludedDays = sp.excludedDays ?? [];
     const dates = workDates(sp.start, sp.end, wd, excludedDays);
-    const load = loadOf(inSprint, dates, sp.status === "done");
-    const out = scoped.filter((t) => isOutOfSprint(t, sp, ids));
+    const load = loadOf(inSprint, dates, isDone);
+    const out = isDone ? tasksThen(true) : scoped.filter((t) => isOutOfSprint(t, sp, ids));
     const doneCount = rows.filter((r) => r.done).length;
     const est = rows.reduce((sum, r) => sum + r.estimate, 0);
     const st = SPRINT_STATUS[sp.status] || SPRINT_STATUS.planned;
@@ -370,7 +379,7 @@ export function selectSprints(snap: Snapshot, today: string): SprintsData {
       stats,
       limits,
       load,
-      outOfSprint: out.map(row).sort(byPlan),
+      outOfSprint: out.map(asRow).sort(byPlan),
       // Only the people with out-of-sprint work.
       outLoad: loadOf(out, dates)
         .filter((p) => p.planned > 0 || p.tasks > 0)

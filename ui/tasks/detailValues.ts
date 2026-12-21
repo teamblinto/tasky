@@ -11,6 +11,7 @@ import { attachmentKind, fileSizeLabel, fileUrl } from "@/lib/files";
 import { docName } from "@/lib/docNames";
 import { createId } from "@/lib/ids";
 import { sprintMutation } from "@/lib/sprintMutations";
+import { OUT_OF_SPRINT, sprintField } from "@/lib/sprints";
 import { repeatDraft, repeatLong, repeatShort } from "@/lib/repeat";
 import { isRichTextEmpty, toRichHtml } from "@/lib/richText";
 import type { TaskContext } from "@/lib/selectors/tasks";
@@ -29,7 +30,7 @@ import {
   type DetailMutationName,
   type TaskDetail,
 } from "@/lib/taskDetail";
-import { DEFAULT_STATUSES, inSprintDates, subtaskLevelLimit, subtreeDepth, taskLevel, type Task } from "@/lib/tasks";
+import { DEFAULT_STATUSES, subtaskLevelLimit, subtreeDepth, taskLevel, type Task } from "@/lib/tasks";
 import type { Snapshot } from "@/server/snapshot";
 import { openRichTextToolbar, type MentionPerson } from "@/ui/editor/Editor";
 import type { TaskMenu, UiState } from "@/ui/shell/viewModel";
@@ -119,7 +120,6 @@ const fileRow = (f: DetailFile) => {
   const url = fileUrl(f.id);
   return { id: f.id, name: f.name, sizeLabel: fileSizeLabel(f.size), kind: attachmentKind(f.type, f.name), url, thumb: /^image\//.test(f.type) ? url : "" };
 };
-const OUT_OF_SPRINT = "out";
 
 export function detailValues(
   server: Snapshot,
@@ -648,20 +648,17 @@ export function detailValues(
   // ---- Sprint and Outcome (sprints.js:678-760) --------------------------------------------------
   const active = server.sprints.find((s) => s.status === "active");
   const current = task.sprintId ? server.sprints.find((s) => s.id === task.sprintId) : undefined;
-  const sprintValue =
-    active && current?.id === active.id ? active.id : active && !current && (task.outOfSprint === active.id || (task.status !== "done" && inSprintDates(task, active))) ? OUT_OF_SPRINT : "";
-  const sprint =
-    !active && !current
-      ? { show: false as const }
-      : {
-          show: true as const,
-          value: sprintValue,
-          label: sprintValue === OUT_OF_SPRINT ? "Out of sprint" : current ? current.name : "Empty",
-          filled: !!sprintValue || !!current,
-          options: active ? [{ id: active.id, name: active.name }, { id: OUT_OF_SPRINT, name: "Out of sprint" }] : [],
-          canEdit: !!active,
-          set: (value: string) => d.mutate(sprintMutation("task.setSprint", { id, sprint: value })),
-        };
+  const field = sprintField(task, server.sprints);
+  const sprint = !field
+    ? { show: false as const }
+    : {
+        show: true as const,
+        ...field,
+        // The menu button shows the picked option's name.
+        options: active ? [{ id: active.id, name: active.name }, { id: OUT_OF_SPRINT, name: field.value === OUT_OF_SPRINT ? field.label : `Out of sprint (${active.name})` }] : [],
+        canEdit: !!active,
+        set: (value: string) => d.mutate(sprintMutation("task.setSprint", { id, sprint: value })),
+      };
   const isSub = !!task.parent && !!server.tasks[task.parent];
   const outcome =
     isSub || !current

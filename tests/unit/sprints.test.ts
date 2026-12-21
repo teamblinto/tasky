@@ -8,10 +8,12 @@ import {
   endAfterWorkDays,
   firstWorkDay,
   newSprintDraft,
+  nextSprintName,
   normalizeExcluded,
   personTime,
   plannedLevel,
   sprintDraftError,
+  sprintField,
   workDates,
   workDaysBetween,
   type Sprint,
@@ -37,8 +39,8 @@ describe("SEC-1: sprint rows (security.md §5)", () => {
 describe("drafts", () => {
   it("newSprintDraft: after the last open sprint, else today; Sprint N", () => {
     const list = [
-      { id: "a", status: "done", end: "2026-11-27" },
-      { id: "b", status: "active", end: "2026-12-11" },
+      { id: "a", name: "Sprint 1", status: "done", end: "2026-11-27" },
+      { id: "b", name: "Sprint 2", status: "active", end: "2026-12-11" },
     ] as Sprint[];
     const settings = { workDays: [1, 2, 3, 4, 5], sprintDays: 10 };
     const ours = newSprintDraft(list, settings, "2026-11-30");
@@ -92,6 +94,62 @@ describe("completeSprint", () => {
   it("into the backlog; not when the sprint isn't active", () => {
     expect(completeSprint(sprints, tasks, "s2", "", opts)!.target).toBe("");
     expect(completeSprint(sprints, tasks, "s3", "", opts)).toBeNull();
+  });
+});
+
+describe("a task's sprint after sprints complete", () => {
+  const s = (n: number, status: string, start: string, end: string) => ({ id: "s" + n, name: "Sprint " + n, goal: "", status, start, end, createdAt: n }) as Sprint;
+  const s5 = s(5, "done", "2026-12-04", "2026-12-18");
+  const s6 = s(6, "active", "2026-12-21", "2027-01-05");
+  const t = (over: Partial<Task> = {}) => ({ id: "t", name: "t", status: "todo", projectId: "p", sprintId: "", outOfSprint: "", start: "", due: "", ...over }) as Task;
+  const was = (id: string, out = false) => ({ id, out, status: "todo" });
+  it.each([
+    ["finished in it", t({ sprintId: "s5", status: "done", sprints: [was("s5")] }), "Sprint 5"],
+    ["unfinished, back in the backlog", t({ sprints: [was("s5")] }), "Sprint 5"],
+    ["… with dates in the next sprint", t({ due: "2026-12-22", sprints: [was("s5")] }), "Sprint 5"],
+    ["moved into the next sprint", t({ sprintId: "s6", sprints: [was("s5")] }), "Sprint 6"],
+    ["marked out of the next sprint", t({ outOfSprint: "s6", sprints: [was("s5")] }), "Sprint 5 · Out of sprint (Sprint 6)"],
+    ["out of it", t({ outOfSprint: "s5", sprints: [was("s5", true)] }), "Out of sprint (Sprint 5)"],
+    ["out of it, the record gone from the mark", t({ sprints: [was("s5", true)] }), "Out of sprint (Sprint 5)"],
+    ["out of it by its mark alone", t({ outOfSprint: "s5" }), "Out of sprint (Sprint 5)"],
+    ["unplanned in the active sprint", t({ due: "2026-12-22" }), "Out of sprint (Sprint 6)"],
+    ["never in one", t(), "Empty"],
+    ["a deleted sprint's record", t({ sprints: [was("gone")] }), "Empty"],
+  ])("%s", (_, task, label) => expect(sprintField(task, [s5, s6])?.label).toBe(label));
+  it("shows with no sprint active, and is hidden only when there is nothing to show", () => {
+    expect(sprintField(t({ outOfSprint: "s5" }), [s5])).toEqual({ value: "", label: "Out of sprint (Sprint 5)", filled: true });
+    expect(sprintField(t(), [s5])).toBeNull();
+  });
+  it("the optimistic complete records them, and the completed sprint keeps showing them as they were", () => {
+    const active5 = { ...s5, status: "active" as const };
+    const snap = {
+      me: { id: "me" },
+      membership: { role: "manager", profile: {} },
+      wsSettings: { workDays: [1, 2, 3, 4, 5] },
+      sprints: [active5],
+      workspace: { statuses: null },
+      spaces: [],
+      folders: [],
+      projects: [{ id: "p", name: "P" }],
+      people: [],
+      sprintTime: { daysOff: {}, ownMinutes: {} },
+      tasks: { a: t({ id: "a", sprintId: "s5", status: "done" }), b: t({ id: "b", sprintId: "s5" }), c: t({ id: "c", due: "2026-12-10" }), d: t({ id: "d" }) },
+    } as unknown as Snapshot;
+    const after = sprintApply(() => 1, () => "2026-12-18")["sprint.complete"](snap, { id: "s5", moveTo: "", newId: "abcdefghij" });
+    expect(after.tasks.b).toMatchObject({ sprintId: "", sprints: [{ id: "s5", out: false, status: "todo" }] });
+    expect(after.tasks.c.sprints).toEqual([{ id: "s5", out: true, status: "todo" }]);
+    expect(after.tasks.d.sprints).toBeUndefined();
+    // Later: b is finished in Sprint 6, c is marked out of it.
+    const later = { ...after, sprints: [...after.sprints, s6], tasks: { ...after.tasks, b: { ...after.tasks.b, sprintId: "s6", status: "done" }, c: { ...after.tasks.c, outOfSprint: "s6" } } };
+    const row = selectSprints(later, "2026-12-22").sprints.find((x) => x.id === "s5")!;
+    expect(row).toMatchObject({ total: 2, doneCount: 1 });
+    expect(row.tasks.map((x) => [x.id, x.done])).toEqual([["b", false], ["a", true]]);
+    expect(row.outOfSprint.map((x) => x.id)).toEqual(["c"]);
+  });
+  it("numbers a new sprint after the highest in use", () => {
+    expect(nextSprintName([s5, s6])).toBe("Sprint 7");
+    expect(nextSprintName([])).toBe("Sprint 1");
+    expect(nextSprintName([{ name: "Kickoff" }])).toBe("Sprint 2");
   });
 });
 

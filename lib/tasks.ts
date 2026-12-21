@@ -27,6 +27,8 @@ export type Task = {
   repeat: Repeat | null;
   sprintId: string;
   outOfSprint: string;
+  /** The completed sprints it was in or (`out`) out-of-sprint work of, oldest first, with its status then (`sprint_tasks`). */
+  sprints?: SprintRecord[];
   outcome: boolean | null;
   /** The day it was completed. */
   completedAt: string;
@@ -35,6 +37,8 @@ export type Task = {
   /** Its days (ISO date → working minutes) when the manager split it; else all on the due date. */
   pmEstimateDays?: Record<string, number>;
 };
+
+export type SprintRecord = { id: string; out: boolean; status: string };
 
 export type Repeat = Record<string, unknown>;
 
@@ -211,6 +215,12 @@ export function inSprintDates(task: Pick<Task, "start" | "due">, sprint: Pick<Sp
 /** Whether `id` is an open (planned or active) sprint: the only kind a task can be put in (sprints.js moveTasks). */
 export const isOpenSprint = (sprints: readonly Pick<SprintLite, "id" | "status">[], id: string): boolean => sprints.some((s) => s.id === id && s.status !== "done");
 
+/** A repeating task's next copy keeps its open sprint only: completed ones are the finished task's record. */
+export function withOpenSprint(copy: Task, sprints: readonly SprintLite[]): Task {
+  const open = (id: string) => (isOpenSprint(sprints, id) ? id : "");
+  return { ...copy, sprintId: open(copy.sprintId), outOfSprint: open(copy.outOfSprint), sprints: undefined };
+}
+
 /**
  * A new subtask with no sprint of its own joins its parent's open sprint
  * (withParentSprints, sprints.js:761; TM:733).
@@ -224,7 +234,7 @@ export function withParentSprint<T extends SprintTask>(task: T, parent: Pick<Tas
  * Unplanned-work marking (withOutOfSprint, sprints.js:787; TM:736). A task
  * in a known sprint carries no mark. While a sprint is active, an open task
  * in no sprint whose dates overlap it is marked with that sprint; one whose
- * dates moved outside it loses the mark. `before` is the task as it was
+ * dates moved outside it loses that mark (a completed sprint's mark stays). `before` is the task as it was
  * (undefined for a new one); `restoring` stores nothing.
  */
 export function withOutOfSprint<T extends SprintTask>(task: T, before: SprintTask | undefined, sprints: readonly SprintLite[], restoring = false): T {
@@ -236,7 +246,7 @@ export function withOutOfSprint<T extends SprintTask>(task: T, before: SprintTas
   const dated = !!before && (before.start !== task.start || before.due !== task.due);
   const inside = inSprintDates(task, active);
   if (open && inside && task.outOfSprint !== active.id) return { ...task, outOfSprint: active.id };
-  if (!inside && dated && task.outOfSprint) return { ...task, outOfSprint: "" };
+  if (!inside && dated && task.outOfSprint === active.id) return { ...task, outOfSprint: "" };
   return task;
 }
 
@@ -263,6 +273,7 @@ export type TaskRow = {
   repeat: unknown;
   sprintId: string | null;
   outOfSprint: string | null;
+  sprints?: SprintRecord[] | null;
   outcome: boolean | null;
   completedAt: string | null;
   pmEstimate?: string | null;
@@ -288,6 +299,7 @@ export function taskFromRow(r: TaskRow): Task {
     repeat: r.repeat && typeof r.repeat === "object" ? (r.repeat as Repeat) : null,
     sprintId: r.sprintId ?? "",
     outOfSprint: r.outOfSprint ?? "",
+    ...(r.sprints ? { sprints: r.sprints } : {}),
     outcome: r.outcome,
     completedAt: r.completedAt ?? "",
     ...(r.pmEstimate ? { pmEstimate: r.pmEstimate } : {}),

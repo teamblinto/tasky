@@ -157,15 +157,19 @@ export function sprintDraftError(draft: Partial<SprintDraft> | null | undefined,
   return "";
 }
 
+/** "Sprint N": one past the highest number in use (a workspace's first sprint may not be Sprint 1). */
+export const nextSprintName = (list: readonly Pick<Sprint, "name">[]) =>
+  "Sprint " + (Math.max(list.length, ...list.map((s) => Number(/^Sprint (\d{1,6})$/i.exec(s.name.trim())?.[1] ?? 0))) + 1);
+
 /** A new sprint's default: starts after the last open sprint (or today), as long as Settings → Sprints says (sprints.js:220). */
-export function newSprintDraft(list: readonly Pick<Sprint, "status" | "end">[], settings: { workDays?: number[]; sprintDays?: unknown }, today: string) {
+export function newSprintDraft(list: readonly Pick<Sprint, "name" | "status" | "end">[], settings: { workDays?: number[]; sprintDays?: unknown }, today: string) {
   const last = list
     .filter((s) => s.status !== "done" && isIso(s.end))
     .map((s) => s.end)
     .sort()
     .pop();
   const start = firstWorkDay(last && last >= today ? addDays(last, 1) : today, workDaysOf(settings));
-  return { name: "Sprint " + (list.length + 1), goal: "", start, days: sprintDaysOf(settings) };
+  return { name: nextSprintName(list), goal: "", start, days: sprintDaysOf(settings) };
 }
 
 /** Plan order: active, planned by start date (then created), then completed, newest first (sprints.js sprintsOf). */
@@ -206,6 +210,30 @@ const isDone = (t: Pick<Task, "status">) => t.status === "done";
 /** Whether `task` is sprint `sp`'s out-of-sprint work (`ids`: every sprint's id; sprints.js:215). */
 export const isOutOfSprint = (task: SprintTask, sp: Pick<Sprint, "id" | "status" | "start" | "end">, ids: ReadonlySet<string>) =>
   !(task.sprintId && ids.has(task.sprintId)) && (task.outOfSprint === sp.id || (sp.status === "active" && task.status !== "done" && inSprintDates(task, sp)));
+
+/**
+ * Task detail's Sprint field: what the task's sprint reads and the menu value
+ * it matches (the active sprint, OUT_OF_SPRINT, else no option). Its own sprint
+ * first, then the active sprint's out-of-sprint mark, then the last completed
+ * sprint it was part of. Null: no sprint to show and none to pick.
+ */
+export function sprintField(task: Pick<Task, "sprintId" | "outOfSprint" | "sprints" | "status" | "start" | "due">, sprints: readonly Pick<Sprint, "id" | "name" | "status" | "start" | "end">[]): { value: string; label: string; filled: boolean } | null {
+  const byId = new Map(sprints.map((s) => [s.id, s]));
+  const current = byId.get(task.sprintId);
+  if (current) return { value: current.id, label: current.name, filled: true };
+  const active = sprints.find((s) => s.status === "active");
+  const past = (task.sprints ?? []).filter((r) => byId.has(r.id));
+  const lastIn = past.filter((r) => !r.out).pop();
+  // Work carried out of a sprint keeps showing it beside a later out-of-sprint mark.
+  const out = (name: string) => (lastIn ? byId.get(lastIn.id)!.name + " · " : "") + `Out of sprint (${name})`;
+  if (active && task.outOfSprint === active.id) return { value: OUT_OF_SPRINT, label: out(active.name), filled: true };
+  const last = past[past.length - 1];
+  if (last) return { value: "", label: last.out ? out(byId.get(last.id)!.name) : byId.get(last.id)!.name, filled: true };
+  const mark = byId.get(task.outOfSprint);
+  if (mark) return { value: "", label: out(mark.name), filled: true };
+  if (active && task.status !== "done" && inSprintDates(task, active)) return { value: OUT_OF_SPRINT, label: out(active.name), filled: true };
+  return active ? { value: "", label: "Empty", filled: false } : null;
+}
 
 /** Counts by department ("" = none) and in each by person ("" = unassigned); the most tasks first. */
 export function countByDept(tasks: readonly SprintTask[]): DeptCount[] {
@@ -259,7 +287,8 @@ export function outcomeTree(mains: readonly string[], inIt: readonly string[], t
  * its unfinished tasks go. `tasks`: every live task of the workspace (the
  * server) or of the caller's projects (the client's optimistic copy).
  * `moveTo`: a planned sprint's id, "" for the backlog, or "new" for a new
- * sprint right after this one, made with `newId`. Returns null when the
+ * sprint right after this one, made with `newId`. `out`: its out-of-sprint
+ * tasks. Returns null when the
  * sprint isn't active.
  */
 export function completeSprint(
@@ -268,7 +297,7 @@ export function completeSprint(
   id: string,
   moveTo: string,
   opts: { today: string; settings: { workDays?: number[]; sprintDays?: unknown }; newId: string; now: number },
-): { list: Sprint[]; fresh: Sprint | null; target: string; moved: string[]; doneStats: DoneStats } | null {
+): { list: Sprint[]; fresh: Sprint | null; target: string; moved: string[]; out: string[]; doneStats: DoneStats } | null {
   const sp = list.find((s) => s.id === id);
   if (!sp || sp.status !== "active") return null;
   const wd = workDaysOf(opts.settings);
@@ -280,18 +309,16 @@ export function completeSprint(
     // The same number of working days as this sprint had (its excluded days didn't count).
     const count = workDaysBetween(sp.start, sp.end, wd, sp.excludedDays) || sprintDaysOf(opts.settings);
     const start = firstWorkDay(addDays(isIso(sp.end) && sp.end >= opts.today ? sp.end : opts.today, 1), wd);
-    fresh = { id: opts.newId, name: "Sprint " + (list.length + 1), goal: "", start, end: endAfterWorkDays(start, count, wd), excludedDays: [], status: "planned", createdAt: opts.now };
+    fresh = { id: opts.newId, name: nextSprintName(list), goal: "", start, end: endAfterWorkDays(start, count, wd), excludedDays: [], status: "planned", createdAt: opts.now };
     next = [...next, fresh];
     target = fresh.id;
   } else if (target && !list.some((x) => x.id === target && x.status === "planned")) target = "";
   const all = Object.values(tasks);
   const inIt = all.filter((t) => t.sprintId === id);
+  const outTasks = all.filter((t) => isOutOfSprint(t, sp, ids));
   const was = (t: Task | undefined, tid: string) => ({ id: tid, name: t?.name || "Untitled task", status: t?.status || "todo" });
   const doneStats: DoneStats = {
-    ...sprintCounts(
-      inIt,
-      all.filter((t) => isOutOfSprint(t, sp, ids)),
-    ),
+    ...sprintCounts(inIt, outTasks),
     outcomes: outcomeTree(
       inIt.filter((t) => isOutcomeOf(t, id, tasks)).map((t) => t.id),
       inIt.map((t) => t.id),
@@ -300,5 +327,5 @@ export function completeSprint(
   };
   const moved = inIt.filter((t) => t.status !== "done").map((t) => t.id);
   next = next.map((x) => (x.id === id ? { ...x, status: "done" as const, doneStats } : x));
-  return { list: next, fresh, target, moved, doneStats };
+  return { list: next, fresh, target, moved, out: outTasks.map((t) => t.id), doneStats };
 }

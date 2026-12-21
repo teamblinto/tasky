@@ -20,6 +20,8 @@ export interface SelectMenuProps {
   onPick: (id: string) => void;
   label: string;
   placeholder?: string;
+  /** The placeholder is a value that isn't among the options: shown as one, not greyed. */
+  filled?: boolean;
   className?: string;
   chevron?: boolean;
 }
@@ -30,7 +32,7 @@ export interface SelectMenuProps {
  * shows until one is picked. `className` styles the button; `chevron` adds the
  * arrow (boxed fields have one, the task's fields don't).
  */
-export function SelectMenu({ value, options, onPick, label, placeholder = "", className = "", chevron = false }: SelectMenuProps) {
+export function SelectMenu({ value, options, onPick, label, placeholder = "", filled = false, className = "", chevron = false }: SelectMenuProps) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLSpanElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -95,7 +97,7 @@ export function SelectMenu({ value, options, onPick, label, placeholder = "", cl
       >
         <span
           className={"grow min-w-0 " + (chevron ? "truncate" : "[overflow-wrap:anywhere]")}
-          style={{ color: picked || placeholder === "" ? undefined : "#9CA3AF" }}
+          style={{ color: picked || filled || placeholder === "" ? undefined : "#9CA3AF" }}
         >
           {picked?.name || placeholder}
         </span>

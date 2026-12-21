@@ -15,6 +15,7 @@ import {
   subtaskLevelLimit,
   subtreeIds,
   taskLevel,
+  withOpenSprint,
   withOutOfSprint,
   withParentSprint,
   type Status,
@@ -160,6 +161,16 @@ describe("sprints (sprints.js withParentSprints / withOutOfSprint)", () => {
     expect(withOutOfSprint(task("n", { sprintId: "s-active", outOfSprint: "s-active" }), undefined, sprints).outOfSprint).toBe("");
     const before = task("n", { due: "2026-12-01", outOfSprint: "s-active" });
     expect(withOutOfSprint({ ...before, due: "2026-12-20" }, before, sprints).outOfSprint).toBe("");
+  });
+  it("a completed sprint's mark stays when the dates move", () => {
+    const before = task("n", { due: "2026-11-10", outOfSprint: "s-done" });
+    expect(withOutOfSprint({ ...before, due: "2026-12-20" }, before, sprints).outOfSprint).toBe("s-done");
+  });
+  it("a repeat's next copy keeps an open sprint, never a completed one's record", () => {
+    const sprintsOf = [{ id: "s-done", out: true, status: "done" }];
+    expect(withOpenSprint(task("n", { sprintId: "s-active" }), sprints).sprintId).toBe("s-active");
+    expect(withOpenSprint(task("n", { sprintId: "s-done", sprints: sprintsOf }), sprints)).toMatchObject({ sprintId: "", outOfSprint: "", sprints: undefined });
+    expect(withOpenSprint(task("n", { outOfSprint: "s-done" }), sprints).outOfSprint).toBe("");
   });
   it("nothing without an active sprint, or when restoring", () => {
     expect(withOutOfSprint(task("n", { due: "2026-12-01" }), undefined, [sprints[1]]).outOfSprint).toBe("");

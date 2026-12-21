@@ -22,6 +22,7 @@ import {
   statusForPlacement,
   subtreeIds,
   taskFromRow,
+  withOpenSprint,
   withOutOfSprint,
   isOpenSprint,
   withParentSprint,
@@ -334,7 +335,7 @@ const taskUpdate = defineMutation({
         const { lastDone: ld, ...task } = rp.task;
         lastDone = ld;
         after = task;
-        if (rp.copy) copy = { ...rp.copy, id: input.copyId ?? createId() };
+        if (rp.copy) copy = { ...withOpenSprint(rp.copy, w.sprints), id: input.copyId ?? createId() };
       }
     }
     const changed = diff(before, after);
