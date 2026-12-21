@@ -15,6 +15,8 @@ type Bridge = {
   flush: (documentName: string) => Promise<void>;
   /** The loaded document, or null when nobody has it open here. */
   live: (documentName: string) => LiveDoc | null;
+  /** Adds an update that is already stored to the loaded document, so everyone who has it open sees it (editDoc.ts). */
+  apply: (documentName: string, update: Uint8Array) => void;
 };
 type Holder = { __taskyCollabDocs?: Bridge };
 const holder = globalThis as typeof globalThis & Holder;
@@ -25,6 +27,10 @@ export function flushDoc(documentName: string): Promise<void> {
 
 export function liveDoc(documentName: string): LiveDoc | null {
   return holder.__taskyCollabDocs?.live(documentName) ?? null;
+}
+
+export function applyToLiveDoc(documentName: string, update: Uint8Array): void {
+  holder.__taskyCollabDocs?.apply(documentName, update);
 }
 
 export function setDocBridge(bridge: Bridge | undefined): void {

@@ -272,7 +272,7 @@ async function purge(c: Ctx, entries: TrashRow[]): Promise<{ tasks: number; note
 }
 
 async function audit(tx: Tx, ctx: MemberCtx, action: string, details: Record<string, unknown>) {
-  await tx.insert(schema.auditLog).values({ id: createId(), workspaceId: ctx.workspaceId, actorId: ctx.userId, via: "session", action, targetType: "trash", targetId: ctx.workspaceId, details });
+  await tx.insert(schema.auditLog).values({ id: createId(), workspaceId: ctx.workspaceId, actorId: ctx.userId, via: ctx.via, action, targetType: "trash", targetId: ctx.workspaceId, details });
 }
 
 /** Settings → Trash → Delete forever. Audited (security.md §8.5). Emits: trash del. */

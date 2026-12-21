@@ -20,6 +20,7 @@ import { and, eq, isNull, or, sql } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { logLine } from "./log.ts";
+import { oauthPlugins } from "./oauth.ts";
 
 const DAY = 60 * 60 * 24;
 
@@ -89,6 +90,10 @@ export function createAuth(env: NodeJS.ProcessEnv = process.env) {
     trustedOrigins: [origin(baseURL)],
     database: drizzleAdapter(getDb(), { provider: "pg", schema }),
     emailAndPassword: { enabled: false },
+    // The authorization server AI apps connect through (MCP, docs/mcp.md).
+    plugins: [...oauthPlugins(baseURL)],
+    // The jwt plugin's "a token for this session" endpoint: nothing here uses it.
+    disabledPaths: ["/token"],
     socialProviders: {
       google: {
         clientId: env.GOOGLE_CLIENT_ID ?? "",

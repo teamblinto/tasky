@@ -5,6 +5,7 @@
 import { and, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import { getDb } from "../../db/client.ts";
 import * as schema from "../../db/schema.ts";
+import { cleanupOAuth } from "../oauth.ts";
 import { MAX_NOTES } from "../../lib/inbox.ts";
 import { TRASH_DAYS } from "../../lib/trash.ts";
 import { deleteObject, storage } from "../bucket.ts";
@@ -95,5 +96,5 @@ export async function runAuthCleanup(now: Date): Promise<Record<string, number>>
   const db = getDb();
   const sessions = await db.delete(schema.session).where(lt(schema.session.expiresAt, now));
   const verifications = await db.delete(schema.verification).where(lt(schema.verification.expiresAt, now));
-  return { sessions: sessions.rowCount ?? 0, verifications: verifications.rowCount ?? 0 };
+  return { sessions: sessions.rowCount ?? 0, verifications: verifications.rowCount ?? 0, ...(await cleanupOAuth(now)) };
 }

@@ -16,7 +16,7 @@ import { HttpError, membershipFor, requireMember, type MemberCtx } from "./polic
 export const hashToken = (token: string) => createHash("sha256").update(token).digest();
 
 /** 429 with Retry-After (docs/api/sprints.md). */
-class RateLimited extends HttpError {
+export class RateLimited extends HttpError {
   readonly retryAfter: number;
   constructor(retryAfter: number) {
     super(429, "rate_limited");
@@ -61,13 +61,17 @@ function failed(ip: string, now: number): HttpError {
   return new HttpError(401, "invalid_token");
 }
 
-function take(tokenId: string, now: number) {
-  const b = buckets.get(tokenId) ?? { left: PER_TOKEN, at: now };
-  b.left = Math.min(PER_TOKEN, b.left + ((now - b.at) / MINUTE) * PER_TOKEN);
+/** Takes one request from `key`'s bucket of `perMinute`, or throws RateLimited (also the MCP limits, server/mcp). */
+export function take(key: string, now: number, perMinute = PER_TOKEN) {
+  const b = buckets.get(key) ?? { left: perMinute, at: now };
+  b.left = Math.min(perMinute, b.left + ((now - b.at) / MINUTE) * perMinute);
   b.at = now;
-  if (b.left < 1) throw new RateLimited(Math.max(1, Math.ceil(((1 - b.left) / PER_TOKEN) * 60)));
+  // Re-inserted, so the oldest key is the one idle longest; an idle bucket is full again after a minute.
+  buckets.delete(key);
+  buckets.set(key, b);
+  if (buckets.size > 10_000) buckets.delete(buckets.keys().next().value!);
+  if (b.left < 1) throw new RateLimited(Math.max(1, Math.ceil(((1 - b.left) / perMinute) * 60)));
   b.left -= 1;
-  buckets.set(tokenId, b);
 }
 
 /** last_used_at, at most once a minute per token (also across processes, by the WHERE). */

@@ -9,6 +9,7 @@ import Link from "next/link";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { InfoTip } from "@/ui/InfoTip";
 import { DeviceSection } from "@/ui/pwa/DeviceSection";
+import { AiAppsSection } from "./AiAppsSection";
 import { ApiTokensSection } from "./ApiTokensSection";
 import { ImportsSection } from "./ImportsSection";
 import type { SettingsVals } from "./settingsValues";
@@ -443,6 +444,7 @@ export function SettingsView({ sg, signOut }: { sg: SettingsVals; signOut: () =>
         {sg.isPrefs && <PrefsTab sg={sg} />}
         {sg.isNotif && <NotifTab sg={sg} />}
         {sg.isWorkspaces && <WorkspacesTab sg={sg} />}
+        {sg.isApps && <AiAppsSection a={sg.apps} />}
         {sg.isTasks && <TasksTab sg={sg} />}
         {sg.isWork && <WorkTab sg={sg} />}
         {sg.isCompany && <CompanyTab sg={sg} />}

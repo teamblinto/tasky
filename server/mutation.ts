@@ -48,6 +48,47 @@ function isIdConflict(error: unknown): boolean {
   return e?.code === "23505" && typeof e.constraint === "string" && e.constraint.endsWith("_pkey");
 }
 
+/** Who a mutation runs as: an authenticated person, and their membership for a workspace mutation. */
+export type Caller = { user: { id: string; email: string; name: string; image: string | null }; member: MemberCtx | null; headers: Headers };
+
+/**
+ * The part of a mutation that is the same for every caller (the app's own
+ * requests, MCP tools): zod `.strict()` → one transaction → events published
+ * and sockets re-checked after commit. The caller is already authenticated
+ * and `member` re-read for this call; the policy itself runs inside `def.run`.
+ * `inTx` runs in the same transaction after the mutation (the MCP audit row).
+ */
+export async function executeMutation(def: MutationDef, caller: Caller, body: unknown, inTx?: (tx: Tx, result: unknown) => Promise<void>): Promise<unknown> {
+  const { user, member, headers } = caller;
+  if (def.scope === "workspace" && !member) throw new HttpError(403, "forbidden");
+  const parsed = def.schema.safeParse(body);
+  if (!parsed.success) throw new HttpError(400, "invalid");
+  const events: Routed[] = [];
+  const emit = (event: AppEvent, to: Route) => void events.push({ event, to });
+  let result: unknown;
+  try {
+    result = await getDb().transaction(async (tx) => {
+      const out =
+        def.scope === "workspace"
+          ? await def.run({ ctx: member!, input: parsed.data, tx, emit, headers })
+          : await def.run({ ctx: { userId: user.id, email: user.email, name: user.name, image: user.image }, input: parsed.data, tx, emit, headers });
+      await inTx?.(tx, out);
+      return out;
+    });
+  } catch (error) {
+    if (isIdConflict(error)) throw new HttpError(409, "id_conflict");
+    throw error;
+  }
+  // After commit only (security.md §8.4).
+  if (member && events.length) publish(member.workspaceId, events, headers.get("x-tab-id"));
+  // Anything that can take access away (shares, moves, removals, deletes)
+  // re-checks the workspace's open document sockets now (security.md §6.1).
+  if (member && events.some((e) => REVOKING.has(e.event.type) || e.event.op === "del")) {
+    await revoke({ workspaceId: member.workspaceId }).catch((error: unknown) => logLine({ level: "error", msg: "revoke failed", name: (error as Error)?.name ?? "Error" }));
+  }
+  return result ?? null;
+}
+
 /** Runs `def` for this request. `slug` is required for workspace mutations. */
 export async function runMutation(def: MutationDef, request: Request, slug?: string): Promise<Response> {
   const started = Date.now();
@@ -72,31 +113,9 @@ export async function runMutation(def: MutationDef, request: Request, slug?: str
     } catch {
       throw new HttpError(400, "bad_json");
     }
-    const parsed = def.schema.safeParse(body);
-    if (!parsed.success) throw new HttpError(400, "invalid");
-
-    const events: Routed[] = [];
-    const emit = (event: AppEvent, to: Route) => void events.push({ event, to });
-    let result: unknown;
-    try {
-      result = await getDb().transaction(async (tx) =>
-        def.scope === "workspace"
-          ? def.run({ ctx: member!, input: parsed.data, tx, emit, headers: request.headers })
-          : def.run({ ctx: { userId: user.id, email: user.email, name: user.name, image: user.image }, input: parsed.data, tx, emit, headers: request.headers }),
-      );
-    } catch (error) {
-      if (isIdConflict(error)) throw new HttpError(409, "id_conflict");
-      throw error;
-    }
-    // After commit only (security.md §8.4).
-    if (member && events.length) publish(member.workspaceId, events, request.headers.get("x-tab-id"));
-    // Anything that can take access away (shares, moves, removals, deletes)
-    // re-checks the workspace's open document sockets now (security.md §6.1).
-    if (member && events.some((e) => REVOKING.has(e.event.type) || e.event.op === "del")) {
-      await revoke({ workspaceId: member.workspaceId }).catch((error: unknown) => logLine({ level: "error", msg: "revoke failed", name: (error as Error)?.name ?? "Error" }));
-    }
+    const result = await executeMutation(def, { user, member, headers: request.headers }, body);
     status = 200;
-    return Response.json({ ok: true, result: result ?? null });
+    return Response.json({ ok: true, result });
   } catch (error) {
     if (error instanceof HttpError) {
       status = error.status;

@@ -537,7 +537,7 @@ const statusesSet = defineMutation({
       id: createId(),
       workspaceId: ctx.workspaceId,
       actorId: ctx.userId,
-      via: "session",
+      via: ctx.via,
       action: "statuses.set",
       targetType: input.placeType,
       targetId: input.placeId || ctx.workspaceId,

@@ -28,7 +28,7 @@ export async function requireRecentSignIn(headers: Headers): Promise<void> {
 }
 
 async function audit(tx: Tx, ctx: MemberCtx, action: string, targetType: string, targetId: string, details: Record<string, unknown>) {
-  await tx.insert(schema.auditLog).values({ id: createId(), workspaceId: ctx.workspaceId, actorId: ctx.userId, via: "session", action, targetType, targetId, details });
+  await tx.insert(schema.auditLog).values({ id: createId(), workspaceId: ctx.workspaceId, actorId: ctx.userId, via: ctx.via, action, targetType, targetId, details });
 }
 
 const tokenView = (t: typeof schema.apiTokens.$inferSelect): TokenView => ({

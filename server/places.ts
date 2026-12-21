@@ -25,7 +25,7 @@ async function allow(tx: Tx, ctx: MemberCtx, action: PlaceAction, target: PlaceR
 }
 
 async function audit(tx: Tx, ctx: MemberCtx, action: string, targetType: string, targetId: string, details: Record<string, unknown>) {
-  await tx.insert(schema.auditLog).values({ id: createId(), workspaceId: ctx.workspaceId, actorId: ctx.userId, via: "session", action, targetType, targetId, details });
+  await tx.insert(schema.auditLog).values({ id: createId(), workspaceId: ctx.workspaceId, actorId: ctx.userId, via: ctx.via, action, targetType, targetId, details });
 }
 
 const live = <T extends typeof schema.spaces | typeof schema.folders | typeof schema.projects>(t: T, ws: string) => and(eq(t.workspaceId, ws), isNull(t.deletedAt));

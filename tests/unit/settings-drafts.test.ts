@@ -39,7 +39,7 @@ describe("settings drafts", () => {
       for (const t of ["profile", "notif", "prefs"] as const) expect(showsSaveBar(role, t)).toBe(true);
       expect(showsSaveBar(role, "company")).toBe(role === "owner");
       for (const t of ["tasks", "depts", "work", "sprints", "team"] as const) expect(showsSaveBar(role, t)).toBe(role === "owner" || role === "manager");
-      for (const t of ["workspaces", "trash", "imports", "api"] as const) expect(showsSaveBar(role, t)).toBe(false);
+      for (const t of ["workspaces", "apps", "trash", "imports", "api"] as const) expect(showsSaveBar(role, t)).toBe(false);
     }
   });
   it("Work schedule and Sprint rules can't be saved while invalid", () => {
@@ -65,6 +65,8 @@ describe("settings tab fallback (Base:8683-8695)", () => {
     expect(shownTab("api", "guest", true)).toBe("profile");
     expect(shownTab("api", "member", true)).toBe("api");
     expect(shownTab("depts", "manager", true)).toBe("depts");
+    // AI apps is personal: everyone can see and end their own connections.
+    for (const role of ["owner", "manager", "member", "guest"] as const) expect(shownTab("apps", role, false)).toBe("apps");
     expect(shownTab("workspaces", "owner", false)).toBe("profile");
     expect(shownTab(null, "owner", true)).toBe("profile");
   });

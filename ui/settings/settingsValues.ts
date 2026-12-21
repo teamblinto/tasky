@@ -11,6 +11,7 @@ import type { Store } from "@/lib/store";
 import type { Snapshot } from "@/server/snapshot";
 import type { UiState } from "@/ui/shell/viewModel";
 import { currentOf, editDraft, isDraftTab, saveError, saveMutation, savedOf, showsSaveBar, tabDirty, type DraftTab, type Saved } from "./settingsModel";
+import type { AiAppsVals } from "./AiAppsSection";
 import type { ApiVals } from "./ApiTokensSection";
 import type { ImportsVals } from "./ImportsSection";
 import type { TrashVals } from "./TrashSection";
@@ -102,6 +103,7 @@ export function settingsValues(server: Snapshot, ui: UiState, deps: SettingsDeps
       ["notif", "Notifications"],
       ["prefs", "Preferences"],
       ["workspaces", "Workspaces"],
+      ["apps", "AI apps"],
     ] as [SettingsTab, string][]
   )
     .filter(([id]) => workspacesTab || id !== "workspaces")
@@ -232,6 +234,8 @@ export function settingsValues(server: Snapshot, ui: UiState, deps: SettingsDeps
     } satisfies TrashVals,
     isImports: tab === "imports",
     imports: { slug: server.workspace.slug, prefs: personalOf(server.membership.profile), server } satisfies ImportsVals,
+    isApps: tab === "apps",
+    apps: { prefs: personalOf(server.membership.profile) } satisfies AiAppsVals,
     isApi: tab === "api",
     api: { slug: server.workspace.slug, prefs: personalOf(server.membership.profile) } satisfies ApiVals,
     // Danger zone (General) and Transfer ownership (Team and roles): the owner's.

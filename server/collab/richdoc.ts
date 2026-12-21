@@ -298,6 +298,32 @@ function toYChildren(nodes: PMNode[]): (Y.XmlElement | Y.XmlText)[] {
   return out;
 }
 
+/** Inserts `html` (sanitised) as blocks at `index` of the body. */
+function insertHtml(doc: Y.Doc, index: number, html: string): void {
+  const json = htmlToDocJSON(html);
+  doc.getXmlFragment(DOC_FIELD).insert(index, toYChildren(json.content ?? []).filter((n): n is Y.XmlElement => n instanceof Y.XmlElement));
+}
+
+/**
+ * The stored document `state` with its body replaced by `html`, or `html`
+ * added at the end. An ordinary Yjs edit on top of `state`, so it merges with
+ * whatever else is typed at the same time. Returns the whole new state.
+ */
+export function editState(state: Uint8Array, html: string, mode: "replace" | "append"): Uint8Array {
+  const doc = new Y.Doc({ gc: true });
+  try {
+    Y.applyUpdate(doc, state);
+    const body = doc.getXmlFragment(DOC_FIELD);
+    doc.transact(() => {
+      if (mode === "replace" && body.length) body.delete(0, body.length);
+      insertHtml(doc, body.length, html);
+    });
+    return Y.encodeStateAsUpdate(doc);
+  } finally {
+    doc.destroy();
+  }
+}
+
 /**
  * A Y update holding `html` as the document body. Built with client id 0,
  * so two processes converting the same HTML make the same update and Yjs
@@ -306,8 +332,7 @@ function toYChildren(nodes: PMNode[]): (Y.XmlElement | Y.XmlText)[] {
 export function htmlToYUpdate(html: string): Uint8Array {
   const doc = new Y.Doc({ gc: true });
   doc.clientID = 0;
-  const json = htmlToDocJSON(html);
-  doc.getXmlFragment(DOC_FIELD).insert(0, toYChildren(json.content ?? []).filter((n): n is Y.XmlElement => n instanceof Y.XmlElement));
+  insertHtml(doc, 0, html);
   const update = Y.encodeStateAsUpdate(doc);
   doc.destroy();
   return update;

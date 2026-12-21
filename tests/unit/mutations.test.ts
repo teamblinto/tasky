@@ -15,6 +15,7 @@ const EXEMPT: Record<string, string> = {
   "app/api/test-auth/sign-in/route.testonly.ts": "test builds only; 404 in production (guards/test-auth.spec.ts)",
   "app/api/w/[ws]/files/route.ts": "a raw streamed body, not JSON: server/files.ts handleUpload does the same Origin, membership and policy checks (architecture.md §9, SEC-19)",
   "app/api/csp-report/route.ts": "browsers' CSP violation reports (security.md §8.8): writes one log line and no data, so no session or Origin (browsers send neither)",
+  "app/api/mcp/route.ts": "AI apps, with an OAuth access token instead of a session: every change goes through executeMutation and the registry (server/mcp/tool.ts; tests/db/mcp.test.ts)",
 };
 
 function routeFiles(dir: string): string[] {

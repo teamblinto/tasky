@@ -22,7 +22,10 @@ export default async function Page({ searchParams }: PageProps<"/login">) {
   if (error === "not_invited" || error === "email_not_verified") redirect("/no-access");
   const next = safeNext(query.next);
   const user = await getSessionUser(await headers());
-  if (user) {
+  // An AI app is connecting (server/oauth.ts): it asked for a new sign-in, or nobody is signed in.
+  // Signing in carries the signed query on, and the authorization server picks up from there.
+  const connecting = typeof query.sig === "string" && typeof query.client_id === "string";
+  if (user && !connecting) {
     const home = await homeFor(user.id, user.email, next);
     if (home !== "/no-access") redirect(home);
   }
@@ -30,6 +33,7 @@ export default async function Page({ searchParams }: PageProps<"/login">) {
     <LoginScreen
       configured={!!process.env.GOOGLE_CLIENT_ID}
       next={next}
+      connecting={connecting}
       initialError={error ? (ERRORS[error] ?? "Sign-in didn't work. Try again.") : ""}
     />
   );

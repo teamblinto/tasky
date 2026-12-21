@@ -104,7 +104,12 @@ A test stack runs at https://tasky.blinto.co on a single Docker host
   `BETTER_AUTH_SECRET`, `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (redirect
   URI `https://tasky.blinto.co/api/auth/callback/google`), `CREATOR_EMAILS`, and for push
   `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`.
-- **Cloudflare:** the hostname is proxied; SSL mode must be Full or Full
+- **AI apps (MCP, [mcp.md](mcp.md)):** nothing to set. The address comes from
+  `BETTER_AUTH_URL`, so changing the hostname means everyone connects again.
+  The app needs outbound https to read an AI app's published metadata.
+- **Cloudflare:** AI apps call `/api/mcp`, `/api/auth/oauth2/*` and
+  `/.well-known/oauth-*` from their own servers: no rule may challenge those
+  paths. The hostname is proxied; SSL mode must be Full or Full
   (strict). Flexible loops on the https redirect.
 - **Logs:** `ssh tasky-deploy@209.126.83.109`, then
   `cd /srv/tasky && docker compose logs -f app`.

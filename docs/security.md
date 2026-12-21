@@ -580,6 +580,17 @@ Cross-Origin-Opener-Policy: same-origin
 - **Keys.** `VAPID_PRIVATE_KEY` is a secret (§8.9). Only the public key reaches the browser.
 - **Service worker** (`public/sw.js`). It caches the offline page and the logo only, so no workspace data is stored in the browser (SEC-27). It opens this origin's links only.
 
+### 8.14 AI apps (MCP)
+How it works: [mcp.md](mcp.md). The caller is a language model that can be misled by what it reads, so its arguments are treated like any stranger's.
+- **Same rules as the browser.** Tools read the person's own snapshot and write through the registered mutations, with their **current** membership on every call. A role change or removal counts from the next call; removal also ends the connections of someone who has no other workspace.
+- **Tokens.** OAuth 2.1 with PKCE. Access tokens are signed, last an hour and are bound to `/api/mcp` (RFC 8707): signature, issuer, audience and expiry are checked, then the consent row, so disconnecting works at once. Refresh tokens rotate, are stored hashed and end after 30 days unused; a used one repeats its own answer for 30 seconds (a lost reply), and after that using it ends all of them. Cookies are never accepted on `/api/mcp`, and an access token is accepted nowhere else.
+- **Consent.** An app asks on `/oauth/consent` the first time, and again when it wants more. The page can't be framed, names where the answer goes, and says Tasky hasn't checked the app. The person can give view-only access. No Google profile or email is shared.
+- **Open registration.** Any app can register (clients need it) and gains nothing by it; it is rate limited, and apps nobody is connected to are deleted after 30 days. Client metadata addresses are fetched with the plugin's SSRF-safe fetcher.
+- **Origin.** A browser may call the endpoint only from Tasky, claude.ai, chatgpt.com or the person's own computer (DNS rebinding).
+- **Limits.** 120 calls a minute per person and app; 5 MB per request; 400,000 characters per answer.
+- **Audit.** Each change writes a row with `via = 'mcp'`, the tool and the app, never the content.
+- **Prompt injection** can't be ruled out: text in a task may tell the model to do something. What limits it: the person's own permissions, view-only connections, tools marked read-only or destructive so the app can ask first, Trash and undo for most deletes, and nothing that hands out a token, exports or deletes a workspace.
+
 ---
 
 ## 9. Open decisions for the owner

@@ -517,6 +517,10 @@ export async function createCollab(options: CollabOptions = {}): Promise<Collab>
       const document = hocuspocus.documents.get(documentName);
       return document ? { connections: document.getConnectionsCount(), html: deriveFromYDoc(document).html } : null;
     },
+    apply(documentName, update) {
+      const document = hocuspocus.documents.get(documentName);
+      if (document) Y.applyUpdate(document, update, { source: "local", skipStoreHooks: true });
+    },
   });
 
   const timer = setInterval(() => void recheck([...entries.values()]).catch(() => undefined), LIMITS.recheckMs);

@@ -5,7 +5,7 @@
 import { useState } from "react";
 import { IconGoogle } from "@/ui/icons";
 
-export function LoginScreen({ configured, next, initialError }: { configured: boolean; next: string | null; initialError: string }) {
+export function LoginScreen({ configured, next, connecting = false, initialError }: { configured: boolean; next: string | null; connecting?: boolean; initialError: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(initialError);
 
@@ -21,6 +21,8 @@ export function LoginScreen({ configured, next, initialError }: { configured: bo
           callbackURL: next ? `/?next=${encodeURIComponent(next)}` : "/",
           // Rejections come back here; /login sends "not invited" on to /no-access.
           errorCallbackURL: "/login",
+          // The connection request to go on with after Google (server/oauth.ts).
+          ...(connecting ? { oauth_query: window.location.search.slice(1) } : {}),
         }),
       });
       const data = (await res.json().catch(() => null)) as { url?: string } | null;
@@ -43,7 +45,7 @@ export function LoginScreen({ configured, next, initialError }: { configured: bo
               Welcome
             </h1>
             <p className="[margin:0] [font-size:15px] [line-height:22px] [color:#4B5563]">
-              Log in to manage your projects, tasks and team.
+              {connecting ? "Log in to connect your AI app to Tasky." : "Log in to manage your projects, tasks and team."}
             </p>
           </div>
           <button

@@ -15,8 +15,8 @@ export type MemberCtx = {
   workspaceId: string;
   slug: string;
   role: Role;
-  /** "token": a read-only API call (server/apiTokens.ts requireReader). */
-  via: "session" | "token";
+  /** "token": a read-only API call (server/apiTokens.ts requireReader). "mcp": an AI app the person connected (server/mcp). */
+  via: "session" | "token" | "mcp";
 };
 
 /** An HTTP failure with a fixed, non-identifying body. */

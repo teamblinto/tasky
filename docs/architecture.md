@@ -425,6 +425,10 @@ The UI is `components/shared/ApiTokensSection.jsx` with rules in `model/integrat
 - Tokens are revoked on removal and on demotion to guest.
 - We don't use Better Auth's api-key plugin. Its extras aren't needed, and our table is about 40 lines.
 
+### 5.6 AI apps (MCP)
+
+AI apps use `/api/mcp` with OAuth, not API tokens: [mcp.md](mcp.md).
+
 ---
 
 ## 6. Live updates (SSE)

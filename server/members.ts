@@ -17,6 +17,7 @@
 import { createHash } from "node:crypto";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import * as schema from "../db/schema.ts";
+import { disconnectApps } from "./oauth.ts";
 import { normalizeEmail, SETTINGS_SCHEMAS } from "../lib/settings.ts";
 import type { AppEvent } from "./events.ts";
 import { defineMutation, type MutationDef, type Tx } from "./mutation.ts";
@@ -112,7 +113,7 @@ const memberSetRole = defineMutation({
 /**
  * Remove someone from the workspace (MemberMenu → Remove). Never the
  * owner. Their membership, share lists and this workspace's tokens go; their
- * sessions go too unless they belong to another workspace (§4.4). Their
+ * sessions and connected AI apps go too unless they belong to another workspace (§4.4). Their
  * tasks and time stay. Emits: member del (workspace), access upd (them).
  */
 const memberRemove = defineMutation({
@@ -127,6 +128,7 @@ const memberRemove = defineMutation({
     let cleared = 0;
     let tokens = 0;
     let sessions = 0;
+    let apps = 0;
     if (row.userId) {
       cleared = await clearAccess(tx, ctx, row.userId);
       tokens = await revokeTokens(tx, ctx, row.userId);
@@ -135,9 +137,12 @@ const memberRemove = defineMutation({
         .from(schema.memberships)
         .where(and(eq(schema.memberships.userId, row.userId), ne(schema.memberships.workspaceId, ctx.workspaceId)))
         .limit(1);
-      if (!other) sessions = (await tx.delete(schema.session).where(eq(schema.session.userId, row.userId)).returning({ id: schema.session.id })).length;
+      if (!other) {
+        sessions = (await tx.delete(schema.session).where(eq(schema.session.userId, row.userId)).returning({ id: schema.session.id })).length;
+        apps = await disconnectApps(tx, row.userId);
+      }
     }
-    await audit(tx, ctx, "member.remove", "membership", targetId(row), { role: row.role, status: row.status, accessCleared: cleared, tokensRevoked: tokens, sessionsDeleted: sessions });
+    await audit(tx, ctx, "member.remove", "membership", targetId(row), { role: row.role, status: row.status, accessCleared: cleared, tokensRevoked: tokens, sessionsDeleted: sessions, appsDisconnected: apps });
     emit(ev("member", targetId(row), "del"), "workspace");
     if (row.userId) emit(ev("access", row.userId, "upd"), { userId: row.userId });
   },

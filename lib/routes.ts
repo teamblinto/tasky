@@ -176,6 +176,7 @@ export const SETTINGS_TAB_PATHS = {
   notif: "notifications",
   prefs: "preferences",
   workspaces: "workspaces",
+  apps: "ai-apps",
   trash: "trash",
   company: "general",
   tasks: "tasks",

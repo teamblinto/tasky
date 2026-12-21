@@ -174,13 +174,71 @@ function counted(head: Uint8Array, done: boolean, reader: ReadableStreamDefaultR
 // POST /api/w/:ws/files?ownerType=&ownerId=&id=&name=[&inline=1]
 // ---------------------------------------------------------------------------
 
+export type Upload = { ownerType: OwnerType; ownerId: string; id: string; name: string; inline: boolean; size: number; body: ReadableStream<Uint8Array> };
+
 /**
- * An upload: session, exact Origin, membership, edit access to the owner,
- * then the raw body streams to the bucket while its magic bytes are checked
- * against the allowlist and its size against the limit. On any failure
- * nothing is stored. Emits: file new (the task's id) to the task's project,
- * for a task's attachments.
+ * Stores one file for `ctx`: edit access to the owner, then the body streams
+ * to the bucket while its magic bytes are checked against the allowlist and
+ * its size against the limit. On any failure nothing is stored. `inTx` runs
+ * in the transaction that adds the file's row. Emits: file new (the task's
+ * id) to the task's project, for a task's attachments.
  */
+export async function storeUpload(ctx: MemberCtx, u: Upload, tab: string | null, inTx?: (tx: Tx) => Promise<void>): Promise<void> {
+  if (!storage()) throw new HttpError(503, "storage_unavailable");
+  const { ownerType, ownerId, id, inline } = u;
+  const name = cleanFileName(u.name);
+  if (!OWNER_TYPES.includes(ownerType) || !OWNER_ID.test(ownerId) || !ID_PATTERN.test(id)) throw new HttpError(400, "invalid");
+  if (blockedName(name)) throw new HttpError(415, "type_not_allowed");
+
+  const db = getDb();
+  const owner = await resolveOwner(db, ctx.workspaceId, ownerType, ownerId);
+  if (!owner) throw new HttpError(404, "not_found");
+  const data = await loadAccessData(ctx.workspaceId);
+  if (!canFile({ role: ctx.role, userId: ctx.userId }, "write", owner, data)) throw new HttpError(403, "forbidden");
+
+  const { limit, imagesOnly } = uploadRule(ownerType, inline);
+  if (!Number.isSafeInteger(u.size) || u.size < 0) throw new HttpError(411, "length_required");
+  if (u.size > limit) throw new HttpError(413, "too_large");
+  if (!u.size) throw new HttpError(400, "empty");
+  const [taken] = await db.select({ id: schema.files.id }).from(schema.files).where(eq(schema.files.id, id));
+  if (taken) throw new HttpError(409, "id_conflict");
+
+  const { head, done, rest } = await readHead(u.body);
+  const mime = sniff(head, done, imagesOnly);
+  if (!mime) {
+    await rest.cancel().catch(() => undefined);
+    throw new HttpError(415, "type_not_allowed");
+  }
+  const key = fileKey(ctx.workspaceId, id);
+  let tooLarge = false;
+  try {
+    await putObject(key, counted(head, done, rest, Math.min(u.size, limit), () => (tooLarge = true)), u.size, mime);
+  } catch {
+    await deleteObject(key).catch(() => undefined);
+    throw tooLarge ? new HttpError(413, "too_large") : new HttpError(400, "upload_failed");
+  }
+
+  const taskId = owner.type === "pending" || inline ? null : await taskOfOwner(db, ownerType, ownerId);
+  try {
+    await db.transaction(async (tx) => {
+      await tx.insert(schema.files).values({ id, workspaceId: ctx.workspaceId, key, name, size: u.size, mime, uploadedBy: ctx.userId, ownerType, ownerId, inline });
+      // "attached <name>" in the task's history (feature-inventory §2.10).
+      if (owner.type === "task") {
+        await tx.insert(schema.activity).values({ id: createId(), workspaceId: ctx.workspaceId, taskId: ownerId, actorId: ctx.userId, type: "attach", to: name, at: new Date() });
+      }
+      await inTx?.(tx);
+    });
+  } catch (error) {
+    await deleteObject(key).catch(() => undefined);
+    throw (error as { cause?: { code?: string } })?.cause?.code === "23505" ? new HttpError(409, "id_conflict") : error;
+  }
+  if (taskId && "projectId" in owner) {
+    const events: Routed[] = [{ event: { type: "file", id: taskId, op: "new" }, to: { places: [{ type: "project", id: owner.projectId as string }] } }];
+    publish(ctx.workspaceId, events, tab);
+  }
+}
+
+/** An upload from the app: session, exact Origin, membership, a declared length, then storeUpload. */
 export async function handleUpload(request: Request, slug: string): Promise<Response> {
   const started = Date.now();
   let status = 500;
@@ -193,64 +251,16 @@ export async function handleUpload(request: Request, slug: string): Promise<Resp
     if (!origin || origin === "null" || origin !== appOrigin()) throw new HttpError(403, "bad_origin");
     const ctx = await membershipFor(user.id, slug);
     if (!ctx) throw new HttpError(403, "forbidden");
-    if (!storage()) throw new HttpError(503, "storage_unavailable");
 
     const q = new URL(request.url).searchParams;
-    const ownerType = q.get("ownerType") as OwnerType;
-    const ownerId = q.get("ownerId") ?? "";
     id = q.get("id") ?? "";
-    const inline = q.get("inline") === "1";
-    const name = cleanFileName(q.get("name"));
-    if (!OWNER_TYPES.includes(ownerType) || !OWNER_ID.test(ownerId) || !ID_PATTERN.test(id)) throw new HttpError(400, "invalid");
-    if (blockedName(name)) throw new HttpError(415, "type_not_allowed");
-
-    const db = getDb();
-    const owner = await resolveOwner(db, ctx.workspaceId, ownerType, ownerId);
-    if (!owner) throw new HttpError(404, "not_found");
-    const data = await loadAccessData(ctx.workspaceId);
-    if (!canFile({ role: ctx.role, userId: ctx.userId }, "write", owner, data)) throw new HttpError(403, "forbidden");
-
-    const { limit, imagesOnly } = uploadRule(ownerType, inline);
-    const declared = Number(request.headers.get("content-length"));
-    if (!request.headers.get("content-length") || !Number.isSafeInteger(declared) || declared < 0) throw new HttpError(411, "length_required");
-    if (declared > limit) throw new HttpError(413, "too_large");
-    if (!declared || !request.body) throw new HttpError(400, "empty");
-    size = declared;
-    const [taken] = await db.select({ id: schema.files.id }).from(schema.files).where(eq(schema.files.id, id));
-    if (taken) throw new HttpError(409, "id_conflict");
-
-    const { head, done, rest } = await readHead(request.body);
-    const mime = sniff(head, done, imagesOnly);
-    if (!mime) {
-      await rest.cancel().catch(() => undefined);
-      throw new HttpError(415, "type_not_allowed");
-    }
-    const key = fileKey(ctx.workspaceId, id);
-    let tooLarge = false;
-    try {
-      await putObject(key, counted(head, done, rest, Math.min(declared, limit), () => (tooLarge = true)), declared, mime);
-    } catch {
-      await deleteObject(key).catch(() => undefined);
-      throw tooLarge ? new HttpError(413, "too_large") : new HttpError(400, "upload_failed");
-    }
-
-    const taskId = owner.type === "pending" || inline ? null : await taskOfOwner(db, ownerType, ownerId);
-    try {
-      await db.transaction(async (tx) => {
-        await tx.insert(schema.files).values({ id, workspaceId: ctx.workspaceId, key, name, size: declared, mime, uploadedBy: ctx.userId, ownerType, ownerId, inline });
-        // "attached <name>" in the task's history (feature-inventory §2.10).
-        if (owner.type === "task") {
-          await tx.insert(schema.activity).values({ id: createId(), workspaceId: ctx.workspaceId, taskId: ownerId, actorId: ctx.userId, type: "attach", to: name, at: new Date() });
-        }
-      });
-    } catch (error) {
-      await deleteObject(key).catch(() => undefined);
-      throw (error as { cause?: { code?: string } })?.cause?.code === "23505" ? new HttpError(409, "id_conflict") : error;
-    }
-    if (taskId && "projectId" in owner) {
-      const events: Routed[] = [{ event: { type: "file", id: taskId, op: "new" }, to: { places: [{ type: "project", id: owner.projectId as string }] } }];
-      publish(ctx.workspaceId, events, request.headers.get("x-tab-id"));
-    }
+    const length = request.headers.get("content-length");
+    const declared = length ? Number(length) : NaN;
+    // No body at all is an empty file, refused as such.
+    const body = request.body ?? new ReadableStream<Uint8Array>({ start: (c) => c.close() });
+    const upload: Upload = { ownerType: q.get("ownerType") as OwnerType, ownerId: q.get("ownerId") ?? "", id, name: q.get("name") ?? "", inline: q.get("inline") === "1", size: request.body || !declared ? declared : 0, body };
+    if (Number.isSafeInteger(declared)) size = declared;
+    await storeUpload(ctx, upload, request.headers.get("x-tab-id"));
     status = 200;
     return Response.json({ id }, { headers: SAFE });
   } catch (error) {
@@ -267,6 +277,22 @@ export async function handleUpload(request: Request, slug: string): Promise<Resp
 // GET /api/files/:id
 // ---------------------------------------------------------------------------
 
+/** The file `userId` may read, or throws: 404 when it isn't there for them, 403 when its owner can't be read. */
+export async function readableFile(userId: string, id: string): Promise<FileRow> {
+  if (!ID_PATTERN.test(id)) throw new HttpError(404, "not_found");
+  const db = getDb();
+  const [file] = await db.select().from(schema.files).where(and(eq(schema.files.id, id), isNull(schema.files.deletedAt)));
+  if (!file) throw new HttpError(404, "not_found");
+  const ctx = await memberOf(userId, file.workspaceId);
+  if (!ctx) throw new HttpError(404, "not_found");
+  if (!storage()) throw new HttpError(503, "storage_unavailable");
+  const owner = await resolveOwner(db, file.workspaceId, file.ownerType, file.ownerId);
+  if (!owner) throw new HttpError(404, "not_found");
+  const data = await loadAccessData(file.workspaceId);
+  if (!canFile({ role: ctx.role, userId: ctx.userId }, "read", owner, data, file.uploadedBy)) throw new HttpError(403, "forbidden");
+  return file;
+}
+
 /**
  * A download: the owner's read rule runs on every request. 404 for a file
  * that doesn't exist (or is removed, or of another workspace), 403 when the
@@ -277,17 +303,7 @@ export async function handleDownload(request: Request, id: string): Promise<Resp
   try {
     const user = await getSessionUser(request.headers);
     if (!user) throw new HttpError(401, "unauthenticated");
-    if (!ID_PATTERN.test(id)) throw new HttpError(404, "not_found");
-    const db = getDb();
-    const [file] = await db.select().from(schema.files).where(and(eq(schema.files.id, id), isNull(schema.files.deletedAt)));
-    if (!file) throw new HttpError(404, "not_found");
-    const ctx = await memberOf(user.id, file.workspaceId);
-    if (!ctx) throw new HttpError(404, "not_found");
-    if (!storage()) throw new HttpError(503, "storage_unavailable");
-    const owner = await resolveOwner(db, file.workspaceId, file.ownerType, file.ownerId);
-    if (!owner) throw new HttpError(404, "not_found");
-    const data = await loadAccessData(file.workspaceId);
-    if (!canFile({ role: ctx.role, userId: ctx.userId }, "read", owner, data, file.uploadedBy)) throw new HttpError(403, "forbidden");
+    const file = await readableFile(user.id, id);
 
     const object = await getObject(file.key, request.headers.get("if-none-match"));
     if (!object) throw new HttpError(404, "not_found");

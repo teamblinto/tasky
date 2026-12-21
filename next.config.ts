@@ -19,7 +19,11 @@ const nextConfig: NextConfig = {
   },
   // A new service worker must reach browsers at once, past any CDN in front.
   headers() {
-    return Promise.resolve([{ source: "/sw.js", headers: [{ key: "Cache-Control", value: "no-cache, no-store, must-revalidate" }] }]);
+    return Promise.resolve([
+      { source: "/sw.js", headers: [{ key: "Cache-Control", value: "no-cache, no-store, must-revalidate" }] },
+      // The page that gives an app access is never framed, also while the CSP only reports; its address holds a signed request.
+      { source: "/oauth/:path*", headers: [{ key: "X-Frame-Options", value: "DENY" }, { key: "Referrer-Policy", value: "same-origin" }] },
+    ]);
   },
   // As in the prototype: browsers ask for /favicon.ico; the icon is app/icon.svg.
   redirects() {

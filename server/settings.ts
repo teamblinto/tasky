@@ -37,7 +37,7 @@ async function loadSettings(tx: Tx, workspaceId: string): Promise<{ stored: Reco
 }
 
 export async function audit(tx: Tx, ctx: MemberCtx, action: string, targetType: string, targetId: string, details: Record<string, unknown>) {
-  await tx.insert(schema.auditLog).values({ id: createId(), workspaceId: ctx.workspaceId, actorId: ctx.userId, via: "session", action, targetType, targetId, details });
+  await tx.insert(schema.auditLog).values({ id: createId(), workspaceId: ctx.workspaceId, actorId: ctx.userId, via: ctx.via, action, targetType, targetId, details });
 }
 
 /** Every key the caller sent must be theirs to change in `section` (canEditSetting); otherwise nothing is saved. */

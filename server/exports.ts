@@ -20,7 +20,7 @@ import { buildSnapshot } from "./snapshot.ts";
 const canExport = (ctx: MemberCtx) => ctx.role === "owner" || ctx.role === "manager";
 
 async function audit(tx: Tx, ctx: MemberCtx, action: string, targetType: string, targetId: string, details: Record<string, unknown>) {
-  await tx.insert(schema.auditLog).values({ id: createId(), workspaceId: ctx.workspaceId, actorId: ctx.userId, via: "session", action, targetType, targetId, details });
+  await tx.insert(schema.auditLog).values({ id: createId(), workspaceId: ctx.workspaceId, actorId: ctx.userId, via: ctx.via, action, targetType, targetId, details });
 }
 
 const importView = (r: typeof schema.imports.$inferSelect): ImportView => {

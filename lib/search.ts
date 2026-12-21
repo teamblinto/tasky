@@ -30,8 +30,8 @@ export function noteSnippet(html: string, q: string): { text: string; sub: strin
 
 const byPosition = <T extends { position: number }>(list: readonly T[]) => [...list].sort((a, b) => a.position - b.position);
 
-/** The groups the results popover shows for `query` (searchWorkspace, search.js:12-106). */
-export function searchSnapshot(s: Snapshot, query: string): SearchGroup[] {
+/** The groups the results popover shows for `query` (searchWorkspace, search.js:12-106), or up to `most` rows in each. */
+export function searchSnapshot(s: Snapshot, query: string, most?: number): SearchGroup[] {
   const q = query.trim().toLowerCase();
   if (!q) return [];
   const has = (v: string | undefined) => String(v || "").toLowerCase().includes(q);
@@ -75,7 +75,7 @@ export function searchSnapshot(s: Snapshot, query: string): SearchGroup[] {
       .filter((r) => has(r.title) || (r.kind === "Note" && has(r.body)))
       // Open tasks before done ones, then titles that start with the query (a stable sort keeps the rest in order).
       .sort((a, b) => (a.kind === "Task" ? +(a.task!.status === "done") - +(b.task!.status === "done") : 0) || starts(a.title) - starts(b.title));
-    return found.length ? [{ label, total: found.length, rows: found.slice(0, cap) }] : [];
+    return found.length ? [{ label, total: found.length, rows: found.slice(0, most ?? cap) }] : [];
   });
 }
 
