@@ -24,6 +24,13 @@ import { oauthPlugins } from "./oauth.ts";
 
 const DAY = 60 * 60 * 24;
 
+/** Cloudflare's addresses (https://www.cloudflare.com/ips), the hop in front of ours. */
+const CLOUDFLARE = [
+  "173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20",
+  "197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13", "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22",
+  "2400:cb00::/32", "2606:4700::/32", "2803:f800::/32", "2405:b500::/32", "2405:8100::/32", "2a06:98c0::/29", "2c0f:f248::/32",
+];
+
 /** Emails are matched trimmed and lowercase (security.md §3). */
 export const normalizeEmail = (email: string) => email.trim().toLowerCase();
 
@@ -147,8 +154,9 @@ export function createAuth(env: NodeJS.ProcessEnv = process.env) {
       // it off. It validates Origin on cookie-bearing POSTs and callback URLs
       // on every POST (S2 note, architecture.md §16).
       disableOriginCheck: false,
-      // Render's proxy sets X-Forwarded-For (security.md §4.6).
-      ipAddress: { ipAddressHeaders: ["x-forwarded-for"] },
+      // The proxy sets X-Forwarded-For: the visitor, then Cloudflare's own address (security.md §4.6).
+      // Without knowing which is which, Better Auth counts everyone's requests together.
+      ipAddress: { ipAddressHeaders: ["x-forwarded-for"], trustedProxies: CLOUDFLARE },
     },
     telemetry: { enabled: false },
     // Through our log line: the message only (scrubbed there), never its extra arguments,

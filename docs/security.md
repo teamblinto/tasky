@@ -157,7 +157,7 @@ Requirements:
 
 ### 4.6 Rate limiting
 - Better Auth's built-in limiter is on in production only, at 100 requests per 10 s, with in-memory storage. It reads the IP from `X-Forwarded-For` by default, which clients can spoof ([rate limit](https://www.better-auth.com/docs/concepts/rate-limit)).
-- Set `ipAddressHeaders` and `trustedProxies` to match the host's proxy.
+- `ipAddressHeaders` and `trustedProxies` match the host's proxy (Cloudflare, then ours; `server/auth.ts`): the visitor is the last address that isn't Cloudflare's, whatever they put in the header themselves.
 - In-memory storage is fine for one process.
 - Our own endpoints need their own limits (§6.3, §8).
 
