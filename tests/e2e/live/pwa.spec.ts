@@ -163,6 +163,20 @@ test("push: blocked says how to allow it; dismissing the question leaves it off;
   }
 });
 
+test("push: Brave's own block says which setting to change", async ({ page, context }, info) => {
+  const base = appUrl(info);
+  await fakePush(context, "default", "granted");
+  await context.addInitScript(() => {
+    Object.defineProperty(navigator, "brave", { value: {} });
+    PushManager.prototype.subscribe = () => Promise.reject(new DOMException("Registration failed - push service error", "AbortError"));
+  });
+  await signIn(context, base, "member");
+  await page.goto(`${base}/${SLUG}/settings/notifications`);
+  await page.getByRole("switch", { name: /Push notifications/ }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Use Google services for push messaging" })).toBeVisible();
+  expect(await subscriptions()).toEqual([]);
+});
+
 test("a push shows a notification; clicking it opens its task in the open window", async ({ page, context }, info) => {
   const base = appUrl(info);
   await context.grantPermissions(["notifications"], { origin: base });

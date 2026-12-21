@@ -104,8 +104,15 @@ export function usePush(pushKey: string | null) {
           throw e;
         });
       }
-    } catch {
-      setError(state === "on" ? "Couldn’t turn push notifications off. Check your connection and try again." : "Couldn’t turn push notifications on. Check your connection and try again.");
+    } catch (e) {
+      // AbortError: the browser couldn't register with its push service. Brave's is off until its owner allows it.
+      const why =
+        (e as Error)?.name !== "AbortError"
+          ? "Check your connection and try again."
+          : "brave" in navigator
+            ? "Brave blocks them by default: open brave://settings/privacy, turn on “Use Google services for push messaging”, restart Brave and try again."
+            : "This browser couldn’t reach its push service. Check its privacy settings, or try another browser.";
+      setError(`Couldn’t turn push notifications ${state === "on" ? "off" : "on"}. ${why}`);
     }
     await refresh();
     setBusy(false);
