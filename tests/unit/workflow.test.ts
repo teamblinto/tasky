@@ -1,8 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { RUN_STATES } from "../../lib/runner.ts";
 import { applyTemplate, BUILTIN_TEMPLATES } from "../../lib/statusEditor.ts";
 import { DEFAULT_STATUSES, normalizeStatusList } from "../../lib/tasks.ts";
 import { ACTIVE_STATES, defaultStages, nextStage, WORKFLOW_SCHEMAS, type StageMode } from "../../lib/workflow.ts";
+import type { Snapshot } from "@/server/snapshot";
+import { loadWorkflow, openStatusEditor, sedDirty, statusEditorValues } from "@/ui/places/statusEditorValues";
+import type { UiState } from "@/ui/shell/viewModel";
 
 const template = BUILTIN_TEMPLATES.find((t) => t.id === "tpl-workflow")!;
 const list = () => applyTemplate(template.statuses, DEFAULT_STATUSES);
@@ -107,4 +110,250 @@ describe("workflow.save", () => {
 it("counts the first five run states as active", () => {
   expect(ACTIVE_STATES).toEqual(["awaiting_start", "queued", "running", "awaiting_input", "awaiting_approval"]);
   expect(RUN_STATES.slice(5)).toEqual(["succeeded", "failed", "canceled"]);
+});
+
+// The status editor's workflow part (ui/places/statusEditorValues.ts).
+describe("status editor: workflow", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const stage = (statusId: string, patch: object = {}) => ({ statusId, mode: "manual", instruction: "", approveBefore: false, approveAfter: false, model: null, limits: {}, ...patch });
+  const project = { instruction: "Be brief", model: "opus", dailyRunLimit: 7, shell: false, network: "open", repoUrl: null };
+
+  function editor({ aiRunner = null as object | null, saved = {} as Record<string, object | null>, own = null as object[] | null, tasks = {} as object } = {}) {
+    const snapshot = {
+      workspace: { statuses: null },
+      spaces: [{ id: "s", name: "Space", statuses: null }],
+      folders: [],
+      projects: ["a", "b"].map((id) => ({ id, spaceId: "s", folderId: null, name: id, statuses: own, workflow: saved[id] ? { enabled: true, stages: {} } : null })),
+      wsSettings: { statusTemplates: [] },
+      tasks,
+      aiRunner,
+    } as unknown as Snapshot;
+    let ui = { sed: null } as unknown as UiState;
+    const sent: { url: string; body: Record<string, unknown> }[] = [];
+    const mutate = vi.fn();
+    const act = { workspaceSlug: "w", getUi: () => ui, setUi: (patch: Partial<UiState>) => void (ui = { ...ui, ...patch }), mutate };
+    vi.stubGlobal("fetch", async (url: string, init?: { body?: string }) => {
+      if (init?.body) {
+        sent.push({ url, body: JSON.parse(init.body) });
+        return Response.json({ result: {} });
+      }
+      return Response.json({ workflow: saved[url.split("/").at(-2)!] ?? null });
+    });
+    const v = () => {
+      const vals = statusEditorValues(snapshot, ui, act);
+      if (!vals.open) throw new Error("closed");
+      return vals;
+    };
+    const open = async (id = "a") => {
+      act.setUi({ sed: openStatusEditor(snapshot, { type: "project", id }) });
+      await loadWorkflow(act, id);
+    };
+    return { v, open, sent, mutate, ui: () => ui, act, snapshot };
+  }
+
+  const row = (vals: ReturnType<ReturnType<typeof editor>["v"]>, name: string) => vals.groups.flatMap((g) => g.rows).find((r) => r.name === name)!;
+
+  it("is not dirty after loading, and not after the switch is turned on and off again", async () => {
+    const e = editor();
+    await e.open();
+    expect(sedDirty(e.ui().sed)).toBe(false);
+    e.v().wf!.toggle();
+    expect(sedDirty(e.ui().sed)).toBe(true);
+    e.v().wf!.toggle();
+    // Off again, and it inherits as before.
+    expect(e.ui().sed!.custom).toBe(false);
+    expect(sedDirty(e.ui().sed)).toBe(false);
+  });
+
+  it("sends statuses.set for a project whose workflow stays off", async () => {
+    const e = editor();
+    await e.open();
+    await e.v().save();
+    expect(e.mutate).toHaveBeenCalledOnce();
+    expect(e.mutate.mock.calls[0][0].name).toBe("statuses.set");
+    expect(e.sent).toEqual([]);
+    expect(e.ui().sed).toBeNull();
+  });
+
+  it("sends workflow.save when the workflow is on, or was on when opened", async () => {
+    for (const enabled of [true, false]) {
+      const e = editor(enabled ? {} : { own: [...DEFAULT_STATUSES], saved: { a: { enabled: true, project, stages: [] } } });
+      await e.open();
+      e.v().wf!.toggle();
+      expect(await e.v().save()).toBe(true);
+      expect(e.sent.map((x) => x.url)[0]).toBe("/api/w/w/m/workflow.save");
+      expect(e.sent[0].body).toMatchObject({ projectId: "a", enabled, project: { shell: false, repoUrl: null } });
+      expect(WORKFLOW_SCHEMAS["workflow.save"].safeParse(e.sent[0].body).success).toBe(true);
+      expect(e.mutate).not.toHaveBeenCalled();
+    }
+  });
+
+  it("with AI disabled, the Workflow template and a copy make AI stages manual and keep their instruction", async () => {
+    const source = { enabled: true, project, stages: [stage("progress", { mode: "ai", instruction: "Write it", approveAfter: true, limits: { turns: 9 } })] };
+    for (const aiRunner of [null, { state: "ok", until: null, usage: [] }]) {
+      const mode = aiRunner ? "ai" : "manual";
+      const e = editor({ aiRunner, saved: { b: source } });
+      await e.open();
+      e.v().wf!.toggle();
+      expect(e.v().wf!.aiOff).toBe(!aiRunner);
+      e.v().wf!.useTemplate!();
+      expect(row(e.v(), "Plan").stage!.value).toMatchObject({ mode, approveAfter: true });
+      expect(row(e.v(), "Plan").stage!.value.instruction).toContain("Restate the goal");
+      await e.v().wf!.sources[0].pick();
+      expect(row(e.v(), "In Progress").stage!.value).toMatchObject({ mode, instruction: "Write it", approveAfter: true, limits: { turns: 9 } });
+      expect(e.v().wf!.project).toMatchObject({ instruction: "Be brief", dailyRunLimit: 7 });
+    }
+  });
+
+  it("keeps the dialog open with a message when the save is refused", async () => {
+    const e = editor();
+    await e.open();
+    e.v().wf!.toggle();
+    vi.stubGlobal("fetch", async () => Response.json({ error: "runner_off" }, { status: 409 }));
+    expect(await e.v().save()).toBe(false);
+    expect(e.v().wf!.error).toContain("AI runner");
+  });
+
+  const own = DEFAULT_STATUSES.map((x) => (x.id === "review" ? { ...x, name: "Our review" } : x));
+  const on = { enabled: true, project, stages: [stage("progress", { instruction: "Keep me" })] };
+
+  it("keeps the project's own list when the workflow arrives after a click on Inherit", async () => {
+    const e = editor({ own, saved: { a: on } });
+    e.act.setUi({ sed: openStatusEditor(e.snapshot, { type: "project", id: "a" }) });
+    const loading = loadWorkflow(e.act, "a");
+    e.v().useInherited();
+    expect(e.v().inherit).toBe(true);
+    await loading;
+    expect(e.v().inherit).toBe(false);
+    expect(sedDirty(e.ui().sed)).toBe(false);
+    await e.v().save();
+    expect(e.sent.map((x) => x.url)).toEqual(["/api/w/w/m/workflow.save"]);
+    expect(e.sent[0].body.statuses).toMatchObject(own.map((x) => ({ name: x.name })));
+  });
+
+  it("applies nothing while the list still says the project inherits, and Try again reads it anew", async () => {
+    const e = editor({ saved: { a: on } });
+    await e.open();
+    expect(e.v().wf!.load).toBe("error");
+    expect(e.v().saveOff).toBe(true);
+    expect(await e.v().save()).toBe(false);
+    expect(e.sent).toEqual([]);
+    e.snapshot.projects[0].statuses = own as never;
+    e.v().wf!.retry();
+    await vi.waitFor(() => expect(e.v().wf!.load).toBe("ready"));
+    expect(e.v().inherit).toBe(false);
+    expect(row(e.v(), "Our review")).toBeDefined();
+  });
+
+  it("never sends an inherited list with the workflow on", async () => {
+    const e = editor({ own, saved: { a: on } });
+    await e.open();
+    e.act.setUi({ sed: { ...e.ui().sed!, custom: false } });
+    expect(await e.v().save()).toBe(false);
+    expect(e.sent).toEqual([]);
+  });
+
+  it("turns the workflow off and inherits with two requests, and says what was saved when the second fails", async () => {
+    const e = editor({ own, saved: { a: on } });
+    await e.open();
+    e.v().wf!.toggle();
+    e.v().useInherited();
+    const urls: string[] = [];
+    let refuse = true;
+    vi.stubGlobal("fetch", async (url: string) => {
+      urls.push(url.split("/").at(-1)!);
+      return refuse && url.endsWith("statuses.set") ? Response.json({ error: "internal" }, { status: 500 }) : Response.json({ result: {} });
+    });
+    expect(await e.v().save()).toBe(false);
+    expect(urls).toEqual(["workflow.save", "statuses.set"]);
+    expect(e.v().wf!.error).toContain("turned off and saved");
+    refuse = false;
+    expect(await e.v().save()).toBe(true);
+  });
+
+  it("holds Apply while a copy loads, and drops it when the switch is turned off", async () => {
+    const e = editor({ saved: { b: on } });
+    await e.open();
+    e.v().wf!.toggle();
+    const answers: ((r: Response) => void)[] = [];
+    vi.stubGlobal("fetch", () => new Promise<Response>((r) => answers.push(r)));
+    const pick = e.v().wf!.sources[0].pick;
+    const done = pick();
+    expect(e.v().wf!.copying).toBe(true);
+    expect(e.v().saveOff).toBe(true);
+    expect(await e.v().save()).toBe(false);
+    // Turned off while it loads: the answer is dropped.
+    e.v().wf!.toggle();
+    answers[0](Response.json({ workflow: on }));
+    await done;
+    expect(e.v().wf!.on).toBe(false);
+    expect(e.v().wf!.project.instruction).toBe("");
+    expect(e.v().saveOff).toBe(false);
+  });
+
+  it("gives up on a save that hangs", async () => {
+    const e = editor();
+    await e.open();
+    e.v().wf!.toggle();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort());
+    vi.stubGlobal("fetch", (_: string, init: RequestInit) => (init.signal?.aborted ? Promise.reject(new Error("aborted")) : new Promise(() => {})));
+    expect(await e.v().save()).toBe(false);
+    expect(e.v().wf).toMatchObject({ saving: false, error: expect.stringContaining("Press Apply changes again") });
+    vi.restoreAllMocks();
+  });
+
+  it("is dirty after a change to a stage field or a project setting", async () => {
+    const e = editor({ own, saved: { a: on } });
+    for (const change of [() => row(e.v(), "In Progress").stage!.set({ instruction: "New" }), () => e.v().wf!.setProject({ network: "restricted" })]) {
+      await e.open();
+      expect(sedDirty(e.ui().sed)).toBe(false);
+      change();
+      expect(sedDirty(e.ui().sed)).toBe(true);
+    }
+  });
+
+  it("says Claude's work will be cancelled when a removed status has an active run", async () => {
+    for (const [state, said] of [["running", true], ["failed", false]] as const) {
+      const e = editor({ tasks: { t: { id: "t", projectId: "a", status: "x", run: { state } } }, own: [...own, { id: "x", name: "Extra", color: "#9CA3AF", group: "active" }] });
+      await e.open();
+      row(e.v(), "Extra").remove();
+      expect(e.v().movedNote).toContain("will move to To Do");
+      expect(e.v().movedNote.includes("Claude's work in this stage will be cancelled.")).toBe(said);
+    }
+  });
+
+  it("drops a late copy when a field, the list or the template changed while it loaded", async () => {
+    const changes: ((e: ReturnType<typeof editor>) => void)[] = [
+      (e) => e.v().wf!.setProject({ instruction: "Typed meanwhile" }),
+      (e) => row(e.v(), "Our review").rename({ target: { value: "Renamed meanwhile" } } as never),
+      (e) => e.v().wf!.useTemplate!(),
+    ];
+    for (const change of changes) {
+      const e = editor({ own, saved: { b: on } });
+      await e.open();
+      e.v().wf!.toggle();
+      let answer!: (r: Response) => void;
+      vi.stubGlobal("fetch", () => new Promise<Response>((r) => (answer = r)));
+      const done = e.v().wf!.sources[0].pick();
+      change(e);
+      const kept = JSON.stringify([e.ui().sed!.list, e.ui().sed!.wf!.project, e.ui().sed!.wf!.stages]);
+      answer(Response.json({ workflow: on }));
+      await done;
+      expect(JSON.stringify([e.ui().sed!.list, e.ui().sed!.wf!.project, e.ui().sed!.wf!.stages])).toBe(kept);
+      expect(e.v().wf!.copying).toBe(false);
+      expect(e.v().saveOff).toBe(false);
+    }
+  });
+
+  it("warns that Try again reloads the list when the editor's list is behind", async () => {
+    const e = editor({ saved: { a: on } });
+    await e.open();
+    expect(e.v().wf!.reloads).toBe(true);
+    // A failed read of an inheriting project loses nothing on Try again.
+    const other = editor();
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 500 }));
+    await other.open();
+    expect(other.v().wf).toMatchObject({ load: "error", reloads: false });
+  });
 });

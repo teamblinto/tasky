@@ -149,8 +149,8 @@ const HEADING = "[height:28px] flex items-center [padding:0_12px] [margin-bottom
 const CARD = "[max-width:760px] [border:1px_solid_#E5E7EB] [border-radius:12px] [background:#FFFFFF]";
 const INPUT = "zt-valin w-full [height:40px] box-border [border:1px_solid_#E5E7EB] [border-radius:8px] [padding:0_12px] font-sans [font-size:14px] [color:#111827] outline-none [background:#FFFFFF]";
 const SEG_BTN = "[height:32px] flex items-center [gap:6px] [padding:0_12px] [border:0] [border-radius:6px] font-sans [font-size:13px] [color:#111827] cursor-pointer whitespace-nowrap";
-const SWITCH = "[width:38px] [height:22px] shrink-0 box-border [border-radius:11px] [padding:2px] flex [transition:background_.15s]";
-const KNOB = "[width:18px] [height:18px] [border-radius:50%] [background:#FFFFFF] [box-shadow:0_1px_2px_rgba(17,_24,_39,_0.2)]";
+export const SWITCH = "[width:38px] [height:22px] shrink-0 box-border [border-radius:11px] [padding:2px] flex [transition:background_.15s]";
+export const KNOB = "[width:18px] [height:18px] [border-radius:50%] [background:#FFFFFF] [box-shadow:0_1px_2px_rgba(17,_24,_39,_0.2)]";
 
 function ProfileTab({ sg, signOut }: { sg: SettingsVals; signOut: () => void }) {
   return (

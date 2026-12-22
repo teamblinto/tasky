@@ -562,7 +562,12 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         setLeaveRequest(null);
         return;
       }
-      sed.save();
+      setLeaveRequest({ ...request, busy: true, error: "" });
+      // A workflow's save is waited for; refused, the editor stays with its error.
+      if (!(await sed.save())) {
+        setLeaveRequest(null);
+        return;
+      }
     }
     // The task detail's drafts (drafts.js save: each source in turn).
     const dt = latest.current.v.dt;
@@ -890,7 +895,8 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         if (s.shortcutsOpen) store.setUi({ shortcutsOpen: false });
         else if (s.menu) store.setUi({ menu: null });
         else if (s.searchOpen) store.setUi({ searchOpen: false });
-        else if (s.sed) store.setUi({ sed: null });
+        // Not while it is saving: the answer would be lost.
+        else if (s.sed) store.setUi(s.sed.wf?.saving ? {} : { sed: null });
         else if (s.spx) store.setUi({ spx: null });
         else if (s.projectShare) store.setUi({ projectShare: null });
         else if (s.ct) store.setUi({ ct: null, ctBase: null, ctTried: false, lk: null, lkEdit: null });
