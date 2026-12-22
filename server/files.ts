@@ -2,7 +2,9 @@
 // S3-compatible bucket (R2 in production, MinIO in dev and CI) reached only
 // through S3_* and aws4fetch. Uploads and downloads stream through the
 // server; the bucket is never public and the client never supplies a URL.
-// Keys are `ws/<workspaceId>/<fileId>`. Logs carry the file id and size only.
+// Each upload attempt has its own object key, `ws/<workspaceId>/<fileId>-<random>`
+// (older rows: without the random part), saved on the row: read the row's,
+// never build one. Logs carry the file id and size only.
 // The AI runner reads and saves a run's files here too, with its own token and
 // the run's lease instead of a session (server/runs.ts says which files).
 import { and, count, eq, isNull } from "drizzle-orm";
@@ -227,12 +229,9 @@ export async function storeUpload(ctx: Pick<MemberCtx, "workspaceId">, u: Upload
     await rest.cancel().catch(() => undefined);
     throw new HttpError(415, "type_not_allowed");
   }
-  const key = fileKey(ctx.workspaceId, id);
-  // The runner repeats a call it got no answer to, maybe while the first is still on its way: a failed one must not take the saved file's bytes.
-  const drop = async () => {
-    if (run && (await db.$count(schema.files, eq(schema.files.id, id)))) return;
-    await deleteObject(key).catch(() => undefined);
-  };
+  // Its own key: of two attempts under one id, the one that fails removes only what it stored.
+  const key = fileKey(ctx.workspaceId, `${id}-${createId()}`);
+  const drop = () => deleteObject(key).catch(() => undefined);
   let tooLarge = false;
   try {
     await putObject(key, counted(head, done, rest, Math.min(u.size, limit), () => (tooLarge = true)), u.size, mime);

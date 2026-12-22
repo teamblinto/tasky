@@ -24,6 +24,7 @@ import { DEFAULT_STATUSES } from "@/lib/tasks";
 import { ACTIVE_STATES } from "@/lib/workflow";
 import type { Routed } from "@/server/events";
 import { redact } from "@/server/log";
+import { objectsOf } from "./bucketObjects";
 
 const hasDb = !!process.env.DATABASE_URL;
 const hasS3 = !!process.env.S3_ENDPOINT;
@@ -51,7 +52,7 @@ const eventsRoute = await import("@/app/api/runner/runs/[id]/events/route");
 const taskRoute = await import("@/app/api/runner/runs/[id]/task/route");
 const filesRoute = await import("@/app/api/runner/runs/[id]/files/route");
 const downloadRoute = await import("@/app/api/files/[id]/route");
-const { fileKey, getObject, putObject } = await import("@/server/bucket");
+const { fileKey, putObject } = await import("@/server/bucket");
 const { loadTaskDetail } = await import("@/server/taskDetail");
 
 const runnerToken = () => `tskr_${randomBytes(32).toString("base64url")}`;
@@ -1011,7 +1012,7 @@ describe.skipIf(!hasDb || !hasS3)("a run's task and files", () => {
     return id;
   }
   const fileRows = async (taskId: string) => db().select().from(schema.files).where(eq(schema.files.ownerId, taskId));
-  const stored = async (id: string) => (await getObject(fileKey(WS, id))) !== null;
+  const stored = async (id: string) => (await objectsOf(WS, id)).length > 0;
   async function mutate(name: string, body: unknown) {
     const member = (await membershipFor(OWNER, "noor-studio"))!;
     return executeMutation(MUTATIONS[name], { user: { id: OWNER, email: "", name: "", image: null }, member, headers: new Headers() }, body);
@@ -1251,6 +1252,25 @@ describe.skipIf(!hasDb || !hasS3)("a run's task and files", () => {
       expect(both.map((x) => x.status).sort()).toEqual([201, 409]);
       expect((await fileRows(taskId)).length).toBe(2);
       for (const x of [first.file, file]) expect(await stored(x)).toBe(true);
+    });
+
+    it("a repeat that fails while the first is still being saved leaves it its bytes", async () => {
+      const { id, taskId } = await working();
+      const file = fid();
+      let first: ReturnType<typeof upload> | undefined;
+      await db().transaction(async (tx) => {
+        await tx.select({ id: schema.aiRuns.id }).from(schema.aiRuns).where(eq(schema.aiRuns.id, id)).for("update");
+        first = upload(id, PNG, { file });
+        // The first has stored its bytes and waits for the run.
+        await vi.waitFor(async () => {
+          const { rows } = await db().execute<{ n: number }>(sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`);
+          expect(rows[0].n).toBe(1);
+        }, { timeout: 10_000 });
+        expect((await upload(id, PNG, { file, length: 4 })).status).toBe(400);
+      });
+      expect((await first!).status).toBe(201);
+      expect((await fileRows(taskId)).length).toBe(1);
+      expect(new Uint8Array(await (await getFile(id, file)).arrayBuffer())).toEqual(PNG);
     });
 
     it("takes 50 files a run, also when they come at once", async () => {
