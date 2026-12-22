@@ -40,7 +40,9 @@ export function loadConfig(env: NodeJS.ProcessEnv, system = { uid: process.getui
     .split(",")
     .map((d) => d.trim().toLowerCase())
     .filter(Boolean);
-  if (!webDomains.every((d) => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d))) throw new Error("WEB_ALLOWED_DOMAINS must be domain names separated by commas, such as example.com.");
+  // A name never ends in a number, so no IP address gets through.
+  const domain = /^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+([a-z]{2,}|xn--[a-z0-9-]+)$/;
+  if (!webDomains.every((d) => domain.test(d))) throw new Error("WEB_ALLOWED_DOMAINS must be domain names separated by commas, such as example.com.");
 
   const runMemoryMax = env.RUN_MEMORY_MAX || "2G";
   if (!/^[1-9]\d*[KMGT]?$/.test(runMemoryMax)) throw new Error("RUN_MEMORY_MAX must be a size such as 2G or 512M.");

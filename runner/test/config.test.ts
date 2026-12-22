@@ -20,6 +20,11 @@ describe("loadConfig", () => {
     expect(load({ MAX_RUNS: "", WEB_ALLOWED_DOMAINS: "", RUN_MEMORY_MAX: "" })).toMatchObject({ maxRuns: 2, webDomains: [], runMemoryMax: "2G" });
   });
 
+  it("takes domains with digits, hyphens and encoded endings", () => {
+    const domains = ["a-b.example.com", "1.example.org", "xn--bcher-kva.xn--p1ai"];
+    expect(load({ WEB_ALLOWED_DOMAINS: domains.join() }).webDomains).toEqual(domains);
+  });
+
   it("accepts http only for this machine", () => {
     expect(load({ TASKY_URL: "http://localhost:3000" }).url).toBe("http://localhost:3000");
     expect(load({ TASKY_URL: "http://127.0.0.1:3000" }).url).toBe("http://127.0.0.1:3000");
@@ -55,7 +60,7 @@ describe("loadConfig", () => {
   });
 
   it.each(["0", "11", "1.5", "two"])("refuses MAX_RUNS %j", (value) => expect(() => load({ MAX_RUNS: value })).toThrow("MAX_RUNS"));
-  it.each(["https://example.com", "exa mple.com", "*.example.com"])("refuses WEB_ALLOWED_DOMAINS %j", (value) =>
+  it.each(["https://example.com", "exa mple.com", "*.example.com", "169.254.169.254", "1.2.3.4", "127.1", "0x7f.0x1", "-a.com", "a-.com", "localhost"])("refuses WEB_ALLOWED_DOMAINS %j", (value) =>
     expect(() => load({ WEB_ALLOWED_DOMAINS: value })).toThrow("WEB_ALLOWED_DOMAINS"),
   );
   it.each(["lots", "2GB", "-1G"])("refuses RUN_MEMORY_MAX %j", (value) => expect(() => load({ RUN_MEMORY_MAX: value })).toThrow("RUN_MEMORY_MAX"));
