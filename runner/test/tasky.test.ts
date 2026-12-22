@@ -339,10 +339,19 @@ describe("after a 400", () => {
     expect(note).toEqual({ events: [{ seq: 5, kind: "note", payload: { text: "Tasky refused 2 events, so they are missing here." } }] });
   });
 
-  it("goes on when the note is refused too", async () => {
+  it("sends the other batches when a note is refused too", async () => {
+    let n = 0;
+    const t = await serving(() => (n++ < 2 ? { status: 400, json: { error: "invalid" } } : { json: { cancel: true } }));
+    const many = Array.from({ length: 65 }, (_, i): RunEvent => ({ seq: i + 1, kind: "note", payload: { text: "x" } }));
+    await expect(t.tasky.sendEvents(RUN, LEASE, { events: many })).resolves.toEqual({ cancel: true });
+    expect(t.calls).toHaveLength(3);
+    expect(json(t.calls[2]).events).toEqual([many[64]]);
+  });
+
+  it("says so when even an empty renewal is refused", async () => {
     const t = await serving(() => ({ status: 400, json: { error: "invalid" } }));
-    await expect(t.tasky.sendEvents(RUN, LEASE, { events: [{ seq: 1, kind: "note", payload: { text: "x" } }] })).rejects.toMatchObject({ status: 400 });
-    expect(t.calls).toHaveLength(2);
+    await expect(t.tasky.sendEvents(RUN, LEASE, { events: [] })).rejects.toMatchObject({ status: 400 });
+    expect(t.calls).toHaveLength(1);
   });
 
   it("renews the lease without what was refused", async () => {

@@ -128,7 +128,12 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
           const note = { text: `Tasky refused ${batch.events.length} events, so they are missing here.` };
           const instead = JSON.stringify({ events: first ? [{ seq: first.seq, kind: "note", payload: note }] : [] });
           if (instead === sent) throw error;
-          cancel = (await send(instead)).cancel || cancel;
+          try {
+            cancel = (await send(instead)).cancel || cancel;
+          } catch (refused) {
+            // The note goes too, and the other batches are still sent.
+            if (!first || !(refused instanceof TaskyError && refused.status === 400)) throw refused;
+          }
         }
       }
       return { cancel };
