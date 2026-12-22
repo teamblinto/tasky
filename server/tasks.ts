@@ -405,6 +405,11 @@ const taskUpdate = defineMutation({
     const before = await loadTask(tx, ctx, w, input.id, { lock: true });
     allowTask(ctx, w, "edit", before.projectId);
     const p = input.patch;
+    // Sent late, after the task moved on (lib/taskMutations.ts `from`).
+    if (p.status !== undefined && input.from !== undefined && ![input.from, p.status].includes(before.status)) {
+      const [on] = await tx.select({ id: schema.projectWorkflows.projectId }).from(schema.projectWorkflows).where(and(eq(schema.projectWorkflows.projectId, before.projectId), eq(schema.projectWorkflows.enabled, true)));
+      if (on) throw new HttpError(409, "conflict");
+    }
     // Assigning someone: an active member who can open the project (TM:902-915).
     assertMembers(w, before.projectId, [p.assignee !== before.assignee ? p.assignee : undefined, p.pm !== before.pm ? p.pm : undefined]);
     let after: Task = { ...before, ...(p as Partial<Task>) };

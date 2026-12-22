@@ -386,6 +386,52 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
     });
   });
 
+  describe("a status change that is sent late (Retry saving)", () => {
+    const late = (status: string, from?: string) => call(OWNER, "task.update", { id: PLAN, patch: { status, name: "Late" }, ...(from ? { from } : {}) });
+    const at = (status: string) => db().update(schema.tasks).set({ status, name: "Now" }).where(eq(schema.tasks.id, PLAN));
+
+    it("is refused once the task has moved on: nothing changes and no run starts", async () => {
+      await at("review");
+      expect(await late("progress", "todo")).toMatchObject({ status: 409, body: { error: "conflict" } });
+      expect(await task(PLAN)).toMatchObject({ status: "review", name: "Now" });
+      expect(await allRuns()).toEqual([]);
+      expect(events).toEqual([]);
+    });
+
+    it("is saved while the task is where it was, and does nothing when it had arrived the first time", async () => {
+      await at("todo");
+      expect((await late("progress", "todo")).status).toBe(200);
+      const once = await allRuns();
+      expect(once).toMatchObject([{ state: "queued" }]);
+      expect((await late("progress", "todo")).status).toBe(200);
+      expect(await allRuns()).toEqual(once);
+    });
+
+    it("is saved as before from a tab that doesn't say where the task was, and where no workflow is on", async () => {
+      await at("review");
+      expect((await late("progress")).status).toBe(200);
+      await at("review");
+      await db().update(schema.projectWorkflows).set({ enabled: false });
+      expect((await late("progress", "todo")).status).toBe(200);
+      await at("review");
+      await db().delete(schema.projectWorkflows);
+      expect((await late("progress", "todo")).status).toBe(200);
+      expect((await task(PLAN)).status).toBe("progress");
+    });
+
+    it("is refused also when the task moves on while it waits", async () => {
+      await at("progress");
+      let sent: ReturnType<typeof late> | undefined;
+      await db().transaction(async (tx) => {
+        await tx.update(schema.tasks).set({ status: "review" }).where(eq(schema.tasks.id, PLAN));
+        sent = late("blocked", "progress");
+        await waiting(1);
+      });
+      expect((await sent!).status).toBe(409);
+      expect((await task(PLAN)).status).toBe("review");
+    });
+  });
+
   describe("two changes at once", () => {
     /** Starts `first` then `second` while `held` is locked, so they really overlap, `first` in front. */
     const overlap = (held: string, first: () => ReturnType<typeof call>, second: () => ReturnType<typeof call>) =>

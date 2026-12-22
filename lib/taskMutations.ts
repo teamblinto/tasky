@@ -129,9 +129,12 @@ export const TASK_SCHEMAS = {
   /**
    * Field edits, status changes and completing (TM.setState). `copyId` is the
    * id for the next copy when this completes a repeating task (R3: ids are
-   * made by the client).
+   * made by the client). `from`: the status this tab showed before a status
+   * change. In a project whose workflow is on, 409 `conflict` when the task is
+   * in neither that nor the new one: a change sent late would undo a later
+   * one, and start an AI run again. Left out by AI apps and older tabs.
    */
-  "task.update": z.object({ id: ref, patch, copyId: newId.optional() }).strict(),
+  "task.update": z.object({ id: ref, patch, copyId: newId.optional(), from: z.string().min(1).max(40).optional() }).strict(),
   /** SubtaskMenu "Move to": the task and its subtasks go to `projectId`, top-level (TMB:4514-4531). */
   "task.move": z.object({ id: ref, projectId: ref }).strict(),
   /** Convert to subtask / to parent task: `parent` "" makes it top-level (security.md F18). */

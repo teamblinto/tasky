@@ -23,6 +23,8 @@ import {
 } from "@/lib/tasks";
 import type { Snapshot } from "@/server/snapshot";
 import { wsSettingsOf } from "@/lib/settings";
+import { Store } from "@/lib/store";
+import { taskActs } from "@/ui/tasks/taskActs";
 
 const task = (id: string, over: Partial<Task> = {}): Task => ({
   id,
@@ -284,5 +286,35 @@ describe("optimistic applies (lib/taskMutations.ts)", () => {
     const s = mergeTaskResult(snap([task("a"), task("b")]), { tasks: [task("a", { name: "server" })], removed: ["b"] });
     expect(s.tasks.a.name).toBe("server");
     expect(s.tasks.b).toBeUndefined();
+  });
+});
+
+describe("a status change says where the task was (Retry saving)", () => {
+  it("sends the status shown before it, and nothing for other fields", () => {
+    const sent: Record<string, unknown>[] = [];
+    const acts = taskActs(() => snap([task("a", { status: "review" })]), (m) => void sent.push(m.args));
+    acts.setStatus("a", "done");
+    acts.rename("a", "Other");
+    expect(sent).toEqual([{ id: "a", patch: { status: "done" }, from: "review" }, { id: "a", patch: { name: "Other" } }]);
+    for (const args of sent) expect(TASK_SCHEMAS["task.update"].safeParse(args).success).toBe(true);
+  });
+
+  it("Retry sends the same change, also after a refusal, and Discard ends it", async () => {
+    const sent: unknown[] = [];
+    const store = new Store<Snapshot, object>(snap([task("a", { status: "todo" })]), {}, async (_name, args) => {
+      sent.push(args);
+      return sent.length === 1 ? { ok: false, status: 0, error: "network" } : { ok: false, status: 409, error: "conflict" };
+    });
+    const acts = taskActs(() => store.getView().server, (m) => store.mutate(m));
+    acts.setStatus("a", "review");
+    await expect.poll(() => store.getView().sync.error).toBeTruthy();
+    // Meanwhile somebody moved it on.
+    store.hydrate(snap([task("a", { status: "done" })]));
+    expect(await store.retry()).toBe(false);
+    expect(sent).toEqual([1, 2].map(() => ({ id: "a", patch: { status: "review" }, from: "todo" })));
+    expect(store.getView().server.tasks.a.status).toBe("done");
+    expect(store.getView().sync).toMatchObject({ errorSource: "save", pending: 1 });
+    store.discard();
+    expect(store.getView().sync).toMatchObject({ error: null, pending: 0 });
   });
 });
