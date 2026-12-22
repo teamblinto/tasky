@@ -515,9 +515,9 @@ function TaskBoard({ e }: { e: MyTasksViewVals }) {
       <span className="[font-size:13px] [color:#6B7280]">{mt.emptyText}</span>
     </div>
   );
-  // No tasks: like the list (which keeps its empty status groups), the
-  // columns still show (0 and "No tasks") under the message. Only a grouping
-  // with no columns at all (e.g. Due date) shows the message alone.
+  // No tasks: like the list (which keeps a project's empty status
+  // groups), the columns still show (0 and "No tasks") under the message. Only
+  // no columns at all (e.g. My Tasks, or by Due date) shows the message alone.
   if (!cols.length) {
     return empty;
   }

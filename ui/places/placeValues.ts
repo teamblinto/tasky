@@ -52,6 +52,17 @@ function focusRename() {
   }, 0);
 }
 
+/** Shows a folder's or project's sidebar row: opens every section, space and folder it is in, then scrolls to it. */
+export function revealPlace(act: Pick<PlaceActs, "getUi" | "setUi">, at: { spaceId: string; folderId: string | null }, rowId: string) {
+  act.setUi({
+    closed: { ...act.getUi().closed, [at.spaceId]: false, ...(at.folderId ? { [at.folderId]: false } : {}) },
+    wsSecOpen: true,
+    fdSecClosed: false,
+    pjSecClosed: false,
+  });
+  setTimeout(() => document.getElementById(rowId)?.scrollIntoView({ block: "nearest", behavior: "smooth" }), 0);
+}
+
 export function placeValues(s: Snapshot, ui: UiState, act: PlaceActs) {
   const role = s.membership.role;
   const me = s.me.id;
@@ -133,8 +144,10 @@ export function placeValues(s: Snapshot, ui: UiState, act: PlaceActs) {
   const goProject = (id: string) => act.open({ page: "project", projectId: id, spaceId: null, projectNotes: ui.projectTabs[id] === "notes" });
 
   // ---- Sidebar rows (pjRow, rz) ------------------------------------------
+  const openTask = ui.detailId ? s.tasks[ui.detailId] : undefined;
   const pjRow = (sid: string, p: Snapshot["projects"][number]) => {
-    const active = ui.page === "project" && ui.projectId === p.id;
+    // An open task marks its own project, whatever page it is open over.
+    const active = p.id === (openTask ? openTask.projectId : ui.page === "project" ? ui.projectId : null);
     const open = !!menu && menu.k === "pj" && menu.pn === p.id;
     return {
       id: p.id,
@@ -252,8 +265,8 @@ export function placeValues(s: Snapshot, ui: UiState, act: PlaceActs) {
           unfav: unfav("folder", f.id),
           open: (e: MouseEvent) => {
             stop(e);
-            act.setUi({ closed: { ...act.getUi().closed, [f.spaceId]: false, [f.id]: false }, wsSecOpen: true, fdSecClosed: false, menu: null });
-            setTimeout(() => document.getElementById("zt-folder-" + f.id)?.scrollIntoView({ block: "nearest", behavior: "smooth" }), 0);
+            act.setUi({ menu: null });
+            revealPlace(act, { spaceId: f.spaceId, folderId: f.id }, "zt-folder-" + f.id);
           },
         },
       ];

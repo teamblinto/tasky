@@ -57,7 +57,7 @@ function Plus() {
 function ProjectRow({ e, r, nested }: { e: Shell; r: ProjectRowVals; nested?: boolean }) {
   const pad = nested ? 48 : 30;
   return (
-    <div className="zt-nav zt-pjrow relative flex items-center [gap:2px] [height:32px] [padding:0_4px_0_0] [border-radius:8px]" data-sort-id={r.id} style={{ background: r.bg }}>
+    <div id={"zt-project-" + r.id} className="zt-nav zt-pjrow relative flex items-center [gap:2px] [height:32px] [padding:0_4px_0_0] [border-radius:8px]" data-sort-id={r.id} style={{ background: r.bg }}>
       {r.canReorder && r.notRenaming && (
         <button
           style={{ left: pad - 26 }}

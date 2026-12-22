@@ -84,6 +84,16 @@ test.describe("local-mode editor", () => {
     await expect(ed).not.toHaveClass(/is-empty/);
   });
 
+  test("the placeholder hides behind an empty list, quote or heading, and comes back", async ({ page }) => {
+    for (const marker of ["1.", "-", "[]", ">", "#"]) {
+      await expect(editor(page)).toHaveClass(/is-empty/);
+      await page.keyboard.type(`${marker} `);
+      await expect(editor(page)).not.toHaveClass(/is-empty/);
+      await page.keyboard.press("Control+a");
+      await page.keyboard.press("Backspace");
+    }
+  });
+
   test("block shortcuts on Space and Enter", async ({ page }) => {
     for (const [marker, tag] of [["#", "h1"], ["##", "h2"], ["###", "h3"], ["####", "h4"], ["-", "ul"], ["1.", "ol"], [">", "blockquote"], ["[]", "ul.zt-check"]]) {
       await page.keyboard.press("Control+a");

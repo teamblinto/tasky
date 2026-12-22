@@ -485,8 +485,10 @@ export type TaskListVals = {
   subsBg: string;
   subsFg: string;
   subModes: { id: string; label: string; desc: string; checked: boolean }[];
-  /** The page's status list (status pickers, filter chips). */
+  /** The page's status list (the filter's statuses). */
   statuses: StatusChip[];
+  /** The statuses the page offers as filter chips: on My Tasks and Managed by Me, the ones its tasks are in. */
+  usedStatuses: string[];
 };
 
 const GROUP_OPTS: [string, string, string][] = [
@@ -570,7 +572,7 @@ export function selectTaskList(s: Snapshot, ui: TaskUi, today: string, ctx = tas
   if (groupBy === "status") {
     groupings = statuses
       .filter((o) => statusOn(o.id))
-      .map((o) => ({ key: "st-" + o.id, label: o.label, bg: o.bg, fg: o.fg, test: (t) => t.status === o.id, patch: { status: o.id }, keepEmpty: o.id !== "done" }));
+      .map((o) => ({ key: "st-" + o.id, label: o.label, bg: o.bg, fg: o.fg, test: (t) => t.status === o.id, patch: { status: o.id }, keepEmpty: page === "project" && o.id !== "done" }));
   } else if (groupBy === "due") {
     const bucket = (t: Task) => (t.status === "done" ? "done" : !t.due ? "none" : t.due < c.today ? "overdue" : t.due === c.today ? "today" : "upcoming");
     groupings = (
@@ -837,6 +839,7 @@ export function selectTaskList(s: Snapshot, ui: TaskUi, today: string, ctx = tas
     subsFg: subMode !== "collapsed" ? "#0060AD" : "#6B7280",
     subModes: SUB_MODES.map(([id, label, desc]) => ({ id, label, desc, checked: subMode === id })),
     statuses,
+    usedStatuses: statuses.map((x) => x.id).filter((id) => page === "project" || pageIds.some((t) => Q[t].status === id)),
   };
 }
 

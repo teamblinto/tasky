@@ -1,7 +1,7 @@
 // The task-screen selectors' pieces: AppRoot's guestNothing (not a
 // renderVals field), the filter helpers, and nesting.
 import { describe, expect, it } from "vitest";
-import { DASH_FILTERS, DEFAULT_TASK_UI, dueFilterPasses, filterActive, LIST_FILTERS, nestTaskSelection, selectDashboard, taskStats } from "@/lib/selectors/tasks";
+import { DASH_FILTERS, DEFAULT_TASK_UI, dueFilterPasses, filterActive, LIST_FILTERS, nestTaskSelection, selectDashboard, selectTaskList, taskStats } from "@/lib/selectors/tasks";
 import type { Task } from "@/lib/tasks";
 import type { Snapshot } from "@/server/snapshot";
 import { wsSettingsOf } from "@/lib/settings";
@@ -43,6 +43,18 @@ describe("task selectors", () => {
   it("nests subtasks under a selected parent in the same project only", () => {
     const tasks = { a: t("a"), b: t("b", { parent: "a" }), c: t("c", { parent: "a", projectId: "p2" }), d: t("d", { parent: "b" }) };
     expect(nestTaskSelection(tasks, ["a", "b", "c", "d"]).map((x) => `${x.id}:${x.rootId}:${x.depth}`)).toEqual(["a:a:0", "b:a:1", "d:a:2", "c:c:0"]);
+  });
+  it("My Tasks and Managed by Me show only the statuses their tasks are in; a project keeps its empty ones", () => {
+    const tasks = { a: t("a", { status: "progress" }), b: t("b", { status: "review", assignee: "you" }), c: t("c", { status: "blocked", assignee: "you", pm: "you" }) };
+    const list = (page: string, over: Partial<typeof DEFAULT_TASK_UI> = {}) => selectTaskList({ ...empty("member"), tasks }, { ...DEFAULT_TASK_UI, page, projectId: page === "project" ? "p1" : null, ...over }, "2026-11-30")!;
+    for (const [page, status] of [["mytasks", "progress"], ["managing", "review"]]) {
+      const l = list(page);
+      expect(l.groups.map((g) => g.key)).toEqual([`st-${status}`]);
+      expect(l.boardGroups.map((g) => g.key)).toEqual([`st-${status}`]);
+      expect(l.usedStatuses).toEqual([status]);
+    }
+    expect(list("mytasks", { mtQuery: "nothing" })).toMatchObject({ groups: [], empty: true, usedStatuses: ["progress"] });
+    expect(list("project").groups.map((g) => g.key)).toEqual(expect.arrayContaining(["st-todo", "st-progress", "st-review", "st-blocked"]));
   });
   it("stats count top-level tasks assigned to me; done this week by completion day", () => {
     const tasks = {

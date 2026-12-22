@@ -83,6 +83,9 @@ function docEmpty(doc: PMNode): boolean {
   return !visible;
 }
 
+/** The placeholder shows on an empty first line only: a list, quote or code block draws its own marker there. */
+const showsPlaceholder = (doc: PMNode) => docEmpty(doc) && doc.firstChild?.type.name === "paragraph";
+
 type MentionMenu = { people: MentionPerson[]; left: number; top: number; from: number; to: number };
 
 /** A remote person's caret: a 2 px line and an 11 px label in their avatar colour (§7.5, O8). */
@@ -190,7 +193,7 @@ export function Editor({ value = "", onChange, onKeyDown, onBlur, placeholder, a
       enablePasteRules: false,
       injectCSS: false,
       editorProps: {
-        attributes: (state) => attributes(docEmpty(state.doc)),
+        attributes: (state) => attributes(showsPlaceholder(state.doc)),
         handleKeyDown: (_view, event) => {
           if (event.isComposing || event.keyCode === 229) return false;
           if (popupKey(ed, event)) return true;
@@ -314,7 +317,7 @@ export function Editor({ value = "", onChange, onKeyDown, onBlur, placeholder, a
     const ed = editor.current;
     if (!ed) return;
     if (ed.isEditable === readOnly) ed.setEditable(!readOnly, false);
-    ed.view.setProps({ attributes: (state) => attributes(docEmpty(state.doc)) });
+    ed.view.setProps({ attributes: (state) => attributes(showsPlaceholder(state.doc)) });
   });
 
   // The open @ list, for screen readers and RTB's key handling.

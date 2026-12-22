@@ -452,7 +452,8 @@ export function taskValues(server: Snapshot, ui: UiState, d: DetailDeps) {
     legendGap: "0",
     legendDisplay: only ? "none" : "block",
     showStatus: !only || only === "status",
-    statusOpts: statuses.map((s) =>
+    // A picked status keeps its chip when its last task leaves it, so it can be turned off.
+    statusOpts: statuses.filter((s) => !list || list.usedStatuses.includes(s.id) || (!allStatus(f) && statusOn(f, s.id))).map((s) =>
       look({
         label: s.label,
         bg: s.bg,

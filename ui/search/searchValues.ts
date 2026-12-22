@@ -6,6 +6,7 @@ import type { ShellRoute } from "@/lib/routes";
 import { searchSnapshot, type SearchGroup, type SearchRow } from "@/lib/search";
 import { projectStatuses } from "@/lib/tasks";
 import type { Snapshot } from "@/server/snapshot";
+import { revealPlace } from "@/ui/places/placeValues";
 import type { SearchVals } from "@/ui/shell/types";
 import type { UiState } from "@/ui/shell/viewModel";
 
@@ -48,6 +49,10 @@ export function searchValues(s: Snapshot, ui: UiState, d: SearchDeps): SearchVie
     // A project note: the project's Notes tab, with the note open.
     else if (row.pid) d.openPage({ page: "project", projectId: row.pid, projectNotes: true, noteId: row.id });
     else d.openPage({ page: "notes", noteId: row.id });
+    const { projects, tasks } = d.getServer();
+    const projectId = row.kind === "Task" ? tasks[row.id]?.projectId : row.kind === "Project" ? row.id : row.pid;
+    const project = projects.find((p) => p.id === projectId);
+    if (project) revealPlace(d, project, "zt-project-" + project.id);
   };
 
   return {

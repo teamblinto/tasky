@@ -128,3 +128,23 @@ test("a comment and a field edit on an open task show in the other browser in un
     await Promise.all([owner.context.close(), member.context.close()]);
   }
 });
+
+test("opening a task from the header search shows its project in the sidebar", async ({ browser }, testInfo) => {
+  const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+  const { context, page } = await signedIn(browser, APP_URL, "demo-omar", "/projects/r4x8b3nf6a");
+  try {
+    // The Spaces section closed, on a page of no project.
+    await page.goto(`${APP_URL}/${SLUG}/dashboard`);
+    const row = page.locator("#zt-project-r4x8b3nf6a");
+    await expect(row).toBeVisible();
+    await page.getByRole("button", { name: "Spaces", exact: true }).click();
+    await expect(row).toHaveCount(0);
+    await page.setViewportSize({ width: 1440, height: 520 });
+    await page.getByRole("combobox").first().fill("cookie banner");
+    await page.locator("#search-result-0").click();
+    await expect(row).toBeInViewport({ ratio: 1 });
+    await expect(row).toHaveCSS("background-color", "rgb(241, 243, 245)");
+  } finally {
+    await context.close();
+  }
+});
