@@ -177,4 +177,13 @@ describe("latestReads", () => {
     expect([first(), second()]).toEqual([false, true]);
     expect(reads.keys()).toEqual(["t1", "t2"]);
   });
+
+  it("a forgotten read never counts again, even once the key is read anew", () => {
+    const reads = latestReads();
+    const old = reads.start("t1");
+    reads.forget("t1");
+    expect([reads.has("t1"), old()]).toEqual([false, false]);
+    const next = reads.start("t1");
+    expect([old(), next()]).toEqual([false, true]);
+  });
 });

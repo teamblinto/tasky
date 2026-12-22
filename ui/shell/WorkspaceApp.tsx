@@ -10,6 +10,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
 import { pathFromRoute, routeFromPath, sharedNoteFromUrl, splitWorkspacePath, workspaceUrl, type Page, type ShellRoute } from "@/lib/routes";
 import { isTypingTarget, isWidgetTarget } from "@/lib/shortcuts";
+import { shownNotes } from "@/lib/inbox";
 import { latestReads, liveQueue } from "@/lib/live";
 import { detailMutation, mergeDetail, type TaskDetail } from "@/lib/taskDetail";
 import { taskUiFromPrefs } from "@/lib/selectors/tasks";
@@ -279,6 +280,8 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   // ---- Live updates (architecture.md §6) ------------------------------
   useEffect(() => {
     const base = `/api/w/${encodeURIComponent(slug)}/snapshot`;
+    // Set when the stream opens: what happened before that never arrived.
+    let missed = false;
     const live = liveQueue({
       tab,
       busy: () => document.body.classList.contains("zt-sorting") || isTypingTarget(document.activeElement),
@@ -315,12 +318,14 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
             : what === "places"
               ? `${base}?only=places`
               : base;
+        let read = false;
         await store.reread(async () => {
           const res = await fetch(url, { cache: "no-store" });
           // Signed out or no longer a member: the page itself shows the no-access message.
           if (res.status === 401 || res.status === 403) window.location.reload();
           // Anything else: the next event or reconnect tries again.
           if (!res.ok) return null;
+          read = true;
           if (typeof what === "object") {
             const part = (await res.json()) as { tasks: Snapshot["tasks"]; missing: string[] };
             return (s) => mergeTasks(s, part.tasks, part.missing);
@@ -329,10 +334,18 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
           // A project that left the places takes its tasks with it.
           return (s) => (what === "places" ? dropHiddenTasks({ ...s, ...part }) : { ...s, ...part });
         });
-        // Events missed before a (re)connect may have been about a detail held or being read.
-        if (what === "snapshot") {
-          for (const id of new Set([...Object.keys(store.getView().server.details ?? {}), ...detailReads.keys()])) await loadDetail(id);
+        if (what !== "snapshot" || !read || !missed) return;
+        // The snapshot carries no details: read the open one again, and drop the rest so they load when next opened.
+        missed = false;
+        const { ui, server } = store.getView();
+        const talk = ui.page === "inbox" ? shownNotes(server).find((n) => n.id === ui.inboxId)?.taskId : null;
+        const open = new Set([ui.detailId, talk].filter((id): id is string => !!id));
+        for (const id of new Set([...Object.keys(server.details ?? {}), ...detailReads.keys()])) {
+          if (open.has(id)) continue;
+          detailReads.forget(id);
+          store.hydrate((s) => mergeDetail(s, { taskId: id, detail: null }));
         }
+        for (const id of open) await loadDetail(id);
       },
     });
     let source: EventSource;
@@ -340,7 +353,10 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     const connect = () => {
       source = new EventSource(`/api/events?ws=${encodeURIComponent(slug)}`);
       // Every (re)connect re-reads the snapshot: events missed meanwhile aren't replayed.
-      source.onopen = () => live.resync();
+      source.onopen = () => {
+        missed = true;
+        live.resync();
+      };
       source.onmessage = (message) => live.push(JSON.parse(message.data as string));
       source.onerror = () => {
         // CLOSED: the server refused the stream (e.g. 403). Re-read (which handles a lost workspace), then try again.

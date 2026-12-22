@@ -12,7 +12,7 @@
 // `run` events (the id is the run's) refetch nothing: they go to `run` at once,
 // busy or not, so an open run panel keeps updating while someone types.
 // Nothing publishes `run` yet: browsers learn it one release before the server.
-// A full snapshot carries no details, so the app reads those it holds again with it.
+// A snapshot carries no details: after a (re)connect the app reads the open one again itself.
 // While a drag or a focused field is active the refetch waits, then runs
 // when it ends. No DOM here: WorkspaceApp passes `busy` and `refetch`.
 
@@ -29,15 +29,19 @@ const PLACE_TYPES = new Set(["space", "folder", "project", "favorite"]);
  */
 export function latestReads() {
   const latest = new Map<string, number>();
+  // Never reused, so a read from before `forget` can't look newest again.
+  let n = 0;
   return {
     keys: () => [...latest.keys()],
     has: (key: string) => latest.has(key),
     /** Starts a read; the result says whether it is still the newest for `key`. */
     start(key: string) {
-      const n = (latest.get(key) ?? 0) + 1;
-      latest.set(key, n);
-      return () => latest.get(key) === n;
+      const mine = ++n;
+      latest.set(key, mine);
+      return () => latest.get(key) === mine;
     },
+    /** Drops a key: a read still running for it is no longer wanted. */
+    forget: (key: string) => void latest.delete(key),
   };
 }
 

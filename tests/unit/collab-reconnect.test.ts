@@ -6,7 +6,7 @@ const connect = vi.hoisted(() => vi.fn());
 vi.mock("@hocuspocus/provider", () => ({
   HocuspocusProvider: class {
     hasUnsyncedChanges = true;
-    configuration = { websocketProvider: { connect } };
+    connect = connect;
     destroy() {}
   },
 }));
