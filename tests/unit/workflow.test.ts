@@ -1,9 +1,12 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RUN_STATES, type UsageReport } from "../../lib/runner.ts";
 import { applyTemplate, BUILTIN_TEMPLATES } from "../../lib/statusEditor.ts";
 import { DEFAULT_STATUSES, normalizeStatusList } from "../../lib/tasks.ts";
-import { ACTIVE_STATES, addUsage, defaultStages, nextStage, WORKFLOW_SCHEMAS, type StageMode } from "../../lib/workflow.ts";
+import { ACTIVE_STATES, addUsage, defaultStages, nextStage, WORKFLOW_SCHEMAS, type StageMode, type WorkflowStage } from "../../lib/workflow.ts";
 import type { Snapshot } from "@/server/snapshot";
+import { StageLine } from "@/ui/places/StageSettings";
 import { loadWorkflow, openStatusEditor, sedDirty, statusEditorValues } from "@/ui/places/statusEditorValues";
 import type { UiState } from "@/ui/shell/viewModel";
 import { DEFAULT_TASK_UI, LIST_FILTERS } from "@/lib/selectors/tasks";
@@ -243,6 +246,15 @@ describe("status editor: workflow", () => {
       expect(WORKFLOW_SCHEMAS["workflow.save"].safeParse(e.sent[0].body).success).toBe(true);
       expect(e.mutate).not.toHaveBeenCalled();
     }
+  });
+
+  it("without a runner, a stage can't be set to AI, and says why", () => {
+    const stageLine = (aiOff: boolean) =>
+      renderToStaticMarkup(createElement(StageLine, { name: "Plan", aiOff, stage: { value: stage("progress") as WorkflowStage, canOpen: true, open: true, toggle: () => {}, set: () => {} } }));
+    expect(stageLine(true)).toMatch(/<option value="ai" disabled="">AI<\/option>/);
+    expect(stageLine(true)).toContain("Available once the AI runner is connected");
+    expect(stageLine(false)).toContain('<option value="ai">AI</option>');
+    expect(stageLine(false)).not.toContain("Available once the AI runner is connected");
   });
 
   it("with AI disabled, the Workflow template and a copy make AI stages manual and keep their instruction", async () => {

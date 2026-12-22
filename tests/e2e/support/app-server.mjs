@@ -10,9 +10,11 @@
 // Migrations and seeding here are harness setup; the app itself never
 // migrates at boot.
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { generateVAPIDKeys } from "web-push";
+import { RUNNER_TOKEN } from "./runner-token.mjs";
 
 const root = path.resolve(import.meta.dirname, "../../..");
 const mode = process.argv[2];
@@ -41,6 +43,10 @@ Object.assign(env, {
   GOOGLE_CLIENT_ID: "e2e-client-id",
   GOOGLE_CLIENT_SECRET: "e2e-client-secret",
 });
+// The AI runner is on for the test build only: the hash of the fixed token
+// tests/e2e/support/runner.ts plays the runner with. The token is public, so its
+// hash must never be configured anywhere else.
+env.RUNNER_TOKEN_HASH = test ? createHash("sha256").update(RUNNER_TOKEN).digest("hex") : "";
 // Push notifications: a new pair each run (tests/e2e/live/pwa.spec.ts).
 const vapid = generateVAPIDKeys();
 Object.assign(env, { VAPID_PUBLIC_KEY: vapid.publicKey, VAPID_PRIVATE_KEY: vapid.privateKey });

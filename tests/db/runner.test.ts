@@ -389,6 +389,8 @@ describe.skipIf(!hasDb)("claiming a run", () => {
       await save({ project: { dailyRunLimit: 2 } });
       expect(await run(id)).toMatchObject({ state: "queued", waitReason: null });
       expect(told("task")).toEqual([(await run(id)).taskId]);
+      // An open run panel reads the run again.
+      expect(told("run")).toEqual([id]);
       expect((await run(usage)).waitReason).toBe("usage_limit");
       expect((await claim())?.id).toBe(id);
     });

@@ -38,7 +38,9 @@ import { openRichTextToolbar, type MentionPerson } from "@/ui/editor/Editor";
 import type { TaskMenu, UiState } from "@/ui/shell/viewModel";
 import { pendingFiles, type PendingFile } from "@/ui/files";
 import { PRIORITY_COLORS } from "@/ui/palette";
+import type { RunSignals } from "@/lib/live";
 import { nextStage, type StageMode } from "@/lib/workflow";
+import { panelTarget } from "@/ui/runs/runValues";
 import type { DialogValues } from "./dialogValues";
 import type { TaskDeps } from "./taskValues";
 import { taskLogged, timerField } from "@/ui/time/timeValues";
@@ -50,6 +52,8 @@ type FieldName = Extract<TaskMenu, { type: "field" }>["field"];
 
 /** What the detail needs beyond the task screens' deps. */
 export type DetailDeps = TaskDeps & {
+  /** What the run panel needs beyond the snapshot and the detail. */
+  runs: { signals: RunSignals; confirmCancel: (go: () => void) => void };
   mutate: (m: Mutation<Snapshot>) => void;
   /** Runs `action`, or asks first when changes aren't saved (the guard). */
   confirmLeave: (action: () => void) => boolean;
@@ -698,8 +702,26 @@ export function detailValues(
     .filter((p): p is NonNullable<typeof p> => !!p)
     .map((p) => ({ uid: p.id, name: p.name, email: p.email, photo: p.image, status: "active" }));
 
+  // The run panel (ui/runs/RunPanel.tsx).
+  const aiStage = modes?.[task.status] === "ai";
+  const target = panelTarget({ topLevel: !task.parent, aiStage, status: task.status, run: task.run, runs: detail?.runs ?? null });
+  const run = target && {
+    ...target,
+    taskId: id,
+    aiStage,
+    cardRun: task.run,
+    stageName: fmt.status,
+    person: nameOf,
+    member: server.membership.role !== "guest",
+    runner: server.aiRunner,
+    prefs,
+    slug: d.workspaceSlug,
+    ...d.runs,
+  };
+
   const dt = {
     open: true as const,
+    run,
     editorKey: id,
     loaded: !!detail,
     readOnly: false,

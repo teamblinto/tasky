@@ -128,7 +128,8 @@ jobs:
       - run: pnpm build
       - name: Playwright
         run: pnpm test:e2e
-      - if: failure()
+      # Also on a green run: the screenshots are there to be looked at.
+      - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: playwright-report
@@ -136,3 +137,4 @@ jobs:
             playwright-report/
             test-results/
           retention-days: 7
+          if-no-files-found: ignore

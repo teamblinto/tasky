@@ -180,6 +180,19 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
       expect(await runs(DEV)).toEqual([["review", "queued"]]);
     });
 
+    // The person's own events are skipped, so this answer is all their page hears of the run it now asks about.
+    it("answers a status change, a new task and a move with the row and its new run", async () => {
+      await workflow(STORE);
+      const answered = async (name: string, body: { id: string }) => {
+        const result = (await ok(OWNER, name, body)) as unknown as { tasks: Task[] };
+        const [r] = await active(body.id);
+        expect(result.tasks.find((t) => t.id === body.id)?.run, name).toEqual({ id: r.id, state: "queued", wait: null, until: null });
+      };
+      await answered("task.update", { id: PLAN, patch: { status: "progress" } } as { id: string });
+      await answered("task.create", newTask());
+      await answered("task.move", { id: PLAN, projectId: STORE } as { id: string });
+    });
+
     it("3: leaving an AI stage cancels with its request, keeping the lease; the next AI stage starts", async () => {
       const id = await working(PLAN);
       const until = new Date(Date.now() + 60_000);
@@ -634,7 +647,9 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
       const { id, forAll } = await full();
       const res = await get(GUEST, id);
       expect([res.status, res.cache]).toEqual([200, "private, no-store"]);
-      expect(res.body).toEqual({ run: forAll });
+      // Without the error's words: a guest sees only that the run failed.
+      expect(res.body).toEqual({ run: { ...forAll, error: null } });
+      expect(JSON.stringify(res.body)).not.toContain("Lost");
     });
 
     it.each(["usage", "model", "instruction", "remote"])("leaves %s out for a guest", async (field) => {

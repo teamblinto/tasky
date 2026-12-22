@@ -11,7 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { pathFromRoute, routeFromPath, sharedNoteFromUrl, splitWorkspacePath, workspaceUrl, type Page, type ShellRoute } from "@/lib/routes";
 import { isTypingTarget, isWidgetTarget } from "@/lib/shortcuts";
 import { shownNotes } from "@/lib/inbox";
-import { latestReads, liveQueue } from "@/lib/live";
+import { latestReads, liveQueue, runSignals } from "@/lib/live";
 import { detailMutation, mergeDetail, type TaskDetail } from "@/lib/taskDetail";
 import { subtreeIds } from "@/lib/tasks";
 import { taskUiFromPrefs } from "@/lib/selectors/tasks";
@@ -263,17 +263,24 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     if (placeGone) store.setUi({ ...fullRoute({ page: "dashboard" }), menu: null });
   }, [placeGone, store]);
 
-  /** Reads a task's detail (lib/taskDetail.ts) into the store; a task that can't be opened leaves it. */
+  /**
+   * Reads a task's detail (lib/taskDetail.ts) into the store; a task that can't
+   * be opened leaves it. False when the server couldn't answer.
+   */
   const [detailReads] = useState(latestReads);
+  const [signals] = useState(runSignals);
   const loadDetail = useCallback(
     async (id: string) => {
       const newest = detailReads.start(id);
+      let read = true;
       await store.reread(async () => {
         const res = await fetch(`/api/w/${encodeURIComponent(slug)}/tasks/${encodeURIComponent(id)}`, { cache: "no-store" });
-        if (!res.ok && res.status !== 404) return null;
+        read = res.ok || res.status === 404;
+        if (!read) return null;
         const detail = res.ok ? ((await res.json()) as { detail: TaskDetail }).detail : null;
         return newest() ? (s) => mergeDetail(s, { taskId: id, detail }) : null;
       });
+      return read;
     },
     [slug, store, detailReads],
   );
@@ -285,8 +292,15 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     const base = `/api/w/${encodeURIComponent(slug)}/snapshot`;
     // Set when the stream opens: what happened before that never arrived.
     let missed = false;
+    /** Reads these details; the ones the server couldn't answer are left for another try. */
+    const readDetails = async (ids: Iterable<string>) => {
+      const left: string[] = [];
+      for (const id of ids) if (!(await loadDetail(id).catch(() => false))) left.push(id);
+      return left.length ? { details: left } : undefined;
+    };
     const live = liveQueue({
       tab,
+      run: signals.emit,
       busy: () => document.body.classList.contains("zt-sorting") || isTypingTarget(document.activeElement),
       refetch: async (what) => {
         // The Inbox isn't in the snapshot: read it on its own events and with every full snapshot.
@@ -295,8 +309,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         if (typeof what === "object" && "details" in what) {
           // Only details this tab holds or is reading (an open task): the rest load when opened.
           const held = what.details.filter((id) => detailReads.has(id) || store.getView().server.details?.[id]);
-          for (const id of held) await loadDetail(id);
-          return;
+          return readDetails(held);
         }
         if (typeof what === "object" && "notes" in what) {
           await store.reread(async () => {
@@ -326,7 +339,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
           const res = await fetch(url, { cache: "no-store" });
           // Signed out or no longer a member: the page itself shows the no-access message.
           if (res.status === 401 || res.status === 403) window.location.reload();
-          // Anything else: the next event or reconnect tries again.
+          // Anything else: tried again in a while (lib/live.ts).
           if (!res.ok) return null;
           read = true;
           if (typeof what === "object") {
@@ -337,7 +350,8 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
           // A project that left the places takes its tasks with it.
           return (s) => (what === "places" ? dropHiddenTasks({ ...s, ...part }) : { ...s, ...part });
         });
-        if (what !== "snapshot" || !read || !missed) return;
+        if (!read) return what;
+        if (what !== "snapshot" || !missed) return;
         // The snapshot carries no details: read the open one again, and drop the rest so they load when next opened.
         missed = false;
         const { ui, server } = store.getView();
@@ -348,7 +362,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
           detailReads.forget(id);
           store.hydrate((s) => mergeDetail(s, { taskId: id, detail: null }));
         }
-        for (const id of open) await loadDetail(id);
+        return readDetails(open);
       },
     });
     let source: EventSource;
@@ -359,6 +373,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       source.onopen = () => {
         missed = true;
         live.resync();
+        signals.emit(null);
       };
       source.onmessage = (message) => live.push(JSON.parse(message.data as string));
       source.onerror = () => {
@@ -380,7 +395,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       clearTimeout(retry);
       live.stop();
     };
-  }, [slug, store, tab, loadDetail, loadInbox, detailReads]);
+  }, [slug, store, tab, loadDetail, loadInbox, detailReads, signals]);
 
   // Opening the workspace: "/" comes back to it next time (a POST, never a GET side effect).
   // Bookkeeping only: a failure here never shows the SyncNotice.
@@ -684,7 +699,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   );
   const files = useMemo<FileDeps>(() => ({ upload: (target, body, name) => uploadFile(slug, tab, target, body, name), reloadDetail: loadDetail }), [slug, tab, loadDetail]);
   // A change that would cancel Claude's work, waiting for the person's answer.
-  const [moveAsk, setMoveAsk] = useState<{ go: () => void } | null>(null);
+  const [moveAsk, setMoveAsk] = useState<{ go: () => void; cancelOnly?: boolean } | null>(null);
   const closeMoveAsk = useCallback(() => setMoveAsk(null), []);
   const acts = useMemo(() => taskActs(() => store.getView().server, mutateTask, (go) => setMoveAsk({ go })), [store, mutateTask]);
   const [drafts] = useState(() =>
@@ -734,8 +749,9 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         setTaskLinks: (id, links) => void store.mutate(detailMutation(store.getView().server.me.id, "task.setLinks", { id, links })),
         openTask,
         files,
+        runs: { signals, confirmCancel: (go) => setMoveAsk({ go, cancelOnly: true }) },
       }),
-    [view.server, ui, acts, store, taskAnchor, drag, refs, slug, confirmLeave, openPage, unsavedApi, drafts, openTask, files],
+    [view.server, ui, acts, store, taskAnchor, drag, refs, slug, confirmLeave, openPage, unsavedApi, drafts, openTask, files, signals],
   );
   // ---- Notes (Phase 8) ---------------------------------------------------
   const [noteAnchor, setNoteAnchor] = useState<HTMLElement | null>(null);
@@ -1136,6 +1152,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       </ErrorBoundary>
       {moveAsk && (
         <MoveConfirm
+          cancelOnly={moveAsk.cancelOnly}
           onConfirm={() => {
             closeMoveAsk();
             moveAsk.go();

@@ -3390,3 +3390,25 @@ button:disabled {
     padding-right: 10px !important;
   }
 }
+
+/* The run panel (ui/runs): its buttons in a row, stacked on phones, where its targets are 44 px. */
+.zt-run-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+@media (max-width: 767px) {
+  .zt-run-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .zt-task-detail .zt-run-btn,
+  .zt-run-confirm {
+    min-height: 44px;
+  }
+  .zt-task-detail .zt-run-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
