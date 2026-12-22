@@ -214,6 +214,8 @@ export function applyTaskPatch(s: S, a: TaskArgs<"task.update">, today = todayIs
   // An unknown status is undone (a board drop on My Tasks), TM:1335-1343.
   if (a.patch.status !== undefined && !projectStatuses(statusPlaces(s), before.projectId).some((x) => x.id === a.patch.status)) after.status = before.status;
   after = syncTaskEstimate(withOutOfSprint(after, before, s.sprints), before);
+  // A run belongs to the status it ran in; don't flash it on the new one.
+  if (after.status !== before.status) delete after.run;
   const changed = before.status !== "done" && after.status === "done" ? complete(s, before, after, a.copyId, today) : { [a.id]: after };
   return withTasks(s, { ...s.tasks, ...changed });
 }

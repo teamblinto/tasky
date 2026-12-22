@@ -3,6 +3,7 @@
 // R3 id conflict (409 → regenerate the id, retry once).
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { httpTransport, Store, type Mutation, type SendResult, type Transport } from "@/lib/store";
+import { applyTaskPatch } from "@/lib/taskMutations";
 
 type S = { names: Record<string, string> };
 type Call = { name: string; args: Record<string, unknown>; resolve: (r: SendResult) => void };
@@ -374,5 +375,21 @@ describe("httpTransport", () => {
     vi.stubGlobal("navigator", { onLine });
     vi.stubGlobal("fetch", async () => Promise.reject(new TypeError("Failed to fetch")));
     expect(await httpTransport("w", "t")("task.create", {}, "1")).toEqual({ ok: false, status: 0, error });
+  });
+});
+
+describe("a task's run state", () => {
+  type S = Parameters<typeof applyTaskPatch>[0];
+  const run = { id: "r1", state: "running", wait: null, until: null };
+  const s = { tasks: { t1: { id: "t1", projectId: "p1", parent: "", name: "A", status: "todo", estimate: {}, repeat: null, sprintId: "", outOfSprint: "", run } }, projects: [], spaces: [], folders: [], workspace: { statuses: null }, sprints: [], projectStats: {} } as unknown as S;
+  const patch = (p: Record<string, unknown>) => applyTaskPatch(s, { id: "t1", patch: p } as Parameters<typeof applyTaskPatch>[1]).tasks.t1;
+
+  it("goes when the status changes, so an old state doesn't flash", () => {
+    expect("run" in patch({ status: "progress" })).toBe(false);
+  });
+  it("stays on any other change, a refused status included", () => {
+    expect(patch({ name: "B" }).run).toEqual(run);
+    expect(patch({ status: "todo" }).run).toEqual(run);
+    expect(patch({ status: "nope" }).run).toEqual(run);
   });
 });

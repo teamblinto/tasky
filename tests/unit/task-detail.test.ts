@@ -31,6 +31,14 @@ describe("the next-status arrow (`jl`)", () => {
     ["done", null],
     ["gone", null],
   ] as const)("%s → %s", (from, to) => expect(nextStatus(list, from)).toBe(to));
+  // With stage modes (a project with a workflow) the arrow skips what is off the path.
+  it.each([
+    ["todo", "progress"],
+    ["review", "done"],
+    ["blocked", "todo"],
+    ["done", null],
+    ["gone", null],
+  ] as const)("in a workflow, %s → %s", (from, to) => expect(nextStatus(list, from, { blocked: "off_path" })).toBe(to));
 });
 
 describe("text drafts (drafts.js commitText)", () => {

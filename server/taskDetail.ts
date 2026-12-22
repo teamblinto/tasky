@@ -1,12 +1,13 @@
 // The task detail read (lib/taskDetail.ts TaskDetail): the lazy task fields,
 // comments with their likes and files, the task's attachments (metadata
-// only), the newest 200 history lines, logged time and the subtask flags. Null for a task the caller can't open, so the route
+// only), the newest 200 history lines, logged time, the newest 50 AI runs and the subtask flags. Null for a task the caller can't open, so the route
 // answers 404 and never confirms the id (security.md §6.5). Read-only.
 import { and, asc, desc, eq, getTableColumns, inArray, isNull, sql } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { pmDaysOf } from "../lib/estimates.ts";
-import { MAX_TASK_ACTIVITY, type DetailFile, type DetailRun, type TaskDetail } from "../lib/taskDetail.ts";
+import type { RunState } from "../lib/runner.ts";
+import { MAX_TASK_ACTIVITY, MAX_TASK_RUNS, type DetailFile, type DetailRun, type TaskDetail } from "../lib/taskDetail.ts";
 import { canTask, loadAccessData, type MemberCtx } from "./policy.ts";
 
 type Db = Pick<ReturnType<typeof getDb>, "select">;
@@ -90,6 +91,13 @@ export async function loadTaskDetail(db: Db = getDb(), ctx: MemberCtx, taskId: s
     .where(eq(schema.taskFollowers.taskId, t.id))
     .orderBy(asc(schema.taskFollowers.createdAt));
 
+  const runs = await db
+    .select({ id: schema.aiRuns.id, statusId: schema.aiRuns.statusId, state: schema.aiRuns.state, startedBy: schema.aiRuns.startedBy, createdAt: schema.aiRuns.createdAt })
+    .from(schema.aiRuns)
+    .where(eq(schema.aiRuns.taskId, t.id))
+    .orderBy(desc(schema.aiRuns.createdAt))
+    .limit(MAX_TASK_RUNS);
+
   return {
     id: t.id,
     desc: t.descHtml,
@@ -115,5 +123,6 @@ export async function loadTaskDetail(db: Db = getDb(), ctx: MemberCtx, taskId: s
     activity: activity.map((a) => ({ id: a.id, actor: a.actorId ?? "", type: a.type, from: a.from, to: a.to, sub: a.subId ?? "", at: ms(a.at), ...runOf(a) })),
     subFlags: Object.fromEntries(kids.map((k) => [k.id, { desc: !!k.desc, links: !!k.links }])),
     followers: followers.map((f) => f.userId),
+    runs: runs.map((r) => ({ id: r.id, statusId: r.statusId, state: r.state as RunState, startedBy: r.startedBy ?? "", createdAt: ms(r.createdAt) })),
   };
 }
