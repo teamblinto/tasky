@@ -38,6 +38,7 @@ import { openRichTextToolbar, type MentionPerson } from "@/ui/editor/Editor";
 import type { TaskMenu, UiState } from "@/ui/shell/viewModel";
 import { pendingFiles, type PendingFile } from "@/ui/files";
 import { PRIORITY_COLORS } from "@/ui/palette";
+import { nextStage, type StageMode } from "@/lib/workflow";
 import type { DialogValues } from "./dialogValues";
 import type { TaskDeps } from "./taskValues";
 import { taskLogged, timerField } from "@/ui/time/timeValues";
@@ -67,9 +68,14 @@ export type DraftSource = { dirty: () => boolean; save: () => unknown; discard: 
 /** Fields edited as drafts; the description is collaborative (Phase 8). */
 export type TextField = "name" | "blockNote";
 
-/** The status a task moves to with the arrow (`jl`, TMB:2651-2657): the next in the list; Blocked → To Do; none after Complete. */
-export function nextStatus(list: { id: string }[], status: string): string | null {
+/**
+ * The status a task moves to with the arrow (`jl`, TMB:2651-2657): the next in
+ * the list; Blocked → To Do; none after Complete. With `modes` (a project with
+ * a workflow) the next stage on the path.
+ */
+export function nextStatus(list: { id: string }[], status: string, modes?: Record<string, StageMode>): string | null {
   if (status === "blocked") return "todo";
+  if (modes) return nextStage(list, modes, status);
   if (status === "done") return null;
   const i = list.findIndex((s) => s.id === status);
   return i >= 0 && list[i + 1] ? list[i + 1].id : null;
@@ -268,7 +274,8 @@ export function detailValues(
   const pageProject = ui.page === "project" ? server.projects.find((p) => p.id === ui.projectId) : undefined;
   const chips = ctx.statusList(task.projectId);
   const chip = chips.find((s) => s.id === task.status) ?? { id: task.status, label: "Previous status", bg: "#F3F4F6", fg: "#374151", color: "#9CA3AF" };
-  const next = nextStatus(chips, task.status);
+  const modes = project?.workflow?.enabled ? project.workflow.stages : undefined;
+  const next = nextStatus(chips, task.status, modes);
   const circles = ctx.circles(chips);
   const overdue = task.status !== "done" && !!task.due && task.due < d.today;
   const assignee = ctx.person(task.assignee || me);
@@ -747,7 +754,7 @@ export function detailValues(
     nextLabel: next ? "Move to " + ((chips.find((s) => s.id === next) ?? ctx.statusList().find((s) => s.id === next))?.label ?? "") : "",
     nextStatus: (e: MouseEvent) => {
       stop(e);
-      const n = nextStatus(ctx.statusList(task.projectId), d.getServer().tasks[id]?.status ?? "");
+      const n = nextStatus(ctx.statusList(task.projectId), d.getServer().tasks[id]?.status ?? "", modes);
       if (n) d.acts.setStatus(id, n);
       closeMenu();
     },

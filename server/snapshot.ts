@@ -3,7 +3,7 @@
 // slices; each later phase adds its own. Personal fields (prefs, profile,
 // timer, email) are the caller's own; guests get no one's email
 // (security.md F2, SEC-2).
-import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { asStatusList, taskFromRow, type SprintRecord, type Status, type Task } from "../lib/tasks.ts";
@@ -12,11 +12,14 @@ import type { InboxNote } from "../lib/inbox.ts";
 import type { WorkSchedule } from "../lib/estimates.ts";
 import type { NoteView } from "../lib/notes.ts";
 import type { TimeSlice } from "../lib/timeEntries.ts";
+import type { UsageWindow } from "../lib/runner.ts";
+import type { AiRunner, StageMode, TaskRun } from "../lib/workflow.ts";
 import { loadTime } from "./time.ts";
 import { fileUrl, normalizeEmail, personalOf, wsSettingsOf, type WsSettings } from "../lib/settings.ts";
 import { canAccessProject, canSeePlace, loadAccessData, type AccessRow, type MemberCtx, type Role } from "./policy.ts";
 import type { Sprint } from "../lib/sprints.ts";
 import { pushKey } from "./push.ts";
+import { runnerConfigured } from "./runnerConfig.ts";
 import { loadLeave, loadSprints, sprintTimeFor } from "./sprints.ts";
 
 /** An active person. `name`, `title` and `image` are their own Profile settings over the account's. */
@@ -44,10 +47,13 @@ export type Snapshot = {
   canCreateWorkspace: boolean;
   /** This deployment's public VAPID key; null while push isn't set up (server/push.ts). */
   pushKey: string | null;
+  /** The AI runner; null while none is set up (server/runnerConfig.ts) and for guests. */
+  aiRunner: AiRunner | null;
   people: PersonView[];
   spaces: { id: string; name: string; position: number; statuses: Status[] | null }[];
   folders: { id: string; spaceId: string; name: string; position: number; statuses: Status[] | null }[];
-  projects: { id: string; spaceId: string; folderId: string | null; name: string; position: number; statuses: Status[] | null }[];
+  /** `workflow`: null when the project never had one. `stages` lists only modes other than manual, never instructions. */
+  projects: { id: string; spaceId: string; folderId: string | null; name: string; position: number; statuses: Status[] | null; workflow: { enabled: boolean; stages: Record<string, StageMode> } | null }[];
   /**
    * Share lists. Owners and managers: every active person's entries on the
    * places they see (the Share dialog). Members and guests: their own only.
@@ -113,6 +119,7 @@ export const TASK_COLUMNS = {
   completedAt: schema.tasks.completedAt,
   pmEstimate: schema.tasks.pmEstimate,
   pmEstimateDays: schema.tasks.pmEstimateDays,
+  run: sql<TaskRun | null>`(select case when r.state <> 'succeeded' then jsonb_build_object('id', r.id, 'state', r.state, 'wait', case when r.state = 'queued' then r.wait_reason end, 'until', case when r.state = 'queued' and r.wait_reason is not null then r.next_at end) end from ${schema.aiRuns} r where r.task_id = ${schema.tasks}.id and r.status_id = ${schema.tasks}.status order by r.created_at desc limit 1)`,
 };
 
 /** Live tasks of `projectIds` (optionally only `ids`), keyed by id. The caller passes visible projects only. */
@@ -197,6 +204,29 @@ export function taskSettings(settings: unknown): Snapshot["settings"] {
   return { defPrio: typeof s.defPrio === "string" ? s.defPrio : "Normal", depts, subtaskLevels: typeof s.subtaskLevels === "number" ? s.subtaskLevels : null, work };
 }
 
+/** Snapshot.projects[].workflow of the projects in `ids` that have one. The caller passes visible projects only. */
+async function loadStageModes(db: Pick<ReturnType<typeof getDb>, "select">, ids: string[]) {
+  const out = new Map<string, NonNullable<Snapshot["projects"][number]["workflow"]>>();
+  if (!ids.length) return out;
+  const rows = await db
+    .select({ id: schema.projectWorkflows.projectId, enabled: schema.projectWorkflows.enabled, statusId: schema.workflowStages.statusId, mode: schema.workflowStages.mode })
+    .from(schema.projectWorkflows)
+    .leftJoin(schema.workflowStages, and(eq(schema.workflowStages.projectId, schema.projectWorkflows.projectId), ne(schema.workflowStages.mode, "manual")))
+    .where(inArray(schema.projectWorkflows.projectId, ids));
+  for (const r of rows) {
+    const w = out.get(r.id) ?? { enabled: r.enabled, stages: {} };
+    if (r.statusId) w.stages[r.statusId] = r.mode as StageMode;
+    out.set(r.id, w);
+  }
+  return out;
+}
+
+async function loadAiRunner(db: Pick<ReturnType<typeof getDb>, "select">): Promise<AiRunner> {
+  const [r] = await db.select().from(schema.aiRunnerStatus);
+  if (!r) return { state: "offline", until: null, usage: [] };
+  return { state: r.state as AiRunner["state"], until: r.pausedUntil?.toISOString() ?? null, usage: r.usage as UsageWindow[] };
+}
+
 /** `tasks: false` leaves the task slice empty (the places refetch, which never needs it); `notes: false` the notes. */
 export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?: boolean; notes?: boolean } = {}): Promise<Snapshot> {
   const [ws] = await db.select().from(schema.workspaces).where(eq(schema.workspaces.id, ctx.workspaceId)).limit(1);
@@ -216,6 +246,7 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?
   const visible = new Set(places.filter((p) => sees("project", p.id)).map((p) => p.id));
   const placeOf = new Map(places.map((p) => [p.id, p]));
 
+  const workflows = await loadStageModes(db, [...visible]);
   // folderId comes from loadAccessData: null when its folder is gone.
   const projects = (
     await db
@@ -225,7 +256,7 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?
       .orderBy(asc(schema.projects.position), asc(schema.projects.createdAt))
   )
     .filter((p) => visible.has(p.id))
-    .map((p) => ({ id: p.id, spaceId: p.spaceId, folderId: placeOf.get(p.id)!.folderId, name: p.name, position: p.position, statuses: asStatusList(p.statuses) }));
+    .map((p) => ({ id: p.id, spaceId: p.spaceId, folderId: placeOf.get(p.id)!.folderId, name: p.name, position: p.position, statuses: asStatusList(p.statuses), workflow: workflows.get(p.id) ?? null }));
   const spaces = (
     await db
       .select({ id: schema.spaces.id, name: schema.spaces.name, position: schema.spaces.position, statuses: schema.spaces.statuses })
@@ -369,6 +400,7 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?
     myWorkspaces: mineAll.map((w) => ({ slug: w.slug, name: companyOf(w.settings) || w.name, role: w.role, logo: fileUrl(wsSettingsOf(w.settings).coLogo) })),
     canCreateWorkspace: !!creator,
     pushKey: pushKey(),
+    aiRunner: ctx.role !== "guest" && runnerConfigured() ? await loadAiRunner(db) : null,
     people,
     spaces,
     folders,

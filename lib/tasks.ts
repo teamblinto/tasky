@@ -5,6 +5,7 @@
 // Prototype: model/statuses.js, model/defaults.js, model/folders.js,
 // model/links.js, model/sprints.js, TM.setState (TaskyModel.js:717-1000).
 import { pmDaysOf } from "./estimates.ts";
+import type { TaskRun } from "./workflow.ts";
 
 /** A task as the client store holds it. Empty values are "" as in the prototype's state. */
 export type Task = {
@@ -36,6 +37,8 @@ export type Task = {
   pmEstimate?: string;
   /** Its days (ISO date → working minutes) when the manager split it; else all on the due date. */
   pmEstimateDays?: Record<string, number>;
+  /** The newest AI run of its current status, unless that one succeeded (`ai_runs`). */
+  run?: TaskRun;
 };
 
 export type SprintRecord = { id: string; out: boolean; status: string };
@@ -281,6 +284,7 @@ export type TaskRow = {
   completedAt: string | null;
   pmEstimate?: string | null;
   pmEstimateDays?: unknown;
+  run?: TaskRun | null;
 };
 
 export function taskFromRow(r: TaskRow): Task {
@@ -307,5 +311,7 @@ export function taskFromRow(r: TaskRow): Task {
     completedAt: r.completedAt ?? "",
     ...(r.pmEstimate ? { pmEstimate: r.pmEstimate } : {}),
     ...(r.pmEstimate && pmDaysOf(r.pmEstimateDays) ? { pmEstimateDays: pmDaysOf(r.pmEstimateDays) } : {}),
+    // Postgres writes the time in jsonb with its own offset.
+    ...(r.run ? { run: { ...r.run, until: r.run.until && new Date(r.run.until).toISOString() } } : {}),
   };
 }

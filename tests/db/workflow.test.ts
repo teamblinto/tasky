@@ -12,6 +12,8 @@ import { createId } from "@/lib/ids";
 import { DEFAULT_STATUSES } from "@/lib/tasks";
 import { defaultStages, type Workflow } from "@/lib/workflow";
 import type { Routed } from "@/server/events";
+import type { Snapshot } from "@/server/snapshot";
+import type { TaskDetail } from "@/lib/taskDetail";
 
 const hasDb = !!process.env.DATABASE_URL;
 if (!hasDb && process.env.REQUIRE_DB === "1") throw new Error("REQUIRE_DB=1 but DATABASE_URL is not set");
@@ -28,6 +30,9 @@ const { getAuth } = await import("@/server/auth");
 const { setPublisher } = await import("@/server/events");
 const mutationRoute = await import("@/app/api/w/[ws]/m/[name]/route");
 const workflowRoute = await import("@/app/api/w/[ws]/projects/[id]/workflow/route");
+const snapshotRoute = await import("@/app/api/w/[ws]/snapshot/route");
+const taskRoute = await import("@/app/api/w/[ws]/tasks/[id]/route");
+const tasksRoute = await import("@/app/api/w/[ws]/tasks/route");
 
 const db = () => getDb();
 const WEBSITE = "r4x8b3nf6a";
@@ -369,5 +374,95 @@ describe.skipIf(!hasDb)("workflow.save and the workflow read", () => {
     await db().update(schema.tasks).set({ status: "elsewhere" }).where(eq(schema.tasks.id, other.id));
     expect((await save()).status).toBe(200);
     expect((await task(other.id)).status).toBe("elsewhere");
+  });
+
+  const get = async <T,>(who: string, route: { GET: (r: Request, c: never) => Promise<Response> }, path: string, params: Record<string, string> = {}) => {
+    const res = await route.GET(new Request(`${ORIGIN}/api/w/${SLUG}/${path}`, { headers: { cookie: cookies[who] } }), { params: Promise.resolve({ ws: SLUG, ...params }) } as never);
+    return { status: res.status, text: await res.clone().text(), body: (await res.json()) as T };
+  };
+  const snapshot = (who: string, query = "") => get<Snapshot>(who, snapshotRoute, `snapshot${query}`);
+  const detail = (who: string, id = PLAN) => get<{ detail?: TaskDetail }>(who, taskRoute, `tasks/${id}`, { id });
+  const websiteOf = (s: Snapshot) => s.projects.find((p) => p.id === WEBSITE)!;
+  const runnerOn = () => (process.env.RUNNER_TOKEN_HASH = "a".repeat(64));
+  const secretStages = () => stages(true).map((s) => ({ ...s, instruction: s.mode === "manual" ? "" : "Secret step" }));
+
+  it("sends stage modes but never instructions; a project without a workflow gets null", async () => {
+    const before = (await snapshot(OWNER)).body;
+    expect(before.projects.map((p) => p.workflow)).toEqual(before.projects.map(() => null));
+    expect(before.aiRunner).toBeNull();
+    runnerOn();
+    expect((await save({ stages: secretStages() })).status).toBe(200);
+    for (const who of [OWNER, MANAGER, MEMBER, GUEST]) {
+      const s = await snapshot(who);
+      expect(websiteOf(s.body).workflow).toEqual({ enabled: true, stages: { plan: "ai", progress: "ai", review: "ai", blocked: "off_path" } });
+      expect(s.text).not.toContain("Secret");
+      const places = await snapshot(who, "?only=places");
+      expect(websiteOf(places.body).workflow).toEqual(websiteOf(s.body).workflow);
+      expect(places.text).not.toContain("Secret");
+    }
+    await save({ enabled: false, stages: stages(true).map((s) => ({ ...s, mode: "manual" as const })) });
+    expect(websiteOf((await snapshot(OWNER)).body).workflow).toEqual({ enabled: false, stages: {} });
+  });
+
+  it("reports the runner: offline until it reports, null for guests and without a runner", async () => {
+    runnerOn();
+    expect((await snapshot(MEMBER)).body.aiRunner).toEqual({ state: "offline", until: null, usage: [] });
+    const usage = [{ window: "five_hour", percent: 90, resetsAt: "2030-01-01T14:00:00.000Z" }];
+    await db().insert(schema.aiRunnerStatus).values({ lastSeen: new Date(), state: "limit", usage, pausedUntil: new Date("2030-01-01T14:00:00Z") });
+    try {
+      expect((await snapshot(MEMBER)).body.aiRunner).toEqual({ state: "limit", until: "2030-01-01T14:00:00.000Z", usage });
+      expect((await snapshot(GUEST)).body.aiRunner).toBeNull();
+      delete process.env.RUNNER_TOKEN_HASH;
+      expect((await snapshot(OWNER)).body.aiRunner).toBeNull();
+    } finally {
+      await db().delete(schema.aiRunnerStatus);
+    }
+  });
+
+  it("gives a task the newest run of its current stage only, and no key once that one succeeded", async () => {
+    const run = async () => (await snapshot(OWNER)).body.tasks[PLAN].run;
+    const at = (m: number) => new Date(Date.UTC(2030, 0, 1, 0, m));
+    await db().update(schema.tasks).set({ status: "progress" }).where(eq(schema.tasks.id, PLAN));
+    await addRun({ statusId: "review", createdAt: at(9) });
+    expect(Object.keys((await snapshot(OWNER)).body.tasks[PLAN])).not.toContain("run");
+    await db().delete(schema.aiRuns);
+    await addRun({ state: "failed", createdAt: at(1) });
+    const queued = await addRun({ state: "queued", waitReason: "retry", nextAt: at(30), createdAt: at(2) });
+    expect(await run()).toEqual({ id: queued, state: "queued", wait: "retry", until: at(30).toISOString() });
+    const byIds = await get<{ tasks: Snapshot["tasks"] }>(OWNER, tasksRoute, `tasks?ids=${PLAN}`);
+    expect(byIds.body.tasks[PLAN].run?.id).toBe(queued);
+    // Cancelling leaves wait_reason on the row; only a queued run is waiting.
+    await db().update(schema.aiRuns).set({ state: "canceled" }).where(eq(schema.aiRuns.id, queued));
+    expect(await run()).toEqual({ id: queued, state: "canceled", wait: null, until: null });
+    await db().update(schema.aiRuns).set({ state: "running", waitReason: null }).where(eq(schema.aiRuns.id, queued));
+    expect(await run()).toEqual({ id: queued, state: "running", wait: null, until: null });
+    await db().update(schema.aiRuns).set({ state: "succeeded" }).where(eq(schema.aiRuns.id, queued));
+    expect(await run()).toBeUndefined();
+  });
+
+  it("lists a task's runs newest first, at most 50", async () => {
+    expect((await detail(OWNER)).body.detail!.runs).toEqual([]);
+    const ids: string[] = [];
+    for (let i = 0; i < 51; i++) ids.push(await addRun({ state: "canceled", createdAt: new Date(Date.UTC(2030, 0, 1, 0, i)) }));
+    const runs = (await detail(GUEST)).body.detail!.runs;
+    expect(runs).toHaveLength(50);
+    expect(runs[0]).toEqual({ id: ids[50], statusId: "progress", state: "canceled", startedBy: OWNER, createdAt: Date.UTC(2030, 0, 1, 0, 50) });
+    expect(runs.at(-1)!.id).toBe(ids[1]);
+  });
+
+  it("sends nothing of a project's workflow or runs to people who can't open it", async () => {
+    runnerOn();
+    await save({ stages: secretStages() });
+    const run = await addRun();
+    await db().insert(schema.placeAccess).values({ workspaceId: SEED_WORKSPACE_ID, placeType: "project", placeId: WEBSITE, userId: MEMBER, kind: "revoke" });
+    await db().delete(schema.placeAccess).where(and(eq(schema.placeAccess.placeId, WEBSITE), eq(schema.placeAccess.userId, GUEST)));
+    for (const who of [MEMBER, GUEST]) {
+      const s = await snapshot(who);
+      expect(s.body.projects.some((p) => p.id === WEBSITE)).toBe(false);
+      expect(s.body.projects.filter((p) => p.workflow)).toEqual([]);
+      expect(s.text).not.toContain(run);
+      expect((await get<{ tasks: Snapshot["tasks"] }>(who, tasksRoute, `tasks?ids=${PLAN}`)).body.tasks).toEqual({});
+      expect((await detail(who)).status).toBe(404);
+    }
   });
 });

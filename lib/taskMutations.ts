@@ -214,6 +214,8 @@ export function applyTaskPatch(s: S, a: TaskArgs<"task.update">, today = todayIs
   // An unknown status is undone (a board drop on My Tasks), TM:1335-1343.
   if (a.patch.status !== undefined && !projectStatuses(statusPlaces(s), before.projectId).some((x) => x.id === a.patch.status)) after.status = before.status;
   after = syncTaskEstimate(withOutOfSprint(after, before, s.sprints), before);
+  // A run belongs to the status it ran in; don't flash it on the new one.
+  if (after.status !== before.status) delete after.run;
   const changed = before.status !== "done" && after.status === "done" ? complete(s, before, after, a.copyId, today) : { [a.id]: after };
   return withTasks(s, { ...s.tasks, ...changed });
 }
@@ -256,6 +258,7 @@ export const TASK_APPLY: { [N in TaskMutationName]: (s: S, a: TaskArgs<N>) => S 
     for (const id of subtreeIds(s.tasks, a.id)) {
       const x = tasks[id];
       tasks[id] = { ...x, projectId: a.projectId, parent: id === a.id ? "" : x.parent, status: statusForPlacement(x.status, list) };
+      delete tasks[id].run; // a move cancels the run
     }
     return { ...s, tasks, projectStats: recount(s, tasks) };
   },
@@ -297,6 +300,7 @@ export const TASK_APPLY: { [N in TaskMutationName]: (s: S, a: TaskArgs<N>) => S 
     for (const t of Object.values(next.tasks)) {
       if (!projectStatuses(places, t.projectId).some((x) => x.id === t.status)) {
         tasks[t.id] = { ...t, status: "todo" };
+        delete tasks[t.id].run;
         changed = true;
       }
     }

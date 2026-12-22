@@ -112,7 +112,7 @@ export const PLACE_APPLY: { [N in PlaceMutationName]: (s: S, a: PlaceArgs<N>) =>
       ? s
       : {
           ...s,
-          projects: [...s.projects, { id: a.id, spaceId: a.spaceId, folderId: a.folderId, name: a.name, position: nextPos(s.projects.filter((p) => p.spaceId === a.spaceId)), statuses: null }],
+          projects: [...s.projects, { id: a.id, spaceId: a.spaceId, folderId: a.folderId, name: a.name, position: nextPos(s.projects.filter((p) => p.spaceId === a.spaceId)), statuses: null, workflow: null }],
           projectStats: { ...s.projectStats, [a.id]: { tasks: 0, notes: 0 } },
         },
   "project.rename": (s, a) => ({ ...s, projects: s.projects.map((p) => (p.id === a.id ? { ...p, name: a.name } : p)) }),

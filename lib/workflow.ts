@@ -2,7 +2,7 @@
 // them, which stage comes next, and the default stages of the "Workflow"
 // status template. Pure; docs/ai-workflow-implementation-plan.md.
 import { z } from "zod";
-import { RUN_STATES, type RunState } from "./runner.ts";
+import { RUN_STATES, type RunState, type UsageWindow } from "./runner.ts";
 import { statusSchema } from "./taskMutations.ts";
 import type { Status } from "./tasks.ts";
 
@@ -21,6 +21,9 @@ export type Workflow = { enabled: boolean; project: WorkflowProject; stages: Wor
 export const ACTIVE_STATES: readonly RunState[] = RUN_STATES.slice(0, 5);
 /** `until`: when a waiting run is tried again, set with `wait`. */
 export type TaskRun = { id: string; state: RunState; wait: "usage_limit" | "daily_limit" | "retry" | null; until: string | null };
+
+/** The runner as the snapshot reports it; `until` is when a usage limit lifts. */
+export type AiRunner = { state: "ok" | "offline" | "login" | "limit"; until: string | null; usage: UsageWindow[] };
 
 const instruction = z.string().max(20_000);
 const model = z.enum(MODELS).nullable();
@@ -87,7 +90,7 @@ export function defaultStages(list: readonly Status[], aiReady: boolean): Workfl
 }
 
 /** The first status after `from` that isn't off the path; null after Complete, and when `from` is unknown or off the path. */
-export function nextStage(list: readonly Status[], modes: Record<string, StageMode>, from: string): string | null {
+export function nextStage(list: readonly { id: string }[], modes: Record<string, StageMode>, from: string): string | null {
   const at = list.findIndex((s) => s.id === from);
   if (at < 0 || from === "done" || modes[from] === "off_path") return null;
   return list.slice(at + 1).find((s) => modes[s.id] !== "off_path")?.id ?? null;

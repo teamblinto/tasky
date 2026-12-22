@@ -377,9 +377,12 @@ All tables have `created_at timestamptz default now()`. "ws" means `workspace_id
 - **all visible, non-deleted tasks**, without `desc_*`, with comment and attachment counts. Client-side search and the cross-task views need them, as the prototype has them;
 - sprints (without `done_stats` for non-owners, [security.md F21](security.md#7-findings));
 - my personal notes and the visible project notes, with `body_html` for cards and search, but not `body_ydoc`;
-- my inbox (bounded: newest 200 plus all unread, as `DemoStore.js:162-170`).
+- my inbox (bounded: newest 200 plus all unread, as `DemoStore.js:162-170`);
+- per visible project, `workflow`: whether it is on and the stages that aren't manual, never instructions;
+- per task, `run`: the newest AI run of its current status, unless that one succeeded;
+- `aiRunner`: the runner's state and Claude's usage; null with no runner set up and for guests.
 
-**Lazy reads:** `GET /tasks/:id` (with description html, links, followers), `/tasks/:id/comments`, `/tasks/:id/activity`, `/tasks/:id/files`, `/time-entries?from&to&user`, `/trash`, `/imports`, and per-entity reads for invalidation refetches (`/tasks/:id`, `/notes/:id`, `/projects/:id`, …).
+**Lazy reads:** `GET /tasks/:id` (with description html, links, followers, the newest 50 AI runs), `/tasks/:id/comments`, `/tasks/:id/activity`, `/tasks/:id/files`, `/time-entries?from&to&user`, `/trash`, `/imports`, and per-entity reads for invalidation refetches (`/tasks/:id`, `/notes/:id`, `/projects/:id`, …).
 
 ### 5.2 Write path
 
