@@ -67,7 +67,7 @@ const repeat = z
   })
   .strict();
 const link = z.object({ url: z.string().min(1).max(2000), title: z.string().max(500) }).strict();
-const statusSchema = z
+export const statusSchema = z
   .object({
     id: z.string().min(1).max(40),
     name: z.string().trim().min(1).max(50),

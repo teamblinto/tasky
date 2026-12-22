@@ -606,7 +606,7 @@ export type Workflow = { enabled: boolean; project: WorkflowProject; stages: Wor
 export const ACTIVE_STATES: readonly RunState[];                     // the first five
 export type TaskRun = { id: string; state: RunState; wait: "usage_limit" | "daily_limit" | "retry" | null; until: string | null };   // until: next_at when wait is set
 
-export const WORKFLOW_SCHEMAS: { "workflow.save": z.ZodObject };     // body in P1-8
+export const WORKFLOW_SCHEMAS: { "workflow.save": z.ZodObject };     // written in P1-6 with the fields P1-8 lists
 export function defaultStages(list: readonly Status[], aiReady: boolean): WorkflowStage[];
 export function nextStage(list: readonly Status[], modes: Record<string, StageMode>, from: string): string | null;
 ```
