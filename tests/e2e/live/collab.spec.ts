@@ -36,18 +36,22 @@ const docText = (page: Page) =>
     return [...copy.children].map((b) => `${b.tagName}:${b.textContent}`).join("\n");
   });
 
-/** The caret at the very end of the description, on a new line. */
-async function typeAtEnd(page: Page, text: string) {
+/** Each caret is put in place before anyone types: a remote update landing mid-move can undo the move. */
+async function caretTo(page: Page, key: "Control+Home" | "Control+End") {
   await desc(page).click();
-  await page.keyboard.press("Control+End");
+  // ProseMirror undoes a jump to the document start within 200 ms of focus (its Chrome workaround).
+  await page.waitForTimeout(300);
+  await page.keyboard.press(key);
+}
+
+/** A new line after the caret, at the end. */
+async function typeAtEnd(page: Page, text: string) {
   await page.keyboard.press("Enter");
   await page.keyboard.type(text, { delay: 15 });
 }
 
-/** Types at the very start, then splits it off: concurrent with typeAtEnd without sharing a position. */
+/** Its own paragraph at the top: two people typing at one spot interleave as y-prosemirror maps carets, which isn't what this checks. */
 async function typeAtStart(page: Page, text: string) {
-  await desc(page).click();
-  await page.keyboard.press("Control+Home");
   await page.keyboard.type(text, { delay: 15 });
   await page.keyboard.press("Enter");
 }
@@ -67,11 +71,14 @@ test.describe("collaborative description (new app only)", () => {
     const owner = await signedIn(browser, APP_URL, "owner");
     const member = await signedIn(browser, APP_URL, "member");
     try {
+      await caretTo(owner.page, "Control+End");
+      await caretTo(member.page, "Control+Home");
       // Both type at once, in different places (two carets in one new paragraph interleave their characters, as a CRDT should).
       await Promise.all([typeAtEnd(owner.page, "Alpha from the owner"), typeAtStart(member.page, "Beta from the member")]);
       for (const p of [owner.page, member.page]) {
         await expect.poll(() => docText(p)).toContain("Alpha from the owner");
-        await expect.poll(() => docText(p)).toContain("Beta from the member");
+        // The first block, on its own: a lost Control+Home would put it anywhere else.
+        await expect.poll(() => docText(p)).toMatch(/^\w+:Beta from the member\n/);
       }
       await expect.poll(async () => (await docText(member.page)) === (await docText(owner.page))).toBe(true);
       // Each sees the other's caret, labelled with a first name.
