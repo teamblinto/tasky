@@ -51,7 +51,7 @@ const workflowSave = defineMutation({
       if (stages.some((s) => s.mode === "ai" && !ai.has(s.statusId))) throw new HttpError(409, "runner_off");
     }
 
-    const reset = await applyStatuses(tx, ctx, w, place, list, emit);
+    const reset = await applyStatuses(tx, ctx, w, place, list, emit, projectId);
     const row = { ...project, enabled, updatedBy: ctx.userId, updatedAt: new Date() };
     await tx
       .insert(schema.projectWorkflows)

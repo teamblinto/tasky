@@ -519,10 +519,11 @@ const prioritySet = defineMutation({
 });
 
 /**
- * Writes a place's status list (null: inherit; the workspace: placeId unused)
- * and sends each task whose status left its project's list back to To Do,
- * which it returns. Emits: task upd for each of those. The caller has checked
- * that the person may, and that the list is valid.
+ * Writes a place's status list (null: inherit; the workspace: placeId unused),
+ * sends each task whose status left its project's list back to To Do, which it
+ * returns, and drops that status's workflow stage, whether the workflow is on
+ * or off. `only` keeps the reset to one project. Emits: task upd for each task
+ * reset. The caller has checked that the person may, and that the list is valid.
  */
 export async function applyStatuses(
   tx: Tx,
@@ -531,6 +532,7 @@ export async function applyStatuses(
   place: { type: "workspace" | "space" | "folder" | "project"; id: string },
   list: Status[] | null,
   emit: Emit,
+  only?: string,
 ): Promise<{ id: string; projectId: string }[]> {
   if (place.type === "workspace") await tx.update(schema.workspaces).set({ statuses: list }).where(eq(schema.workspaces.id, ctx.workspaceId));
   else {
@@ -549,8 +551,11 @@ export async function applyStatuses(
   // Each reset is a status change, notified as the prototype's setState does (TMB:12140-12152, TM:1353-1360).
   const notify = await notifier(tx, ctx, w.data, emit);
   for (const p of w.data.projects) {
+    if (only && p.id !== only) continue;
     const list = projectStatuses(after, p.id);
     const ids = list.map((s) => s.id);
+    // Another project's list can't change with a project's, and `w` may be stale about its stages.
+    if (place.type !== "project" || p.id === place.id) await tx.delete(schema.workflowStages).where(and(eq(schema.workflowStages.projectId, p.id), notInArray(schema.workflowStages.statusId, ids)));
     const gone = and(eq(schema.tasks.projectId, p.id), isNull(schema.tasks.deletedAt), sql`not (${schema.tasks.status} = any(${sql.param(ids)}::text[]))`);
     // Locked in `seq` order, as every loop that writes several tasks goes, so two can't deadlock.
     await tx.select({ id: schema.tasks.id }).from(schema.tasks).where(gone).orderBy(schema.tasks.seq).for("no key update");
@@ -587,10 +592,7 @@ const statusesSet = defineMutation({
       // Held so a workflow.save of this project can't run in between. Never `for update`: a new run takes a key lock on this row.
       await tx.select({ id: schema.projects.id }).from(schema.projects).where(and(eq(schema.projects.id, input.placeId), eq(schema.projects.workspaceId, ctx.workspaceId))).for("no key update");
       const [workflow] = await tx.select({ enabled: schema.projectWorkflows.enabled }).from(schema.projectWorkflows).where(eq(schema.projectWorkflows.projectId, input.placeId));
-      if (workflow?.enabled) {
-        if (!list) throw new HttpError(409, "workflow_on");
-        await tx.delete(schema.workflowStages).where(and(eq(schema.workflowStages.projectId, input.placeId), notInArray(schema.workflowStages.statusId, list.map((s) => s.id))));
-      }
+      if (workflow?.enabled && !list) throw new HttpError(409, "workflow_on");
     }
     const prior = input.placeType === "workspace" ? w.places.workspaceStatuses : input.placeType === "space" ? w.places.spaces.find((s) => s.id === input.placeId)?.statuses : input.placeType === "folder" ? w.places.folders.find((f) => f.id === input.placeId)?.statuses : w.places.projects.find((p) => p.id === input.placeId)?.statuses;
     const reset = await applyStatuses(tx, ctx, w, { type: input.placeType, id: input.placeId }, list, emit);

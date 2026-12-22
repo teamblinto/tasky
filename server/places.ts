@@ -5,7 +5,7 @@
 // audit rows (share changes; deletion of spaces, folders and projects) and
 // emits {type,id,op} events with their route, published after commit by runMutation.
 // Input schemas and the client's optimistic applies: lib/places.ts.
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import * as schema from "../db/schema.ts";
 import { createId } from "../lib/ids.ts";
 import { PLACE_SCHEMAS, reorderIds } from "../lib/places.ts";
@@ -65,7 +65,8 @@ async function keepInheritedAccess(tx: Tx, ctx: MemberCtx, left: { type: "space"
 /**
  * Tasks of `projectIds` whose status isn't in their project's list (project
  * → folder → space → workspace → defaults) go back to To Do, as after a
- * move in the prototype (remapProjectStatuses, folders.js:67-88).
+ * move in the prototype (remapProjectStatuses, folders.js:67-88), and their
+ * workflow stages for the statuses that list lacks are dropped.
  */
 async function remapStatuses(tx: Tx, ctx: MemberCtx, projectIds: string[]) {
   if (!projectIds.length) return;
@@ -79,6 +80,7 @@ async function remapStatuses(tx: Tx, ctx: MemberCtx, projectIds: string[]) {
   for (const r of rows) {
     const list = (r.p ?? r.f ?? r.s ?? ws?.statuses) as { id?: unknown }[] | null;
     const ids = Array.isArray(list) ? list.map((x) => String(x?.id)) : DEFAULT_STATUS_IDS;
+    await tx.delete(schema.workflowStages).where(and(eq(schema.workflowStages.projectId, r.id), notInArray(schema.workflowStages.statusId, ids)));
     await tx
       .update(schema.tasks)
       .set({ status: "todo" })

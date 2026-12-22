@@ -316,4 +316,58 @@ describe.skipIf(!hasDb)("workflow.save and the workflow read", () => {
     await save({ enabled: false });
     expect((await setStatuses(null)).status).toBe(200);
   });
+
+  // A status that goes takes its stage with it, on or off: a stale row would
+  // come back in the read and give its settings to a later status of that id.
+  const readBack = async () => (await workflow())!.stages.map((s) => s.statusId).sort();
+  const without = (id: string) => statuses.filter((s) => s.id !== id);
+  const offWithOwnList = async () => {
+    expect((await save()).status).toBe(200);
+    expect((await save({ enabled: false })).status).toBe(200);
+  };
+
+  it("drops the row of a status removed while off, so what it reads saves again", async () => {
+    await offWithOwnList();
+    expect((await setStatuses(without("plan"))).status).toBe(200);
+    expect(await readBack()).not.toContain("plan");
+    expect((await save({ statuses: without("plan"), stages: (await workflow())!.stages })).status).toBe(200);
+  });
+
+  it("drops rows when an inherited list loses a status", async () => {
+    await offWithOwnList();
+    expect((await setStatuses(null)).status).toBe(200);
+    expect(await readBack()).toEqual(["blocked", "done", "progress", "review", "todo"]);
+    const [p] = await db().select().from(schema.projects).where(eq(schema.projects.id, WEBSITE));
+    expect((await call(OWNER, "statuses.set", { placeType: "space", placeId: p.spaceId, statuses: DEFAULT_STATUSES.filter((s) => s.id !== "review") })).status).toBe(200);
+    expect(await readBack()).toEqual(["blocked", "done", "progress", "todo"]);
+  });
+
+  it("drops rows when a project moves to a folder whose list lacks them", async () => {
+    await offWithOwnList();
+    expect((await setStatuses(null)).status).toBe(200);
+    const folderId = "f5c2j8wn3b";
+    const [folder] = await db().select().from(schema.folders).where(eq(schema.folders.id, folderId));
+    await db().update(schema.folders).set({ statuses: DEFAULT_STATUSES.filter((s) => s.id !== "review") }).where(eq(schema.folders.id, folderId));
+    await db().update(schema.projects).set({ folderId: null }).where(eq(schema.projects.id, WEBSITE));
+    expect((await call(OWNER, "project.move", { id: WEBSITE, spaceId: folder.spaceId, folderId })).status).toBe(200);
+    expect(await readBack()).toEqual(["blocked", "done", "progress", "todo"]);
+  });
+
+  it("gives a re-added status id none of its old settings", async () => {
+    process.env.RUNNER_TOKEN_HASH = "a".repeat(64);
+    expect((await save({ stages: stages(true) })).status).toBe(200);
+    expect((await save({ stages: stages(true), enabled: false })).status).toBe(200);
+    delete process.env.RUNNER_TOKEN_HASH;
+    await setStatuses(without("plan"));
+    await setStatuses(statuses);
+    expect(await readBack()).not.toContain("plan");
+    expect(await save({ stages: stages(true) })).toMatchObject({ status: 409, body: { error: "runner_off" } });
+  });
+
+  it("resets no task outside the saved project", async () => {
+    const [other] = await db().select().from(schema.tasks).where(and(eq(schema.tasks.projectId, "10r4763hh0"), eq(schema.tasks.workspaceId, SEED_WORKSPACE_ID)));
+    await db().update(schema.tasks).set({ status: "elsewhere" }).where(eq(schema.tasks.id, other.id));
+    expect((await save()).status).toBe(200);
+    expect((await task(other.id)).status).toBe("elsewhere");
+  });
 });
