@@ -9,6 +9,9 @@
 // shared note reads itself again when its id is among them).
 // Inbox events (the caller's own, Phase 10) re-read the Inbox, which isn't
 // in the snapshot; the app re-reads it with every full snapshot too.
+// `run` events (the id is the run's) refetch nothing: they go to `run` at once,
+// busy or not, so an open run panel keeps updating while someone types.
+// Nothing publishes `run` yet: browsers learn it one release before the server.
 // While a drag or a focused field is active the refetch waits, then runs
 // when it ends. No DOM here: WorkspaceApp passes `busy` and `refetch`.
 
@@ -18,7 +21,7 @@ export type Refetch = "places" | "snapshot" | "inbox" | { tasks: string[] } | { 
 /** Event types whose data is in the places part of the snapshot. */
 const PLACE_TYPES = new Set(["space", "folder", "project", "favorite"]);
 
-export function liveQueue(opts: { tab: string; busy: () => boolean; refetch: (what: Refetch) => Promise<void>; delay?: number }) {
+export function liveQueue(opts: { tab: string; busy: () => boolean; refetch: (what: Refetch) => Promise<void>; run?: (runId: string) => void; delay?: number }) {
   const delay = opts.delay ?? 100;
   let snapshot = false;
   let places = false;
@@ -73,6 +76,7 @@ export function liveQueue(opts: { tab: string; busy: () => boolean; refetch: (wh
   return {
     push(event: LiveEvent) {
       if (event.tab === opts.tab) return;
+      if (event.type === "run") return opts.run?.(event.id);
       add(
         event.type === "task" ? "task" : event.type === "inbox" ? "inbox" : event.type === "note" ? "note" : event.type === "comment" || event.type === "file" ? "detail" : PLACE_TYPES.has(event.type) ? "places" : "snapshot",
         event.id,

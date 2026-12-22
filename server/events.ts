@@ -5,7 +5,7 @@
 import type { PlaceRef } from "./policy.ts";
 
 export type AppEvent = {
-  type: "task" | "comment" | "file" | "project" | "space" | "folder" | "note" | "sprint" | "member" | "settings" | "inbox" | "trash" | "timer" | "time" | "access" | "favorite";
+  type: "task" | "comment" | "file" | "project" | "space" | "folder" | "note" | "sprint" | "member" | "settings" | "inbox" | "trash" | "timer" | "time" | "access" | "favorite" | "run";
   id: string;
   op: "new" | "upd" | "del";
 };
