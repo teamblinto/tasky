@@ -120,6 +120,7 @@ test.describe("notes (new app only)", () => {
         await expect.poll(() => docText(p)).toContain("Alpha from the owner");
         // The first block, on its own: a lost Control+Home would put it anywhere else.
         await expect.poll(() => docText(p)).toMatch(/^\w+:Beta from the member\n/);
+        await expect.poll(() => docText(p)).toContain("Share the announcement"); // seeded text survives
       }
       await expect.poll(async () => (await docText(member.page)) === (await docText(owner.page))).toBe(true);
       await expect(editor(owner.page).locator(".collaboration-carets__label")).toHaveText("Yusuf");
@@ -261,6 +262,7 @@ test.describe("notes (new app only)", () => {
     try {
       await synced(page);
       // Connected: typing, closing and leaving at once doesn't ask (the text is on its way).
+      await caretTo(page, "Control+End");
       await typeAtEnd(page, "Typed while connected");
       await dialog(page).getByRole("button", { name: "Close", exact: true }).click();
       await myTasks.click();
@@ -271,6 +273,7 @@ test.describe("notes (new app only)", () => {
       await synced(page);
 
       // The server stops mid-typing (SIGKILL: no flush) ...
+      await caretTo(page, "Control+End");
       await typeAtEnd(page, "Before the restart");
       await stop("SIGKILL");
       await page.keyboard.type(" and during it", { delay: 15 });

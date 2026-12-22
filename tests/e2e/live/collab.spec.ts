@@ -79,6 +79,7 @@ test.describe("collaborative description (new app only)", () => {
         await expect.poll(() => docText(p)).toContain("Alpha from the owner");
         // The first block, on its own: a lost Control+Home would put it anywhere else.
         await expect.poll(() => docText(p)).toMatch(/^\w+:Beta from the member\n/);
+        await expect.poll(() => docText(p)).toContain("Build a responsive website"); // seeded text survives
       }
       await expect.poll(async () => (await docText(member.page)) === (await docText(owner.page))).toBe(true);
       // Each sees the other's caret, labelled with a first name.
