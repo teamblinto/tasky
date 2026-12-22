@@ -88,6 +88,41 @@ export function sanitizeRichHtml(html: unknown): string {
   });
 }
 
+/**
+ * `text` with its code spans and [label](url) links held, left to right. A
+ * scan, not one regex: a label ends at the first "]", so every "[" before that
+ * "]" shares one look at what follows it.
+ */
+function holdCodeAndLinks(text: string, hold: (html: string) => string): string {
+  const start = /`([^`]+)`|\[/g;
+  const target = /\]\(((?:[^\s()]|\([^\s()]*\))+)\)/y;
+  let out = "";
+  let done = 0;
+  let close = -1; // the first "]" after the last "[" looked at
+  let link: RegExpExecArray | null = null;
+  for (let m = start.exec(text); m; m = start.exec(text)) {
+    const code = m[1];
+    let html: string;
+    let end = start.lastIndex;
+    if (code != null) {
+      html = `<code>${escapeHtml(code)}</code>`;
+    } else {
+      if (close <= m.index) {
+        close = text.indexOf("]", end);
+        if (close < 0) close = text.length;
+        target.lastIndex = close;
+        link = target.exec(text);
+      }
+      if (!link || close === end) continue; // no target, or an empty label
+      html = `<a href="${escapeHtml(safeUrl(link[1]))}">${escapeHtml(text.slice(end, close))}</a>`;
+      end = start.lastIndex = close + link[0].length;
+    }
+    out += text.slice(done, m.index) + hold(html);
+    done = end;
+  }
+  return out + text.slice(done);
+}
+
 /** Inline Markdown: `code`, [text](url), bare URLs, **bold**, ~~strike~~, *italic*. */
 function renderInlineMarkdown(text: string): string {
   // Code spans and links are replaced by \u0001n\u0001 placeholders first, so
@@ -98,13 +133,7 @@ function renderInlineMarkdown(text: string): string {
     held.push(html);
     return `\u0001${held.length - 1}\u0001`;
   };
-  let out = String(text).replace(/\u0001/g, "").replace(
-    /`([^`]+)`|\[([^\]]+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)/g,
-    (_m, code: string | undefined, label: string, href: string) =>
-      code != null
-        ? hold(`<code>${escapeHtml(code)}</code>`)
-        : hold(`<a href="${escapeHtml(safeUrl(href))}">${escapeHtml(label)}</a>`),
-  );
+  let out = holdCodeAndLinks(String(text).replace(/\u0001/g, ""), hold);
   out = out.replace(/https?:\/\/[^\s<>]+/g, (url) => hold(`<a href="${escapeHtml(url)}">${escapeHtml(url)}</a>`));
   out = escapeHtml(out)
     .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
@@ -124,6 +153,8 @@ export function markdownToHtml(markdown: unknown): string {
       list = null;
     }
   };
+  // In the patterns below, (?!\s) makes \s+ take all the space at once: giving
+  // some back to (.*) never turns a failed match into a match.
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     let m: RegExpExecArray | null;
@@ -132,7 +163,7 @@ export function markdownToHtml(markdown: unknown): string {
       const code: string[] = [];
       while (++i < lines.length && !/^```/.test(lines[i])) code.push(lines[i]);
       html.push(`<pre>${escapeHtml(code.join("\n"))}</pre>`);
-    } else if ((m = /^(#{1,4})\s+(.*)$/.exec(line))) {
+    } else if ((m = /^(#{1,4})\s+(?!\s)(.*)$/.exec(line))) {
       closeList();
       html.push(`<h${m[1].length}>${renderInlineMarkdown(m[2])}</h${m[1].length}>`);
     } else if (/^\s*(---|\*\*\*)\s*$/.test(line)) {
@@ -141,14 +172,14 @@ export function markdownToHtml(markdown: unknown): string {
     } else if ((m = /^>\s?(.*)$/.exec(line))) {
       closeList();
       html.push(`<blockquote>${renderInlineMarkdown(m[1])}</blockquote>`);
-    } else if ((m = /^\s*(?:[-*]\s+)?\[( |x)\]\s+(.*)$/i.exec(line))) {
+    } else if ((m = /^\s*(?:[-*]\s+)?\[( |x)\]\s+(?!\s)(.*)$/i.exec(line))) {
       if (list !== "check") {
         closeList();
         html.push('<ul class="zt-check">');
         list = "check";
       }
       html.push(`<li${m[1].toLowerCase() === "x" ? ' data-done="1"' : ""}>${renderInlineMarkdown(m[2])}</li>`);
-    } else if ((m = /^\s*([-*]|\d+\.)\s+(.*)$/.exec(line))) {
+    } else if ((m = /^\s*([-*]|\d+\.)\s+(?!\s)(.*)$/.exec(line))) {
       const kind = /^\d/.test(m[1]) ? "ol" : "ul";
       if (list !== kind) {
         closeList();
@@ -207,7 +238,8 @@ function cachedByText<V>(fn: (text: string) => V): (input: unknown) => V {
 
 /** Saved rich text (HTML, or older plain Markdown) as sanitised HTML. */
 export const toRichHtml = cachedByText((text) => {
-  if (!/<\/?[a-z][^>]*>/i.test(text)) return markdownToHtml(text);
+  // A tag start with a ">" somewhere after it.
+  if (!/<\/?[a-z]/i.test(text.slice(0, Math.max(text.lastIndexOf(">"), 0)))) return markdownToHtml(text);
   const html = sanitizeRichHtml(text);
   return html && !/<[a-z][^>]*>/i.test(html) ? `<p>${html}</p>` : html;
 });
