@@ -1011,6 +1011,10 @@ describe.skipIf(!hasDb || !hasS3)("a run's task and files", () => {
     await db().insert(schema.files).values(row);
     return id;
   }
+  /** A picture in a text, as the editor stores it. */
+  const img = (id: string) => `<p><img src="/api/files/${id}" /></p>`;
+  const describeTask = (taskId: string, descHtml: string) => db().update(schema.tasks).set({ descHtml }).where(eq(schema.tasks.id, taskId));
+  const say = (commentId: string, html: string) => db().update(schema.comments).set({ html }).where(eq(schema.comments.id, commentId));
   const fileRows = async (taskId: string) => db().select().from(schema.files).where(eq(schema.files.ownerId, taskId));
   const stored = async (id: string) => (await objectsOf(WS, id)).length > 0;
   async function mutate(name: string, body: unknown) {
@@ -1093,26 +1097,30 @@ describe.skipIf(!hasDb || !hasS3)("a run's task and files", () => {
       const note = await addComment(taskId, { html: "<p>With a picture</p>", createdAt: day(6) });
       const attached = await addFile("comment", note, { name: "b.png", createdAt: day(2) });
       const inDesc = await addFile("taskdesc", taskId, { name: "c.png", inline: true, createdAt: day(3) });
+      await describeTask(taskId, `<h2>Goal</h2><p>Write the <strong>copy</strong> &amp; more</p><ul class="zt-check"><li data-done="1">Header</li><li>Footer</li></ul>${img(inDesc)}`);
+      // Pictures that were taken out of the text again.
+      await addFile("taskdesc", taskId, { name: "removed.png", inline: true });
+      await addFile("comment", note, { name: "removed-too.png", inline: true });
       await addFile("task", taskId, { deletedAt: new Date() });
 
       const res = await getTask(id);
       expect(res.status).toBe(200);
       expect(res.headers.get("cache-control")).toBe("private, no-store");
       const got = (await res.json()) as TaskForRun;
-      expect({ ...got, description: got.description.trim().replace(/\s+/g, " "), blockedReason: got.blockedReason.trim() }).toEqual({
+      expect(got).toEqual({
         name: "Homepage copy",
-        description: "Goal Write the copy & more",
+        description: "Goal\nWrite the copy & more\n- [x] Header\n- [ ] Footer",
         blockedReason: "Waiting for the logo",
         priority: "High",
         due: "2027-01-05",
         project: "Website",
         links: [{ url: "https://example.org/brief", title: "Brief" }],
         comments: [
-          { author: person[OWNER], at: day(1).toISOString(), text: "First note " },
-          { author: "Yusuf at Noor", at: day(2).toISOString(), text: "Second " },
-          { author: "Claude", at: day(3).toISOString(), text: "Done " },
-          { author: "Former member", at: day(4).toISOString(), text: "Old hand " },
-          { author: person[OWNER], at: day(6).toISOString(), text: "With a picture " },
+          { author: person[OWNER], at: day(1).toISOString(), text: "First note" },
+          { author: "Yusuf at Noor", at: day(2).toISOString(), text: "Second" },
+          { author: "Claude", at: day(3).toISOString(), text: "Done" },
+          { author: "Former member", at: day(4).toISOString(), text: "Old hand" },
+          { author: person[OWNER], at: day(6).toISOString(), text: "With a picture" },
         ],
         subtasks: [{ name: "Headline", status: expect.stringMatching(/^to do$/i) }],
         earlier: [
@@ -1149,6 +1157,15 @@ describe.skipIf(!hasDb || !hasS3)("a run's task and files", () => {
       expect(text).not.toContain(token);
     });
 
+    it("says which comments a guest wrote", async () => {
+      const { id, taskId } = await working();
+      for (const [i, authorId] of ["demo-ibrahim", OWNER, "demo-yusuf"].entries()) await addComment(taskId, { authorId, createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)) });
+      await addComment(taskId, { authorId: null, runId: id, createdAt: new Date(Date.UTC(2026, 0, 2)) });
+      const { comments } = await taskOf(id);
+      expect(comments.map((c) => c.guest)).toEqual([true, undefined, undefined, undefined]);
+      expect(comments.filter((c) => "guest" in c)).toHaveLength(1);
+    });
+
     it("gives the newest 100 comments, oldest first", async () => {
       const { id, taskId } = await working();
       for (let i = 1; i <= 102; i++) await addComment(taskId, { html: `<p>n${i}</p>`, createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)) });
@@ -1167,6 +1184,8 @@ describe.skipIf(!hasDb || !hasS3)("a run's task and files", () => {
         await addFile("comment", comment, { inline: true }),
         await addFile("taskdesc", taskId, { inline: true }),
       ];
+      await say(comment, img(files[2]));
+      await describeTask(taskId, img(files[3]));
       for (const file of files) {
         const res = await getFile(id, file);
         expect(res.status).toBe(200);
@@ -1181,6 +1200,37 @@ describe.skipIf(!hasDb || !hasS3)("a run's task and files", () => {
       }
       const again = await getFile(id, files[0], { ...auth(), "if-none-match": res.headers.get("etag")! });
       expect(again.status).toBe(304);
+    });
+
+    it("serves a picture in a text only while a text of the task still shows it", async () => {
+      const { id, taskId } = await working();
+      const comment = await addComment(taskId);
+      const other = await working();
+      const inDesc = await addFile("taskdesc", taskId, { inline: true });
+      const inComment = await addFile("comment", comment, { inline: true });
+      // By hand only: a description's file that doesn't say it is a picture in the text.
+      const unmarked = await addFile("taskdesc", taskId);
+      const listed = async () => (await taskOf(id)).files.map((x) => x.id).sort();
+      const status = async (file: string) => (await getFile(id, file)).status;
+      const none = async () => {
+        expect(await listed()).toEqual([]);
+        for (const file of [inDesc, inComment, unmarked]) expect(await status(file)).toBe(404);
+      };
+      // Another task showing them doesn't count.
+      await describeTask(other.taskId, img(inDesc) + img(inComment) + img(unmarked));
+      await none();
+      await describeTask(taskId, img(inDesc) + img(unmarked));
+      await say(comment, img(inComment));
+      expect(await listed()).toEqual([inDesc, inComment, unmarked].sort());
+      for (const file of [inDesc, inComment, unmarked]) expect(await status(file)).toBe(200);
+      // A picture moved from the description into a comment is still shown.
+      await describeTask(taskId, "<p>Text</p>");
+      await say(comment, img(inDesc));
+      expect(await listed()).toEqual([inDesc]);
+      expect(await status(inDesc)).toBe(200);
+      for (const file of [inComment, unmarked]) expect(await status(file)).toBe(404);
+      await db().update(schema.comments).set({ deletedAt: new Date() }).where(eq(schema.comments.id, comment));
+      await none();
     });
 
     it("answers 404 for every other file", async () => {
@@ -1289,6 +1339,48 @@ describe.skipIf(!hasDb || !hasS3)("a run's task and files", () => {
       // Another run of the same task has its own 50.
       await db().update(schema.aiRuns).set({ state: "succeeded", leaseUntil: null }).where(eq(schema.aiRuns.id, id));
       expect((await upload(await addRun(taskId))).status).toBe(201);
+    });
+
+    const full = (id: string, taskId: string, n: number) =>
+      db()
+        .insert(schema.files)
+        .values(Array.from({ length: n }, (_, i) => ({ id: fid(), workspaceId: WS, key: `seeded/${RUN}/${id}/${i}`, name: "a", size: 1, mime: "text/plain", ownerType: "task" as const, ownerId: taskId, runId: id })));
+
+    it("refuses a 51st file without reading it", async () => {
+      const { id, taskId } = await working();
+      await full(id, taskId, 50);
+      let read = false;
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(c) {
+            read = true;
+            c.enqueue(PNG);
+            c.close();
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      expect(await upload(id, body, { length: PNG.length })).toMatchObject({ status: 409, body: { error: "too_many_files" } });
+      expect(read).toBe(false);
+    });
+
+    it("answers id_conflict, not too_many_files, to a repeat of the 50th file", async () => {
+      const { id, taskId } = await working();
+      await full(id, taskId, 49);
+      const file = fid();
+      const both = await Promise.all([upload(id, PNG, { file }), upload(id, PNG, { file })]);
+      expect(both.map((x) => x.body.error ?? "saved").sort()).toEqual(["id_conflict", "saved"]);
+    });
+
+    it("logs the run only once the runner holds it", async () => {
+      const lines: string[] = [];
+      for (const level of ["log", "info", "warn", "error"] as const) vi.spyOn(console, level).mockImplementation((...args) => void lines.push(args.map(String).join(" ")));
+      const { id } = await working();
+      for (const [run, headers] of [["anything-at-all", {}], ["not-a-run", auth()], [id, auth("other")]] as const) await upload(run, PNG, { headers });
+      expect(lines.filter((x) => x.includes("run file upload"))).toHaveLength(3);
+      expect(lines.join("\n")).not.toMatch(new RegExp(`anything-at-all|not-a-run|${id}`));
+      await upload(id);
+      expect(lines.at(-1)).toContain(id);
     });
 
     it.each<[string, number, (id: string, taskId: string) => Promise<unknown>]>([

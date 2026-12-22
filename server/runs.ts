@@ -32,6 +32,7 @@ import { canRun, HttpError, loadAccessData, type MemberCtx, type RunAction } fro
 import { requireRunner } from "./runnerAuth.ts";
 import { runnerConfigured } from "./runnerConfig.ts";
 import { aiStage, askPerson, cancelRuns, holdWorkflow, holdWorkspace, runsAfterStatus, stageName, starterMayContinue } from "./runState.ts";
+import { runText } from "./runText.ts";
 import { TASK_COLUMNS } from "./snapshot.ts";
 import { actorOf, dayStart, loadWorld, lockTasks, todayIn, writeTaskChange, type World } from "./tasks.ts";
 
@@ -333,15 +334,29 @@ export async function holdRun(tx: Tx, { id, lease, workspaceId, taskId }: HeldRu
   await checkLease(tx, id, lease);
 }
 
-/** The files a run may read: its task's, its description's and its live comments'. Nothing of another task or workspace. */
+/**
+ * The files a run may read: its task's, its description's and its live
+ * comments'. Nothing of another task or workspace. A picture in a text only
+ * while the description or a live comment still shows it: one that was taken
+ * out again (pasted by mistake, say) stays in the bucket, but not for a run.
+ */
 export function filesOfTask({ workspaceId, taskId }: Pick<HeldRun, "workspaceId" | "taskId">): SQL {
   const f = schema.files;
   const c = schema.comments;
-  const comments = getDb().select({ id: c.id }).from(c).where(and(eq(c.taskId, taskId), isNull(c.deletedAt)));
+  const db = getDb();
+  const live = and(eq(c.taskId, taskId), isNull(c.deletedAt));
+  const comments = db.select({ id: c.id }).from(c).where(live);
+  const url = sql`'/api/files/' || ${f.id}`;
   return and(
     eq(f.workspaceId, workspaceId),
     isNull(f.deletedAt),
     or(and(inArray(f.ownerType, ["task", "taskdesc"]), eq(f.ownerId, taskId)), and(eq(f.ownerType, "comment"), inArray(f.ownerId, comments))),
+    or(
+      // An attachment. A description's file is a picture in its text, whatever `inline` says.
+      and(eq(f.inline, false), ne(f.ownerType, "taskdesc")),
+      exists(db.select({ id: t.id }).from(t).where(and(eq(t.id, taskId), sql`strpos(${t.descHtml}, ${url}) > 0`))),
+      exists(db.select({ id: c.id }).from(c).where(and(live, sql`strpos(${c.html}, ${url}) > 0`))),
+    ),
   )!;
 }
 
@@ -373,16 +388,16 @@ export async function loadTaskForRun(runId: string): Promise<TaskForRun> {
   const c = schema.comments;
   const m = schema.memberships;
   const comments = await db
-    .select({ html: c.html, createdAt: c.createdAt, runId: c.runId, member: m.userId, profile: m.profile, name: schema.user.name })
+    .select({ html: c.html, createdAt: c.createdAt, runId: c.runId, role: m.role, status: m.status, profile: m.profile, name: schema.user.name })
     .from(c)
     .leftJoin(schema.user, eq(schema.user.id, c.authorId))
-    .leftJoin(m, and(eq(m.workspaceId, c.workspaceId), eq(m.userId, c.authorId), eq(m.status, "active")))
+    .leftJoin(m, and(eq(m.workspaceId, c.workspaceId), eq(m.userId, c.authorId)))
     .where(and(eq(c.taskId, task.taskId), isNull(c.deletedAt)))
     .orderBy(desc(c.createdAt), desc(c.seq))
     .limit(MAX_COMMENTS);
   const author = (x: (typeof comments)[number]) => {
     if (x.runId) return AI_NAME;
-    if (!x.member) return "Former member";
+    if (x.status !== "active") return "Former member";
     const { name } = personalOf(x.profile, { name: x.name! });
     // Someone who goes by an address is not named at all.
     return name && !name.includes("@") ? name : "Someone";
@@ -405,13 +420,19 @@ export async function loadTaskForRun(runId: string): Promise<TaskForRun> {
   const files = await db.select({ id: f.id, name: f.name, size: f.size, type: f.mime }).from(f).where(filesOfTask(task)).orderBy(asc(f.createdAt), asc(f.id));
   return {
     name: task.name,
-    description: richTextToPlain(task.descHtml),
-    blockedReason: richTextToPlain(task.blockNoteHtml ?? ""),
+    description: runText(task.descHtml),
+    blockedReason: runText(task.blockNoteHtml ?? ""),
     priority: task.priority,
     due: task.due ?? "",
     project: task.project,
     links: (task.links as TaskForRun["links"]).map(({ url, title }) => ({ url, title })),
-    comments: comments.reverse().map((x) => ({ author: author(x), at: x.createdAt.toISOString(), text: richTextToPlain(x.html) })),
+    comments: comments.reverse().map((x) => ({
+      author: author(x),
+      at: x.createdAt.toISOString(),
+      text: runText(x.html),
+      // A guest is someone from outside: Claude can weigh what they say accordingly.
+      ...(!x.runId && x.role === "guest" ? { guest: true as const } : {}),
+    })),
     subtasks: subtasks.map((x) => ({ name: x.name, status: stageName(task.statuses, x.status) })),
     earlier: finished.map((x) => ({
       stage: (x.config as RunConfig | null)?.stage.name ?? stageName(x.statuses, x.statusId),

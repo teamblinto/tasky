@@ -7,7 +7,7 @@
 // never build one. Logs carry the file id and size only.
 // The AI runner reads and saves a run's files here too, with its own token and
 // the run's lease instead of a session (server/runs.ts says which files).
-import { and, count, eq, isNull } from "drizzle-orm";
+import { and, count, eq, isNull, ne } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { createId, ID_PATTERN } from "../lib/ids.ts";
@@ -222,6 +222,12 @@ export async function storeUpload(ctx: Pick<MemberCtx, "workspaceId">, u: Upload
   if (!u.size) throw new HttpError(400, "empty");
   const [taken] = await db.select({ id: schema.files.id }).from(schema.files).where(eq(schema.files.id, id));
   if (taken) throw new HttpError(409, "id_conflict");
+  // Not counting this id: a repeat of a file that is being saved meets it, and is told so.
+  const checkRoom = async (from: Db) => {
+    if (run && (await from.select({ n: count() }).from(schema.files).where(and(eq(schema.files.runId, run.id), ne(schema.files.id, id))))[0].n >= MAX_RUN_FILES) throw new HttpError(409, "too_many_files");
+  };
+  // Before the body is read and stored; counted again, with the run held, when the row is added.
+  await checkRoom(db);
 
   const { head, done, rest } = await readHead(u.body);
   const mime = sniff(head, done, imagesOnly);
@@ -246,8 +252,7 @@ export async function storeUpload(ctx: Pick<MemberCtx, "workspaceId">, u: Upload
       if (run) {
         // The run is held from here on, so files that come at once are counted one after another.
         await holdRun(tx, run);
-        const [{ n }] = await tx.select({ n: count() }).from(schema.files).where(eq(schema.files.runId, run.id));
-        if (n >= MAX_RUN_FILES) throw new HttpError(409, "too_many_files");
+        await checkRoom(tx);
       }
       const by = person?.userId ?? null;
       await tx.insert(schema.files).values({ id, workspaceId: ctx.workspaceId, key, name, size: u.size, mime, uploadedBy: by, ownerType, ownerId, inline, runId: run?.id });
@@ -388,8 +393,11 @@ export async function handleRunUpload(request: Request, runId: string): Promise<
   let status = 500;
   let size = 0;
   let id = "";
+  // Logged only from here: before that, the id in the address is anyone's text.
+  let held: { run?: string } = {};
   try {
     const run = await runForLease(request, runId);
+    held = { run: run.id };
     const { declared, ...file } = uploaded(request);
     id = file.id;
     if (Number.isSafeInteger(declared)) size = declared;
@@ -399,11 +407,11 @@ export async function handleRunUpload(request: Request, runId: string): Promise<
   } catch (error) {
     // Don't leave the runner's body half-read.
     await request.body?.cancel().catch(() => undefined);
-    const response = failed(error, "run upload", started, { run: runId });
+    const response = failed(error, "run upload", started, held);
     status = response.status;
     return response;
   } finally {
-    logLine({ level: "info", msg: "run file upload", run: runId, id, size, status, ms: Date.now() - started });
+    logLine({ level: "info", msg: "run file upload", ...held, id, size, status, ms: Date.now() - started });
   }
 }
 

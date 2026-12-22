@@ -924,7 +924,7 @@ type FinishReply = { state: RunState };
 type TaskForRun = {
   name: string; description: string; blockedReason: string; priority: string; due: string; project: string;
   links: { url: string; title: string }[];
-  comments: { author: string; at: string; text: string }[];        // newest 100
+  comments: { author: string; at: string; text: string; guest?: true }[];   // newest 100; guest: a guest wrote it
   subtasks: { name: string; status: string }[];
   earlier: { stage: string; at: string; summary: string; feedback: string[] }[];
   files: { id: string; name: string; size: number; type: string }[];
@@ -1151,7 +1151,7 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 **Changes**
 
 - `runForLease(request, runId)`: `requireRunner`, then the lease token must match, `lease_until` must not be null and the run must be `running` (a cancelled run keeps its lease, S16, but reads and saves nothing): 409 `lease_lost`. A deleted task or workspace gives 404. An expired lease that the requeue job hasn't taken still counts (C9). The task and files calls use it, and a saved file checks it again in the transaction that adds its row.
-- `loadTaskForRun(runId): Promise<TaskForRun>`: descriptions and comments as plain text (`richTextToPlain`), author names but never emails. `earlier` lists the task's finished runs with their summary and the texts of `changes` requests. An author who left is "Former member", and one whose name is an address is "Someone". `files` lists what `GET files` serves.
+- `loadTaskForRun(runId): Promise<TaskForRun>`: descriptions and comments as plain text that keeps the structure (`runText`, `server/runText.ts`: a line for each block, `- ` before list items, indented when nested, `[x]` or `[ ]` for checklist items, code in backticks, and a link's address after a label that says something else), author names but never emails. A guest's comment has `guest: true`. `earlier` lists the task's finished runs with their summary and the texts of `changes` requests. An author who left is "Former member", and one whose name is an address is "Someone". `files` lists what `GET files` serves: a picture in a text (inline, or a description's) only while the description or a live comment refers to it.
 - `GET files`: the file must belong to the task (`owner_type` `task`), to one of its live comments, or to its description. Otherwise 404. Use the same headers as `handleDownload`; move the shared part into a helper rather than copying it.
 - `POST files`: give `storeUpload` a fifth parameter `opts?: { runId: string }`. With it, only `ctx.workspaceId` is read, so change the type of `ctx` to allow that. Then: owner is always the run's task, `canFile` is skipped, `uploaded_by` is null, `run_id` is set, and the history line has no actor and the `run_id`. All type, name and size rules stay.
 - At most 50 files per run, else 409 `too_many_files`. Removed files count. The run's row is held while they are counted, so files that come at once can't pass the limit.
