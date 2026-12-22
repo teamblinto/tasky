@@ -155,7 +155,8 @@ async function takeRun(tx: Tx, now: Date): Promise<{ runId: string; workspaceId:
   }
 
   // The old run of a retry may have reported a newer session since (S17). It is over now: nobody holds a lease on it.
-  const resumed = !due.startedAt && due.sessionId ? sessionOf(await retried(tx, due)) : {};
+  // The one that was claimed: retries in between never ran, so they have the session it had then.
+  const resumed = !due.startedAt && due.sessionId ? sessionOf(await retried(tx, due, { claimed: true })) : {};
   const run = { ...due, ...resumed };
   const config: RunConfig = (run.config as RunConfig | null) ?? {
     stage: { id: run.statusId, name: stageName(statuses, run.statusId) },
@@ -189,12 +190,12 @@ async function takeRun(tx: Tx, now: Date): Promise<{ runId: string; workspaceId:
   return { ...took, job };
 }
 
-/** The run that a new one retries (S17): the newest before it of this stage in this project, if that one failed or was cancelled. */
-async function retried(tx: Tx, run: Pick<typeof r.$inferSelect, "taskId" | "projectId" | "statusId"> & { createdAt?: Date }): Promise<typeof r.$inferSelect | null> {
+/** The run that a new one retries (S17): the newest before it of this stage in this project, if that one failed or was cancelled. `claimed`: the newest that was. */
+async function retried(tx: Tx, run: Pick<typeof r.$inferSelect, "taskId" | "projectId" | "statusId"> & { createdAt?: Date }, { claimed = false } = {}): Promise<typeof r.$inferSelect | null> {
   const [last] = await tx
     .select()
     .from(r)
-    .where(and(eq(r.taskId, run.taskId), eq(r.projectId, run.projectId), eq(r.statusId, run.statusId), run.createdAt && lt(r.createdAt, run.createdAt)))
+    .where(and(eq(r.taskId, run.taskId), eq(r.projectId, run.projectId), eq(r.statusId, run.statusId), run.createdAt && lt(r.createdAt, run.createdAt), claimed ? isNotNull(r.startedAt) : undefined))
     .orderBy(desc(r.createdAt))
     .limit(1);
   return last?.state === "failed" || last?.state === "canceled" ? last : null;

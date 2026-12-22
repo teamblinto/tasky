@@ -1613,6 +1613,17 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
           expect(await claim()).toMatchObject({ id, sessionId: "s3" });
         });
 
+        it("S17: after two quick retries the first claim still takes the newest session of the run that was claimed", async () => {
+          const { old, lease, id } = await retriedEarly(answered, said[0][2]);
+          await cancel(id);
+          const again = (await start()).run!.id;
+          const later = { ...usage, sessionId: "s2", usd: 5 };
+          await saveEvents(old, lease, { events: [], sessionId: "s2", usage: later, remote: { state: "connected", sessionId: "r2", url: "https://claude.ai/code/r2" } });
+          await finishRun(old, lease, { outcome: "canceled" });
+          expect(await claim()).toMatchObject({ id: again, sessionId: "s2", remoteSessionId: "r2" });
+          expect(await run(again)).toMatchObject({ sessionId: "s2", remoteUrl: "https://claude.ai/code/r2", usage: { last: later } });
+        });
+
         it("a run that isn't a retry takes no session from an older one", async () => {
           await leased({ ...session, state: "canceled", leaseUntil: null, createdAt: ago(HOUR) });
           const id = await leased({ state: "queued", leaseUntil: null, startedAt: null, nextAt: new Date(0) });
