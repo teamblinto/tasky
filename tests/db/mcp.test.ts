@@ -776,6 +776,10 @@ describe.skipIf(!hasDb)("MCP", () => {
       expect(dayStart("2026-03-10", "Asia/Dhaka").toISOString()).toBe("2026-03-09T18:00:00.000Z");
       expect(dayStart("2026-03-08", "America/New_York").toISOString()).toBe("2026-03-08T05:00:00.000Z");
       expect(dayStart("2026-03-09", "America/New_York").toISOString()).toBe("2026-03-09T04:00:00.000Z");
+      // Clocks that go forward at midnight: the day begins at 01:00.
+      expect(dayStart("2026-09-06", "America/Santiago").toISOString()).toBe("2026-09-06T04:00:00.000Z");
+      expect(dayStart("2026-09-07", "America/Santiago").toISOString()).toBe("2026-09-07T03:00:00.000Z");
+      expect(dayStart("2026-03-08", "America/Havana").toISOString()).toBe("2026-03-08T05:00:00.000Z");
     });
 
     it("search and fetch, as ChatGPT uses them", async () => {

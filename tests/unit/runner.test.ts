@@ -52,10 +52,33 @@ describe("the runner API's bodies", () => {
     ["65 events", { events: Array(65).fill(message) }],
     ["a payload of another kind", { events: [{ ...message, payload: tool.payload }] }],
     ["an unknown kind", { events: [{ ...message, kind: "shell" }] }],
-    ["over 20 000 characters", { events: [{ ...message, payload: { text: "x".repeat(20_001) } }] }],
-    ["over 2 000 characters of detail", { events: [{ ...tool, payload: { ...tool.payload, detail: "x".repeat(2_001) } }] }],
     ["a link that isn't https", { remote: { state: "connected", url: "javascript:alert(1)" } }],
   ])("refuses events with %s", (_what, over) => expect(eventsBody.safeParse({ ...events, ...over }).success).toBe(false));
+
+  // Refusing them would end a run without its result, and it would be done and paid for again.
+  it("cuts a text that is too long, and never refuses it", () => {
+    const x = "x".repeat(50_000);
+    const cut = (n: number) => "x".repeat(n);
+    const sent = [
+      { seq: 1, kind: "message", payload: { text: x } },
+      { seq: 2, kind: "tool", payload: { toolId: "t", label: x, detail: x, state: "done" } },
+      { seq: 3, kind: "file", payload: { name: x, fileId: null, reason: x } },
+    ];
+    expect(eventsBody.parse({ events: sent }).events.map((e) => e.payload)).toEqual([
+      { text: cut(20_000) },
+      { toolId: "t", label: cut(200), detail: cut(2_000), state: "done" },
+      { name: cut(500), fileId: null, reason: cut(500) },
+    ]);
+    expect(finishBody.parse({ outcome: "completed", summary: x, files: [] })).toMatchObject({ summary: cut(20_000) });
+    expect(finishBody.parse({ outcome: "needs_input", summary: x, questions: [x, ""] })).toMatchObject({ summary: cut(20_000), questions: [cut(2_000), ""] });
+    expect(finishBody.parse({ outcome: "failed", code: "claude_error", message: x, retryable: true })).toMatchObject({ message: cut(2_000) });
+  });
+
+  it("drops the characters Postgres refuses, also half an emoji left by the cut", () => {
+    const message = (text: string) => finishBody.parse({ outcome: "failed", code: "claude_error", message: text, retryable: true });
+    expect(message("a\0b\ud83dc 😀")).toMatchObject({ message: "abc 😀" });
+    expect(message("x".repeat(1_999) + "😀")).toMatchObject({ message: "x".repeat(1_999) });
+  });
 
   it.each<[string, object]>([
     ["another outcome's field", { outcome: "paused", summary: "x" }],

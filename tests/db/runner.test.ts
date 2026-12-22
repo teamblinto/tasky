@@ -346,14 +346,14 @@ describe.skipIf(!hasDb)("claiming a run", () => {
       expect((await claim(NOW))?.id).toBe(late);
     });
 
-    it("still ends when the clocks change at midnight", async () => {
+    it("waits until 01:00 when the clocks go forward at midnight", async () => {
       // In Santiago 6 September 2026 begins at 01:00; this is 23:30 the day before.
       const now = new Date("2026-09-06T03:30:00Z");
       await db().update(schema.workspaces).set({ timezone: "America/Santiago" }).where(eq(schema.workspaces.id, WS));
       await addRun({ state: "succeeded", startedAt: new Date(now.getTime() - MIN) });
       const id = await addRun();
       expect(await claim(now)).toBeNull();
-      expect((await run(id)).nextAt.getTime()).toBeGreaterThan(now.getTime());
+      expect((await run(id)).nextAt).toEqual(new Date("2026-09-06T04:00:00Z"));
     });
 
     it("lets the waiting runs go once the workflow is saved", async () => {
@@ -539,7 +539,7 @@ describe.skipIf(!hasDb)("claiming a run", () => {
       await patchWorkflow({ dailyRunLimit: 1 });
       await addRun({ state: "succeeded", startedAt: new Date() });
       const id = await addRun();
-// The claim has seen the old limit, and stops before it puts the run off.
+      // The claim has seen the old limit, and stops before it puts the run off.
       expect(await behindClaim(() => save({ project: { dailyRunLimit: 2 } }), sql`lock table ai_runs in share mode`)).toBeNull();
       expect(await run(id)).toMatchObject({ waitReason: null });
       expect((await claim())?.id).toBe(id);

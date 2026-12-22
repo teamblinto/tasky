@@ -120,7 +120,7 @@ async function takeRun(tx: Tx, now: Date): Promise<{ workspaceId: string; projec
     const started = await tx.$count(r, and(eq(r.projectId, run.projectId), gte(r.startedAt, dayStart(today, timezone))));
     if (started >= workflow.dailyRunLimit) {
       const tomorrow = dayStart(new Date(Date.parse(today) + DAY).toISOString().slice(0, 10), timezone).getTime();
-      // At least a minute: where the clocks change at midnight, dayStart can be an hour early.
+      // At least a minute ahead, whatever the time zone does: a run due now would be picked again at once.
       await tx.update(r).set({ waitReason: "daily_limit", nextAt: new Date(Math.max(tomorrow, now.getTime() + 60_000)) }).where(eq(r.id, run.id));
       return { ...took, job: null };
     }

@@ -9,7 +9,12 @@ export type RunState = (typeof RUN_STATES)[number];
 /** Ids and short names: printable ASCII only, since Postgres refuses some other characters. */
 const word = (max: number) => z.string().min(1).max(max).regex(/^[\x20-\x7e]+$/);
 const time = z.iso.datetime({ offset: true });
-const text = (max: number) => z.string().max(max);
+/**
+ * Text written by Claude or a program. Too long is cut, never refused: a
+ * refused finish loses the result, and the run is done and paid for again.
+ * Dropped too: what Postgres refuses, NUL and half a surrogate pair.
+ */
+const text = (max: number) => z.string().overwrite((s) => s.slice(0, max).replace(/\0|\p{Surrogate}/gu, ""));
 
 const usageWindow = z.object({ window: word(64), percent: z.number().min(0).max(100).nullable(), resetsAt: time.nullable() }).strict();
 /** `percent` is 0-100, `resetsAt` an ISO time. */
@@ -100,7 +105,7 @@ const ending = { usage: usageReport.optional(), sessionId: word(200).optional() 
 export const finishBody = z.discriminatedUnion("outcome", [
   // `files`: ids from the files endpoint.
   z.object({ ...ending, outcome: z.literal("completed"), summary: text(20_000), files: z.array(word(64)).max(50) }).strict(),
-  z.object({ ...ending, outcome: z.literal("needs_input"), summary: text(20_000), questions: z.array(text(2_000).min(1)).min(1).max(10) }).strict(),
+  z.object({ ...ending, outcome: z.literal("needs_input"), summary: text(20_000), questions: z.array(text(2_000)).min(1).max(10) }).strict(),
   z.object({ ...ending, outcome: z.literal("failed"), code: z.enum(FAIL_CODES), message: text(2_000), retryable: z.boolean() }).strict(),
   z.object({ ...ending, outcome: z.literal("waiting"), resumesAt: time }).strict(),
   z.object({ ...ending, outcome: z.literal("paused") }).strict(),
