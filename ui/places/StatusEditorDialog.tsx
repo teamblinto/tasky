@@ -33,6 +33,7 @@ export function StatusEditorDialog({ v: e }: { v: { sed: SedVals; stop: (event: 
                 className="zt-icon zt-xcl [width:32px] [height:32px] [border:0] [border-radius:8px] [background:transparent] [color:#6B7280] flex items-center justify-center cursor-pointer [padding:0]"
                 type="button"
                 onClick={e.sed.close}
+                disabled={e.sed.wf?.saving}
                 aria-label="Close"
                 data-tip="Close"
               >
@@ -121,7 +122,7 @@ export function StatusEditorDialog({ v: e }: { v: { sed: SedVals; stop: (event: 
                   )}
                 </div>
               </div>
-              <div className="grow min-w-0 box-border [padding:16px_24px_20px] flex flex-col [gap:12px] [border-left:1px_solid_#EEF0F3] max-[767px]:[border-left:0] max-[767px]:[border-top:1px_solid_#EEF0F3]">
+              <div className="grow min-w-0 box-border min-[768px]:w-0 [padding:16px_24px_20px] flex flex-col [gap:12px] [border-left:1px_solid_#EEF0F3] max-[767px]:[border-left:0] max-[767px]:[border-top:1px_solid_#EEF0F3]">
               {e.sed.inherit && (
                 <p className="m-0 [font-size:13px] [line-height:1.5] [color:#6B7280]">
                   Open the{" "}
@@ -331,6 +332,7 @@ export function StatusEditorDialog({ v: e }: { v: { sed: SedVals; stop: (event: 
                 className="zt-btn [height:36px] [padding:0_14px] [border:1px_solid_#E5E7EB] [border-radius:8px] [background:#FFFFFF] font-sans [font-size:13px] font-medium [color:#374151] cursor-pointer"
                 type="button"
                 onClick={e.sed.close}
+                disabled={e.sed.wf?.saving}
               >
                 Cancel
               </button>
@@ -344,7 +346,7 @@ export function StatusEditorDialog({ v: e }: { v: { sed: SedVals; stop: (event: 
                 onClick={e.sed.save}
                 disabled={e.sed.saveOff}
               >
-                Apply changes
+                {e.sed.wf?.saving ? "Saving…" : "Apply changes"}
               </button>
             </div>
           </div>

@@ -119,14 +119,14 @@ describe("status editor: workflow", () => {
   const stage = (statusId: string, patch: object = {}) => ({ statusId, mode: "manual", instruction: "", approveBefore: false, approveAfter: false, model: null, limits: {}, ...patch });
   const project = { instruction: "Be brief", model: "opus", dailyRunLimit: 7, shell: false, network: "open", repoUrl: null };
 
-  function editor({ aiRunner = null as object | null, saved = {} as Record<string, object | null> } = {}) {
+  function editor({ aiRunner = null as object | null, saved = {} as Record<string, object | null>, own = null as object[] | null, tasks = {} as object } = {}) {
     const snapshot = {
       workspace: { statuses: null },
       spaces: [{ id: "s", name: "Space", statuses: null }],
       folders: [],
-      projects: ["a", "b"].map((id) => ({ id, spaceId: "s", folderId: null, name: id, statuses: null, workflow: saved[id] ? { enabled: true, stages: {} } : null })),
+      projects: ["a", "b"].map((id) => ({ id, spaceId: "s", folderId: null, name: id, statuses: own, workflow: saved[id] ? { enabled: true, stages: {} } : null })),
       wsSettings: { statusTemplates: [] },
-      tasks: {},
+      tasks,
       aiRunner,
     } as unknown as Snapshot;
     let ui = { sed: null } as unknown as UiState;
@@ -154,7 +154,7 @@ describe("status editor: workflow", () => {
 
   const row = (vals: ReturnType<ReturnType<typeof editor>["v"]>, name: string) => vals.groups.flatMap((g) => g.rows).find((r) => r.name === name)!;
 
-  it("is not dirty after loading, and is after a change to a stage that is taken back", async () => {
+  it("is not dirty after loading, and not after the switch is turned on and off again", async () => {
     const e = editor();
     await e.open();
     expect(sedDirty(e.ui().sed)).toBe(false);
@@ -178,7 +178,7 @@ describe("status editor: workflow", () => {
 
   it("sends workflow.save when the workflow is on, or was on when opened", async () => {
     for (const enabled of [true, false]) {
-      const e = editor({ saved: enabled ? {} : { a: { enabled: true, project, stages: [] } } });
+      const e = editor(enabled ? {} : { own: [...DEFAULT_STATUSES], saved: { a: { enabled: true, project, stages: [] } } });
       await e.open();
       e.v().wf!.toggle();
       expect(await e.v().save()).toBe(true);
@@ -213,5 +213,113 @@ describe("status editor: workflow", () => {
     vi.stubGlobal("fetch", async () => Response.json({ error: "runner_off" }, { status: 409 }));
     expect(await e.v().save()).toBe(false);
     expect(e.v().wf!.error).toContain("AI runner");
+  });
+
+  const own = DEFAULT_STATUSES.map((x) => (x.id === "review" ? { ...x, name: "Our review" } : x));
+  const on = { enabled: true, project, stages: [stage("progress", { instruction: "Keep me" })] };
+
+  it("keeps the project's own list when the workflow arrives after a click on Inherit", async () => {
+    const e = editor({ own, saved: { a: on } });
+    e.act.setUi({ sed: openStatusEditor(e.snapshot, { type: "project", id: "a" }) });
+    const loading = loadWorkflow(e.act, "a");
+    e.v().useInherited();
+    expect(e.v().inherit).toBe(true);
+    await loading;
+    expect(e.v().inherit).toBe(false);
+    expect(sedDirty(e.ui().sed)).toBe(false);
+    await e.v().save();
+    expect(e.sent.map((x) => x.url)).toEqual(["/api/w/w/m/workflow.save"]);
+    expect(e.sent[0].body.statuses).toMatchObject(own.map((x) => ({ name: x.name })));
+  });
+
+  it("applies nothing while the list still says the project inherits, and Try again reads it anew", async () => {
+    const e = editor({ saved: { a: on } });
+    await e.open();
+    expect(e.v().wf!.load).toBe("error");
+    expect(e.v().saveOff).toBe(true);
+    expect(await e.v().save()).toBe(false);
+    expect(e.sent).toEqual([]);
+    e.snapshot.projects[0].statuses = own as never;
+    e.v().wf!.retry();
+    await vi.waitFor(() => expect(e.v().wf!.load).toBe("ready"));
+    expect(e.v().inherit).toBe(false);
+    expect(row(e.v(), "Our review")).toBeDefined();
+  });
+
+  it("never sends an inherited list with the workflow on", async () => {
+    const e = editor({ own, saved: { a: on } });
+    await e.open();
+    e.act.setUi({ sed: { ...e.ui().sed!, custom: false } });
+    expect(await e.v().save()).toBe(false);
+    expect(e.sent).toEqual([]);
+  });
+
+  it("turns the workflow off and inherits with two requests, and says what was saved when the second fails", async () => {
+    const e = editor({ own, saved: { a: on } });
+    await e.open();
+    e.v().wf!.toggle();
+    e.v().useInherited();
+    const urls: string[] = [];
+    let refuse = true;
+    vi.stubGlobal("fetch", async (url: string) => {
+      urls.push(url.split("/").at(-1)!);
+      return refuse && url.endsWith("statuses.set") ? Response.json({ error: "internal" }, { status: 500 }) : Response.json({ result: {} });
+    });
+    expect(await e.v().save()).toBe(false);
+    expect(urls).toEqual(["workflow.save", "statuses.set"]);
+    expect(e.v().wf!.error).toContain("turned off and saved");
+    refuse = false;
+    expect(await e.v().save()).toBe(true);
+  });
+
+  it("holds Apply while a copy loads, and drops it when the switch is turned off", async () => {
+    const e = editor({ saved: { b: on } });
+    await e.open();
+    e.v().wf!.toggle();
+    const answers: ((r: Response) => void)[] = [];
+    vi.stubGlobal("fetch", () => new Promise<Response>((r) => answers.push(r)));
+    const pick = e.v().wf!.sources[0].pick;
+    const done = pick();
+    expect(e.v().wf!.copying).toBe(true);
+    expect(e.v().saveOff).toBe(true);
+    expect(await e.v().save()).toBe(false);
+    // Turned off while it loads: the answer is dropped.
+    e.v().wf!.toggle();
+    answers[0](Response.json({ workflow: on }));
+    await done;
+    expect(e.v().wf!.on).toBe(false);
+    expect(e.v().wf!.project.instruction).toBe("");
+    expect(e.v().saveOff).toBe(false);
+  });
+
+  it("gives up on a save that hangs", async () => {
+    const e = editor();
+    await e.open();
+    e.v().wf!.toggle();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort());
+    vi.stubGlobal("fetch", (_: string, init: RequestInit) => (init.signal?.aborted ? Promise.reject(new Error("aborted")) : new Promise(() => {})));
+    expect(await e.v().save()).toBe(false);
+    expect(e.v().wf).toMatchObject({ saving: false, error: expect.stringContaining("may still have gone through") });
+    vi.restoreAllMocks();
+  });
+
+  it("is dirty after a change to a stage field or a project setting", async () => {
+    const e = editor({ own, saved: { a: on } });
+    for (const change of [() => row(e.v(), "In Progress").stage!.set({ instruction: "New" }), () => e.v().wf!.setProject({ network: "restricted" })]) {
+      await e.open();
+      expect(sedDirty(e.ui().sed)).toBe(false);
+      change();
+      expect(sedDirty(e.ui().sed)).toBe(true);
+    }
+  });
+
+  it("says Claude's work will be cancelled when a removed status has an active run", async () => {
+    for (const [state, said] of [["running", true], ["failed", false]] as const) {
+      const e = editor({ tasks: { t: { id: "t", projectId: "a", status: "x", run: { state } } }, own: [...own, { id: "x", name: "Extra", color: "#9CA3AF", group: "active" }] });
+      await e.open();
+      row(e.v(), "Extra").remove();
+      expect(e.v().movedNote).toContain("will move to To Do");
+      expect(e.v().movedNote.includes("Claude's work in this stage will be cancelled.")).toBe(said);
+    }
   });
 });

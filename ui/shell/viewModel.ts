@@ -182,6 +182,8 @@ export type SedWorkflow = {
   /** Turning it on took the list off "Inherit"; turning it off again puts that back. */
   wasInherited: boolean;
   copyOpen: boolean;
+  /** The project being copied from, while its workflow loads; "" otherwise. */
+  copying: string;
   /** Bumped when a copy or the template replaces the values, to remount the fields. */
   gen: number;
   saving: boolean;

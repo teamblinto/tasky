@@ -14,6 +14,13 @@ async function mutate(page: Page, name: string, body: unknown) {
   expect(status, name).toBe(200);
 }
 
+// The two projects, deleted however the test ends.
+let made: { page: Page; ids: string[] } | null = null;
+test.afterEach(async () => {
+  for (const id of made?.ids ?? []) await mutate(made!.page, "project.delete", { id });
+  made = null;
+});
+
 test("a workflow is set up, saved, reopened and copied", async ({ browser }, testInfo) => {
   test.setTimeout(120_000);
   const { APP_URL } = testInfo.project.metadata as Record<string, string>;
@@ -30,6 +37,7 @@ test("a workflow is set up, saved, reopened and copied", async ({ browser }, tes
     { id: `wfb${stamp}x`, name: `Flow B ${stamp}` },
   ];
   for (const p of [a, b]) await mutate(page, "project.create", { id: p.id, spaceId, folderId: null, name: p.name });
+  made = { page, ids: [a.id, b.id] };
 
   const editor = page.getByRole("dialog", { name: "Edit task statuses" });
   const names = () => editor.getByRole("textbox", { name: "Status name", exact: true }).evaluateAll((els) => els.map((e) => (e as HTMLInputElement).value));
@@ -50,7 +58,7 @@ test("a workflow is set up, saved, reopened and copied", async ({ browser }, tes
     expect((await saved).ok()).toBe(true);
     await expect(editor).toBeHidden();
   };
-  const final = ["To Do", "In Progress", "In Review", "Client check", "Blocked", "Complete"];
+  const final = ["To Do", "In Progress", "Sign off", "Client check", "Blocked", "Complete"];
   const checkValues = async () => {
     expect(await names()).toEqual(final);
     await editor.getByRole("button", { name: "Stage settings for In Progress" }).click();
@@ -88,6 +96,7 @@ test("a workflow is set up, saved, reopened and copied", async ({ browser }, tes
   await editor.getByRole("textbox", { name: "New status name in Active" }).press("Enter");
   await editor.getByRole("button", { name: "Drag to reorder Client check" }).press("ArrowUp");
   await editor.getByRole("button", { name: "Remove Scoping" }).click();
+  await editor.getByRole("textbox", { name: "Status name", exact: true }).nth(2).fill("Sign off");
   expect(await names()).toEqual(final);
 
   await editor.getByRole("button", { name: "Stage settings for In Progress" }).click();
@@ -116,6 +125,10 @@ test("a workflow is set up, saved, reopened and copied", async ({ browser }, tes
   await expect(workflow).toHaveAttribute("aria-checked", "true");
   await checkValues();
 
+  // Nothing wider than the dialog, at a desktop width and on a phone.
+  const sideways = () => editor.locator(".zt-scroll").first().evaluate((el) => el.scrollWidth - el.clientWidth);
+  expect(await sideways()).toBeLessThanOrEqual(0);
+
   // A phone: one column, the fields under their row, nothing wider than the dialog.
   await page.setViewportSize({ width: 390, height: 844 });
   const row = await editor.getByRole("button", { name: "Stage settings for In Progress" }).boundingBox();
@@ -124,7 +137,7 @@ test("a workflow is set up, saved, reopened and copied", async ({ browser }, tes
   expect(panel.x).toBeGreaterThanOrEqual(0);
   expect(panel.x + panel.width).toBeLessThanOrEqual(390);
   expect(panel.width).toBeGreaterThan(280);
-  expect(await editor.locator(".zt-scroll").first().evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  expect(await sideways()).toBeLessThanOrEqual(0);
   await fields.scrollIntoViewIfNeeded();
   await page.screenshot({ path: testInfo.outputPath("phone.png") });
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -156,6 +169,4 @@ test("a workflow is set up, saved, reopened and copied", async ({ browser }, tes
   expect((await member.request.get(`${APP_URL}/api/w/${SLUG}/projects/${a.id}/workflow`)).status()).toBe(404);
   await member.close();
 
-  for (const p of [a, b]) await mutate(page, "project.delete", { id: p.id });
-  await context.close();
 });

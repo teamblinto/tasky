@@ -40,7 +40,7 @@ export function openStatusEditor(s: Snapshot, place: StatusPlace): SedState {
   const start = statusEditorStart(statusPlaces(s), place);
   const wf: SedWorkflow | null =
     place.type === "project"
-      ? { load: "loading", enabled: false, wasOn: false, project: { ...NEW_PROJECT }, stages: {}, open: null, wasInherited: false, copyOpen: false, gen: 0, saving: false, error: "" }
+      ? { load: "loading", enabled: false, wasOn: false, project: { ...NEW_PROJECT }, stages: {}, open: null, wasInherited: false, copyOpen: false, copying: "", gen: 0, saving: false, error: "" }
       : null;
   return { place, ...start, kept: null, tplOpen: false, tplDel: "", tplName: null, addG: null, nn: "", nc: "", cp: null, wf, base: baseOf({ ...start, wf }) };
 }
@@ -65,12 +65,18 @@ function stageOf(stages: Record<string, WorkflowStage>, statusId: string): Workf
 /** Whether Apply saves the workflow too, not only the list. */
 const savesWorkflow = (wf: SedWorkflow | null): wf is SedWorkflow => !!wf && (wf.enabled || wf.wasOn);
 
+/** Apply waits: the workflow isn't known yet, a copy or a save is under way, or it is on beside "Inherit". */
+const applyWaits = ({ custom, wf }: SedState) => !!wf && (wf.load !== "ready" || wf.saving || !!wf.copying || (wf.enabled && !custom));
+
 const baseOf = ({ custom, list, wf }: { custom: boolean; list: Status[]; wf: SedWorkflow | null }) =>
   JSON.stringify([custom, list, savesWorkflow(wf) ? [wf.enabled, wf.project, list.map((s) => stageOf(wf.stages, s.id))] : null]);
 
+/** So a request that hangs can't hold the editor. */
+const TIMEOUT_MS = 30_000;
+
 async function fetchWorkflow(slug: string, projectId: string): Promise<{ workflow: Workflow | null } | null> {
   try {
-    const res = await fetch(`/api/w/${encodeURIComponent(slug)}/projects/${encodeURIComponent(projectId)}/workflow`, { cache: "no-store" });
+    const res = await fetch(`/api/w/${encodeURIComponent(slug)}/projects/${encodeURIComponent(projectId)}/workflow`, { cache: "no-store", signal: AbortSignal.timeout(TIMEOUT_MS) });
     return res.ok ? ((await res.json()) as { workflow: Workflow | null }) : null;
   } catch {
     return null;
@@ -101,7 +107,11 @@ export async function loadWorkflow(act: Pick<Acts, "workspaceSlug" | "getUi" | "
     };
     // The list may have been edited while this loaded: the base keeps the list as it opened.
     const [custom, list] = JSON.parse(cur.base) as [boolean, Status[]];
-    return { wf: loaded, base: baseOf({ custom, list, wf: loaded }) };
+    if (!loaded.enabled) return { wf: loaded, base: baseOf({ custom, list, wf: loaded }) };
+    // On means the project has its own list. Opened as inheriting, the list here is behind: read it again first.
+    if (!custom) return { wf: { ...wf, load: "error" } };
+    // "Inherit" clicked while this loaded is taken back.
+    return { wf: loaded, base: baseOf({ custom, list, wf: loaded }), ...(cur.custom ? {} : { custom: true, list: cur.kept ?? list }) };
   });
 }
 
@@ -109,13 +119,15 @@ const SAVE_ERRORS: Record<string, string> = {
   runner_off: "The AI runner isn't connected, so a stage can't be changed to AI.",
   workflow_on: "Turn the workflow off before inheriting statuses.",
   invalid: "Couldn't save: check that the limits and runs per day are within range.",
+  network: "Couldn't reach the server. The save may still have gone through, so reload to check.",
 };
 
 /** Apply with a workflow: waits for the server, and keeps the dialog open with its error. */
 async function saveWorkflow(act: Acts, cur: SedState, wf: SedWorkflow): Promise<boolean> {
   const projectId = cur.place.id;
   patchOpen(act, projectId, (_, w) => ({ wf: { ...w, saving: true, error: "" } }));
-  let res = await postMutation(act.workspaceSlug, "workflow.save", {
+  const send = (name: string, args: unknown) => postMutation(act.workspaceSlug, name, args, AbortSignal.timeout(TIMEOUT_MS));
+  let res = await send("workflow.save", {
     projectId,
     enabled: wf.enabled,
     statuses: statusesToSave(cur.list, false)!,
@@ -123,9 +135,12 @@ async function saveWorkflow(act: Acts, cur: SedState, wf: SedWorkflow): Promise<
     stages: cur.list.map((x) => stageOf(wf.stages, x.id)),
   });
   // Turned off and back to inheriting: the server only takes that once it is off.
-  if (res.ok && !cur.custom) res = await postMutation(act.workspaceSlug, "statuses.set", { placeType: "project", placeId: projectId, statuses: null });
+  const inheriting = res.ok && !wf.enabled && !cur.custom;
+  if (inheriting) res = await send("statuses.set", { placeType: "project", placeId: projectId, statuses: null });
   if (!res.ok) {
-    const error = SAVE_ERRORS[res.error] ?? "Couldn't save the workflow. Try again.";
+    const error = inheriting
+      ? "The workflow was turned off and saved, but the project couldn't be set back to inheriting and still has its own list. Press Apply changes to try again."
+      : (SAVE_ERRORS[res.error] ?? "Couldn't save the workflow. Try again.");
     patchOpen(act, projectId, (_, w) => ({ wf: { ...w, saving: false, error } }));
     return false;
   }
@@ -231,7 +246,7 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
   const inheritList = (x: SedState) =>
     Object.assign(x, { kept: x.list, list: normalizeStatusList(inheritedStatuses(places, place)), custom: false, addG: null, nn: "", nc: "", cp: null, tplName: null });
   const blank = statusListBlank(at.list);
-  const saveOff = blank || (!!at.wf && (at.wf.load !== "ready" || at.wf.saving));
+  const saveOff = blank || applyWaits(at);
   const aiReady = s.aiRunner !== null;
   const wfOn = at.wf?.load === "ready" && at.wf.enabled;
   const nnOk = !!at.nn.trim();
@@ -271,13 +286,15 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
   };
   const applyToPlace = (list: readonly Status[]) => applyTemplate(list, statusEditorStart(places, place).list);
   const copyFrom = async (sourceId: string) => {
-    editWf((wf) => void Object.assign(wf, { copyOpen: false, error: "" }));
+    editWf((wf) => void Object.assign(wf, { copyOpen: false, copying: sourceId, error: "" }));
     const res = await fetchWorkflow(act.workspaceSlug, sourceId);
     patchOpen(act, place.id, (cur, was) => {
+      // Turned off, reopened or another project picked meanwhile.
+      if (was.copying !== sourceId) return {};
       const from = res?.workflow;
-      if (!from) return { wf: { ...was, error: "Couldn't copy that workflow. Try again." } };
+      if (!from) return { wf: { ...was, copying: "", error: "Couldn't copy that workflow. Try again." } };
       const x = { ...cur };
-      const wf = { ...was, project: { ...from.project, shell: false, repoUrl: null } };
+      const wf = { ...was, copying: "", project: { ...from.project, shell: false, repoUrl: null } };
       // By position, as the template's stages: applyTemplate keeps the order but not always the ids.
       const source = statusEditorStart(places, { type: "project", id: sourceId }).list;
       const list = applyToPlace(source);
@@ -292,12 +309,17 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
   };
   const wf = at.wf && {
     load: at.wf.load,
-    retry: () => void loadWorkflow(act, place.id),
+    retry: () => {
+      // The list has caught up since it opened as inheriting: start over on the new one.
+      if (!(JSON.parse(at.base) as [boolean])[0] && statusEditorStart(places, place).custom) act.setUi({ sed: openStatusEditor(s, place) });
+      void loadWorkflow(act, place.id);
+    },
     on: at.wf.enabled,
     toggle: () =>
       editWf((w, x) => {
         w.enabled = !w.enabled;
         w.error = "";
+        w.copying = "";
         // A workflow keeps its own list; turning it off before saving undoes that.
         if (w.enabled && !x.custom) {
           Object.assign(x, { list: x.kept ?? x.list, custom: true });
@@ -316,6 +338,7 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
             fill(w, x, list, defaultStages(list, aiReady));
           }),
     copyOpen: at.wf.copyOpen,
+    copying: !!at.wf.copying,
     toggleCopy: () => editWf((w) => void (w.copyOpen = !w.copyOpen)),
     // The snapshot lists only projects this person sees; owners and managers manage those.
     sources: s.projects.filter((p) => p.id !== place.id && p.workflow?.enabled).map((p) => ({ id: p.id, name: p.name, pick: () => copyFrom(p.id) })),
@@ -487,7 +510,7 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
     /** Whether it saved; a workflow's save is waited for. */
     save: (): boolean | Promise<boolean> => {
       const cur = act.getUi().sed;
-      if (!cur || statusListBlank(cur.list) || (cur.wf && (cur.wf.load !== "ready" || cur.wf.saving))) return false;
+      if (!cur || statusListBlank(cur.list) || applyWaits(cur)) return false;
       if (savesWorkflow(cur.wf)) return saveWorkflow(act, cur, cur.wf);
       act.mutate(taskMutation("statuses.set", setArgs(cur)));
       act.setUi({ sed: null });

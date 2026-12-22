@@ -158,12 +158,13 @@ export const primaryClass = (off: boolean) =>
   (off ? "[background:#99C9F0] cursor-default" : "[background:#0070C9] cursor-pointer");
 
 /** A Settings → Integrations mutation, sent straight to the server (nothing optimistic): its result or its error code. */
-export async function postMutation<T>(slug: string, name: string, args: unknown): Promise<{ ok: true; result: T } | { ok: false; error: string }> {
+export async function postMutation<T>(slug: string, name: string, args: unknown, signal?: AbortSignal): Promise<{ ok: true; result: T } | { ok: false; error: string }> {
   try {
     const res = await fetch(`/api/w/${encodeURIComponent(slug)}/m/${encodeURIComponent(name)}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(args),
+      signal,
     });
     const body = (await res.json().catch(() => ({}))) as { result?: T; error?: string };
     return res.ok ? { ok: true, result: body.result as T } : { ok: false, error: body.error ?? "error" };

@@ -32,7 +32,7 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 }
 
 export function WorkflowControls({ wf }: { wf: Wf }) {
-  if (wf.load === "loading") return <p className="m-0 [font-size:13px] [color:#6B7280]">Loading workflow…</p>;
+  if (wf.load === "loading") return <p className="m-0 [font-size:13px] [color:#6B7280]" role="status">Loading workflow…</p>;
   if (wf.load === "error")
     return (
       <div className="flex flex-wrap items-center [gap:10px]" role="alert">
@@ -63,6 +63,11 @@ export function WorkflowControls({ wf }: { wf: Wf }) {
             </button>
           )}
         </div>
+      )}
+      {wf.copying && (
+        <p className="m-0 [font-size:13px] [color:#6B7280]" role="status">
+          Copying workflow…
+        </p>
       )}
       {wf.on && wf.copyOpen && (
         <ul className="zt-scroll m-0 [list-style:none] [max-height:200px] overflow-y-auto [border:1px_solid_#E5E7EB] [border-radius:8px] [padding:4px] flex flex-col [gap:2px]" aria-label="Projects with a workflow">
