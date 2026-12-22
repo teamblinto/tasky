@@ -146,6 +146,8 @@ const DEPT_BASE: Record<string, readonly [string, string, string]> = {
 };
 
 export type StatusChip = { id: string; label: string; color: string; bg: string; fg: string };
+/** A status as the task screens group and filter by it: `ids` are the statuses it stands for. */
+export type StatusGroup = StatusChip & { ids: string[] };
 export type Person = [name: string, initials: string, bg: string, fg: string];
 const FORMER: Person = ["Former member", "?", "#F3F4F6", "#6B7280"];
 
@@ -296,6 +298,24 @@ export function taskContext(s: Snapshot, today: string): TaskContext {
   };
 }
 
+/**
+ * The statuses a page groups and filters by. A project's are its own; the
+ * other pages mix projects, so statuses with the same name are one (the
+ * first one's id and colour). Complete stays apart: it has its own switch.
+ */
+export function statusGroups(c: Pick<TaskContext, "statusList">, projectId?: string): StatusGroup[] {
+  const list = c.statusList(projectId);
+  if (projectId !== undefined) return list.map((x) => ({ ...x, ids: [x.id] }));
+  const byName = new Map<string, StatusGroup>();
+  for (const x of list) {
+    const key = x.id === "done" ? "done" : `name:${x.label.trim().toLowerCase()}`;
+    const same = byName.get(key);
+    if (same) same.ids.push(x.id);
+    else byName.set(key, { ...x, ids: [x.id] });
+  }
+  return [...byName.values()];
+}
+
 const mine = (c: TaskContext, t: Task | undefined) => !!t && (t.assignee || c.me) === c.me;
 const managed = (c: TaskContext, t: Task | undefined) => !!t && t.pm === c.me && !!t.assignee && t.assignee !== c.me;
 
@@ -407,6 +427,8 @@ export type TaskRowVals = {
 };
 
 export type TaskGroupVals = {
+  /** Grouped by status: the statuses in this group. */
+  statusIds: string[];
   dropPatch: Partial<Task> | null;
   canDrop: boolean;
   boardKeep: boolean;
@@ -486,8 +508,8 @@ export type TaskListVals = {
   subsFg: string;
   subModes: { id: string; label: string; desc: string; checked: boolean }[];
   /** The page's status list (the filter's statuses). */
-  statuses: StatusChip[];
-  /** The statuses the page offers as filter chips: on My Tasks and Managed by Me, the ones its tasks are in. */
+  statuses: StatusGroup[];
+  /** The `statuses` ids offered as filter chips: on My Tasks and Managed by Me, the ones its tasks are in. */
   usedStatuses: string[];
 };
 
@@ -520,7 +542,7 @@ export function listFilters(ui: TaskUi, page: ListPage): FilterState {
 /** The collapsed-state key of a group (draftScopeKey, links.js:301). */
 export const groupScopeKey = (ui: Pick<TaskUi, "page" | "projectId">, key: string) => `${ui.page === "project" ? `project:${ui.projectId ?? ""}` : ui.page}:${key}`;
 
-type Grouping = { key: string; label: string; bg?: string; fg?: string; plain?: boolean; flag?: string; av?: Person | null; note?: string; test: (t: Task) => boolean; patch: Partial<Task> | null; keepEmpty: boolean; hideHead?: boolean };
+type Grouping = { key: string; label: string; bg?: string; fg?: string; plain?: boolean; flag?: string; av?: Person | null; note?: string; test: (t: Task) => boolean; patch: Partial<Task> | null; statusIds?: string[]; keepEmpty: boolean; hideHead?: boolean };
 
 export function selectTaskList(s: Snapshot, ui: TaskUi, today: string, ctx = taskContext(s, today), opts: { readOnly?: (t: Task) => boolean } = {}): TaskListVals | null {
   const page = listPageOf(ui);
@@ -530,6 +552,7 @@ export function selectTaskList(s: Snapshot, ui: TaskUi, today: string, ctx = tas
   const projectId = page === "project" ? (ui.projectId ?? "") : null;
   const managing = page === "managing";
   const statuses = c.statusList(page === "project" ? projectId! : undefined);
+  const groupedStatuses = statusGroups(c, page === "project" ? projectId! : undefined);
   const statusById = Object.fromEntries(statuses.map((x) => [x.id, x]));
   const circles = c.circles(statuses);
 
@@ -570,9 +593,9 @@ export function selectTaskList(s: Snapshot, ui: TaskUi, today: string, ctx = tas
 
   let groupings: Grouping[];
   if (groupBy === "status") {
-    groupings = statuses
-      .filter((o) => statusOn(o.id))
-      .map((o) => ({ key: "st-" + o.id, label: o.label, bg: o.bg, fg: o.fg, test: (t) => t.status === o.id, patch: { status: o.id }, keepEmpty: page === "project" && o.id !== "done" }));
+    groupings = groupedStatuses
+      .filter((o) => o.ids.some(statusOn))
+      .map((o) => ({ key: "st-" + o.id, label: o.label, bg: o.bg, fg: o.fg, test: (t) => o.ids.includes(t.status), patch: { status: o.id }, statusIds: o.ids, keepEmpty: page === "project" && o.id !== "done" }));
   } else if (groupBy === "due") {
     const bucket = (t: Task) => (t.status === "done" ? "done" : !t.due ? "none" : t.due < c.today ? "overdue" : t.due === c.today ? "today" : "upcoming");
     groupings = (
@@ -750,6 +773,7 @@ export function selectTaskList(s: Snapshot, ui: TaskUi, today: string, ctx = tas
     const adding = page === "project" && ui.mtAdd === o.key;
     const dp = dropPatch(o);
     return {
+      statusIds: o.statusIds ?? [],
       dropPatch: dp,
       canDrop: !!dp,
       boardKeep: (groupBy === "priority" && !!o.flag) || groupBy === "dept",
@@ -838,8 +862,8 @@ export function selectTaskList(s: Snapshot, ui: TaskUi, today: string, ctx = tas
     subsBg: subMode !== "collapsed" ? "#E6F4FF" : "transparent",
     subsFg: subMode !== "collapsed" ? "#0060AD" : "#6B7280",
     subModes: SUB_MODES.map(([id, label, desc]) => ({ id, label, desc, checked: subMode === id })),
-    statuses,
-    usedStatuses: statuses.map((x) => x.id).filter((id) => page === "project" || pageIds.some((t) => Q[t].status === id)),
+    statuses: groupedStatuses,
+    usedStatuses: groupedStatuses.filter((x) => page === "project" || pageIds.some((id) => x.ids.includes(Q[id].status))).map((x) => x.id),
   };
 }
 
@@ -911,8 +935,10 @@ export type DashboardVals = {
   guestNothing: boolean;
   filterActive: boolean;
   filters: FilterState;
-  /** The global status list (`so`): filter chips and pickers. */
-  statuses: StatusChip[];
+  /** The global status list (`so`) for the filter, same names as one. */
+  statuses: StatusGroup[];
+  /** The `statuses` ids my tasks are in: the filter's chips. */
+  usedStatuses: string[];
 };
 
 /** The Priority List ids: my order minus removed, tasks still mine (`h0`, TMB:774). */
@@ -953,12 +979,21 @@ export function selectDashboard(s: Snapshot, ui: TaskUi, today: string, ctx = ta
   });
   const f = ui.filters ?? DASH_FILTERS;
   const myIds = Object.keys(Q).filter((id) => mine(c, Q[id]));
-  const visibleGroups = statuses.filter((o) => (o.id === "done" ? ui.showDone : f.status[o.id] !== false));
-  const groups = visibleGroups.map((o, gi): DashGroupVals => {
+  const groupedStatuses = statusGroups(c);
+  const visibleGroups = groupedStatuses
+    .map((o) => {
+      const on = o.ids.filter((x) => (x === "done" ? ui.showDone : f.status[x] !== false));
+      return { o, ids: myIds.filter((id) => on.includes(Q[id].status) && f.prio[Q[id].priority] !== false && dueFilterPasses(f, Q[id], today)).sort((a, b) => compareByDue(Q[a], Q[b])) };
+    })
+    .filter((g) => g.ids.length);
+  const groups = visibleGroups.map(({ o, ids }, gi): DashGroupVals => {
     const open = !!ui.openGroups[o.id];
-    const ids = myIds.filter((id) => Q[id].status === o.id && f.prio[Q[id].priority] !== false && dueFilterPasses(f, Q[id], today)).sort((a, b) => compareByDue(Q[a], Q[b]));
     return {
-      ...o,
+      id: o.id,
+      label: o.label,
+      color: o.color,
+      bg: o.bg,
+      fg: o.fg,
       count: ids.length,
       open,
       expanded: open ? "true" : "false",
@@ -999,6 +1034,7 @@ export function selectDashboard(s: Snapshot, ui: TaskUi, today: string, ctx = ta
     guestNothing,
     filterActive: filterActive(f, false, false),
     filters: f,
-    statuses,
+    statuses: groupedStatuses,
+    usedStatuses: groupedStatuses.filter((x) => myIds.some((id) => x.ids.includes(Q[id].status))).map((x) => x.id),
   };
 }

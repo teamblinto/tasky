@@ -20,7 +20,8 @@ import {
   taskContext,
   type FilterState,
   type ListPage,
-  type StatusChip,
+  statusGroups,
+  type StatusGroup,
   type TaskUi,
 } from "@/lib/selectors/tasks";
 import { createId } from "@/lib/ids";
@@ -229,14 +230,15 @@ export function taskValues(server: Snapshot, ui: UiState, d: DetailDeps) {
       });
       d.setUi({ mtDraft: "", mtAdd: null, mtClosed: { ...now.mtClosed, [groupScopeKey(tui, g.key)]: false }, mtNew: [...now.mtNew, id], menu: null });
     };
+    /** The group's status as the task's own project has it (a group can hold several projects' statuses of one name). */
+    const statusFor = (t: Task, g: (typeof list.groups)[number]) => ctx.statusList(t.projectId).find((x) => g.statusIds.includes(x.id))?.id;
     const canMoveTo = (taskId: string, key: string) => {
       const t = d.getServer().tasks[taskId];
       const g = list.boardGroups.find((x) => x.key === key);
       if (!t || !g?.dropPatch) return false;
       const uid = g.dropPatch.assignee;
       if (uid && !(server.projectMembers[t.projectId] ?? []).includes(uid)) return false;
-      const st = g.dropPatch.status;
-      return !st || ctx.statusList(t.projectId).some((x) => x.id === st);
+      return !g.dropPatch.status || !!statusFor(t, g);
     };
     mt = {
       show: true,
@@ -256,7 +258,7 @@ export function taskValues(server: Snapshot, ui: UiState, d: DetailDeps) {
         const g = list.boardGroups.find((x) => x.key === key);
         if (!g?.dropPatch || g.rows.some((r) => r.id === taskId) || !canMoveTo(taskId, key)) return;
         const t = d.getServer().tasks[taskId];
-        const patch = g.dropPatch as Record<string, string>;
+        const patch = (g.dropPatch.status ? { status: statusFor(t, g) } : g.dropPatch) as Record<string, string>;
         if (Object.keys(patch).every((k) => (t[k as keyof Task] || "") === patch[k])) return;
         d.acts.update(taskId, patch);
         closeMenu();
@@ -361,7 +363,8 @@ export function taskValues(server: Snapshot, ui: UiState, d: DetailDeps) {
   const f: FilterState = page ? listFilters(tui, page) : (ui.filters ?? DASH_FILTERS);
   const base = page ? LIST_FILTERS : DASH_FILTERS;
   const active = page ? list!.filterActive : !!dash?.filterActive;
-  const statusList: StatusChip[] = page ? list!.statuses : (dash?.statuses ?? ctx.statusList());
+  const statusList: StatusGroup[] = (list ?? dash)?.statuses ?? statusGroups(ctx);
+  const usedStatuses = (list ?? dash)?.usedStatuses ?? [];
   function openPanel(e: MouseEvent) {
     stop(e);
     const cur = d.getUi().menu;
@@ -377,7 +380,11 @@ export function taskValues(server: Snapshot, ui: UiState, d: DetailDeps) {
     return p ? listFilters(taskUiOf(now), p) : (now.filters ?? DASH_FILTERS);
   };
   const statuses = statusList.filter((x) => x.id !== "done");
-  const allStatus = (x: FilterState) => statuses.every((s) => statusOn(x, s.id));
+  const groupOn = (x: FilterState, s: StatusGroup) => s.ids.some((id) => statusOn(x, id));
+  const setGroup = (x: FilterState, s: StatusGroup, on: boolean) => {
+    for (const id of s.ids) x.status[id] = on;
+  };
+  const allStatus = (x: FilterState) => statuses.every((s) => s.ids.every((id) => statusOn(x, id)));
   const allPrio = (x: FilterState) => PRIOS.every((p) => x.prio[p] !== false);
   const calField: "from" | "to" = fMenu?.calField ?? (f.from && !f.to ? "to" : "from");
   const setCalField = (c: "from" | "to") => {
@@ -453,20 +460,20 @@ export function taskValues(server: Snapshot, ui: UiState, d: DetailDeps) {
     legendDisplay: only ? "none" : "block",
     showStatus: !only || only === "status",
     // A picked status keeps its chip when its last task leaves it, so it can be turned off.
-    statusOpts: statuses.filter((s) => !list || list.usedStatuses.includes(s.id) || (!allStatus(f) && statusOn(f, s.id))).map((s) =>
+    statusOpts: statuses.filter((s) => usedStatuses.includes(s.id) || (!allStatus(f) && groupOn(f, s))).map((s) =>
       look({
         label: s.label,
         bg: s.bg,
         fg: s.fg,
         dot: s.fg,
-        checked: !allStatus(f) && statusOn(f, s.id),
+        checked: !allStatus(f) && groupOn(f, s),
         toggle: () => {
           const h = curFilter();
-          const on = statuses.filter((x) => statusOn(h, x.id));
+          const on = statuses.filter((x) => groupOn(h, x));
           editFilter((x) => {
-            if (allStatus(h)) for (const j of statuses) x.status[j.id] = j.id === s.id;
-            else if (statusOn(h, s.id) && on.length <= 1) for (const j of statuses) x.status[j.id] = true;
-            else x.status[s.id] = !statusOn(x, s.id);
+            if (allStatus(h)) for (const j of statuses) setGroup(x, j, j.id === s.id);
+            else if (groupOn(h, s) && on.length <= 1) for (const j of statuses) setGroup(x, j, true);
+            else setGroup(x, s, !groupOn(x, s));
           });
         },
       }),

@@ -22,7 +22,7 @@ import {
   type RepeatDraft,
   type RepeatFreq,
 } from "@/lib/repeat";
-import { groupScopeKey, type TaskContext } from "@/lib/selectors/tasks";
+import { groupScopeKey, statusGroups, type TaskContext } from "@/lib/selectors/tasks";
 import { isOpenSprint, PRIORITIES, type Priority } from "@/lib/tasks";
 import { sprintsOf } from "@/lib/sprints";
 import type { TaskArgs, TaskPatch } from "@/lib/taskMutations";
@@ -597,6 +597,7 @@ export function dialogValues(server: Snapshot, ui: UiState, d: TaskDeps, ctx: Ta
         await files.reloadDetail(id);
       });
     }
+    const group = now.page === "project" ? undefined : statusGroups(ctx).find((g) => g.ids.includes(u.status));
     d.setUi({
       ct: null,
       ctBase: null,
@@ -604,7 +605,7 @@ export function dialogValues(server: Snapshot, ui: UiState, d: TaskDeps, ctx: Ta
       lk: null,
       lkEdit: null,
       menu: null,
-      mtClosed: { ...now.mtClosed, [groupScopeKey(now, "st-" + u.status)]: false },
+      mtClosed: { ...now.mtClosed, [groupScopeKey(now, "st-" + (group?.id ?? u.status))]: false },
       mtNew: [...now.mtNew, id],
     });
     return true;

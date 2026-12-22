@@ -56,6 +56,25 @@ describe("task selectors", () => {
     expect(list("mytasks", { mtQuery: "nothing" })).toMatchObject({ groups: [], empty: true, usedStatuses: ["progress"] });
     expect(list("project").groups.map((g) => g.key)).toEqual(expect.arrayContaining(["st-todo", "st-progress", "st-review", "st-blocked"]));
   });
+  it("same-named statuses of different projects are one, except on a project's own page", () => {
+    const st = (id: string, name: string) => ({ id, name, color: "#0091FF", group: "active" as const });
+    const project = (id: string, statuses: ReturnType<typeof st>[]) => ({ id, spaceId: "s", folderId: null, name: id, position: 0, statuses });
+    const snap = {
+      ...empty("member"),
+      spaces: [{ id: "s", name: "S", position: 0, statuses: null }],
+      projects: [project("p1", [st("d1", "Design"), st("w1", "Writing")]), project("p2", [st("d2", " design")])],
+      tasks: { a: t("a", { status: "d1" }), b: t("b", { status: "d2", projectId: "p2" }) },
+    } as unknown as Snapshot;
+    const list = selectTaskList(snap, { ...DEFAULT_TASK_UI, page: "mytasks" }, "2026-11-30")!;
+    expect(list.groups.map((g) => [g.label, g.count, g.statusIds])).toEqual([["Design", 2, ["d1", "d2"]]]);
+    expect(list.usedStatuses).toEqual(["d1"]);
+    const only1 = { ...LIST_FILTERS, status: { ...LIST_FILTERS.status, d2: false } };
+    expect(selectTaskList(snap, { ...DEFAULT_TASK_UI, page: "mytasks", mtFilters: only1 }, "2026-11-30")!.groups.map((g) => g.count)).toEqual([1]);
+    expect(selectTaskList(snap, { ...DEFAULT_TASK_UI, page: "project", projectId: "p2" }, "2026-11-30")!.groups.map((g) => g.statusIds)).toEqual([["d2"]]);
+    const dash = selectDashboard(snap, DEFAULT_TASK_UI, "2026-11-30");
+    expect(dash.groups.map((g) => [g.label, g.count])).toEqual([["Design", 2]]);
+    expect(dash.usedStatuses).toEqual(["d1"]);
+  });
   it("stats count top-level tasks assigned to me; done this week by completion day", () => {
     const tasks = {
       a: t("a", { due: "2026-11-30" }),

@@ -278,6 +278,9 @@ ${t.priority ?? ""}
                       </span>
                     </div>
                   )}
+                  {!e.guestNothing && !e.groups.length && (
+                    <div className="px-[24px] py-[40px] text-center text-[13px] text-[#6B7280]">No tasks to show</div>
+                  )}
                   {(e.guestNothing ? [] : e.groups || []).map((t, n) => (
                     <Fragment key={t.id ?? n}>
                       <div
