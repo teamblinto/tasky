@@ -45,6 +45,7 @@
     ".next-test",
     "lint/fixtures",
     "server.ts",
-    "server/**"
+    "server/**",
+    "runner"
   ]
 }

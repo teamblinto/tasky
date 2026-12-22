@@ -1,0 +1,5 @@
+# The runner is installed on its own. This file stops an install here from using the root's workspace.
+
+# The MCP SDK takes either major. Its lockfile pick, 1.x, has GHSA-rmxm-3fg6-px4f.
+overrides:
+  "@modelcontextprotocol/sdk>@hono/node-server": 2.1.13

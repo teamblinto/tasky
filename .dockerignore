@@ -17,3 +17,5 @@ docs
 !db/seed/MAPPING.md
 docker-compose.yml
 ops
+# The AI runner runs on a server of its own (runner/README.md).
+runner

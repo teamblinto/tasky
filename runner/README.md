@@ -1,0 +1,40 @@
+# Tasky AI runner
+
+A program that carries out Tasky's AI runs with Claude, on a server of its own. Tasky's image does not include it.
+
+It is not complete: today it checks its settings and reports to Tasky, and it claims no run.
+
+## Requirements
+
+- Node 22.18 or later. It runs the TypeScript as it is, so there is no build step.
+- A user that is not root, signed in to Claude.
+- The root's dependencies installed too (`pnpm install` there): the types shared with Tasky are in `lib/`.
+
+## Run it
+
+```sh
+pnpm install --frozen-lockfile   # at the root, then again in runner/
+node src/main.ts                 # in runner/
+```
+
+## Settings
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `TASKY_URL` | required | Tasky's address. https, or http for `localhost` and `127.0.0.1` |
+| `RUNNER_TOKEN` | required | The runner's token, `tskr_…`. Tasky keeps only its hash |
+| `MAX_RUNS` | 2 | Runs at once, 1 to 10 |
+| `WEB_ALLOWED_DOMAINS` | empty | Domains for "Restricted" web access, separated by commas. Empty turns the web tools off there |
+| `RUN_MEMORY_MAX` | `2G` | Memory limit of a run |
+
+It refuses to start when one of these is set, also to nothing:
+
+- `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY`: runs use the user's own Claude login only.
+- `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`, `DISABLE_GROWTHBOOK`: they break Remote Control.
+
+## Test
+
+```sh
+pnpm test
+pnpm typecheck
+```

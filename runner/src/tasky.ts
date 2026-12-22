@@ -1,0 +1,269 @@
+// Calls to Tasky's runner API (docs/ai-workflow-implementation-plan.md §6.2).
+// Network errors, 429 and 5xx are tried again until the caller's signal aborts
+// or the run's lease turns out to be lost. Nothing here writes a log, and no
+// error holds the address, the token or anything that was sent.
+//
+// What the callers must do themselves: remove secrets from a text before it
+// gets here, since this cuts texts that are too long.
+import type { ClaimBody, ClaimReply, EventsBody, EventsReply, FinishBody, FinishReply, RunEvent, TaskForRun, UsageReport } from "../../lib/runner.ts";
+
+const TIMEOUT = 30_000;
+const MAX_WAIT = 30_000;
+/** A `retry-after` is obeyed up to this. */
+const MAX_RETRY_AFTER = 300_000;
+const MAX_BODY = 1024 * 1024;
+
+/** The run isn't this runner's any more. Send nothing more for it. After a finish: there is nothing left to do. */
+export class LeaseLost extends Error {
+  constructor() {
+    super("The run's lease is lost");
+  }
+}
+export class BadToken extends Error {
+  constructor() {
+    super("Tasky refused the token");
+  }
+}
+/** Any other refusal. `code` is Tasky's error code. */
+export class TaskyError extends Error {
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string) {
+    super(`Tasky answered ${status} (${code})`);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export type Tasky = ReturnType<typeof createTasky>;
+
+type Call = {
+  method?: "POST";
+  lease?: string;
+  body?: string | Uint8Array<ArrayBuffer>;
+  type?: string;
+  /** Ends the call: the request on its way and any further try. */
+  signal?: AbortSignal;
+  /** Ends further tries only. */
+  stop?: AbortSignal;
+};
+
+export function createTasky(o: { url: string; token: string; fetch?: typeof fetch; onRetry?: (call: string, why: string) => void }) {
+  // ponytail: one entry per lost lease until the runner restarts.
+  const lost = new Set<string>();
+
+  async function call<T>(name: string, path: string, c: Call, read: (res: Response) => Promise<T>): Promise<T> {
+    const headers: Record<string, string> = { authorization: `Bearer ${o.token}` };
+    if (c.lease) headers["x-lease-token"] = c.lease;
+    if (c.type) headers["content-type"] = c.type;
+    const either = AbortSignal.any([c.signal, c.stop].filter((s) => s !== undefined));
+
+    for (let tries = 0; ; tries++) {
+      if (c.lease && lost.has(c.lease)) throw new LeaseLost();
+      c.signal?.throwIfAborted();
+      let wait = Math.min(1000 * 2 ** tries, MAX_WAIT);
+      let why: string;
+      // Not AbortSignal.timeout: tests can't move its clock.
+      const timeout = new AbortController();
+      const timer = setTimeout(() => timeout.abort(), TIMEOUT);
+      try {
+        const res = await (o.fetch ?? fetch)(`${o.url}/api/runner/${path}`, {
+          method: c.method ?? "GET",
+          headers,
+          body: c.body,
+          // Followed, the token would go wherever it points.
+          redirect: "manual",
+          signal: c.signal ? AbortSignal.any([c.signal, timeout.signal]) : timeout.signal,
+        });
+        if (res.ok) return await read(res);
+        const code = await errorCode(res);
+        if (res.status === 401) throw new BadToken();
+        if (c.lease && res.status === 409 && (code === "lease_lost" || code === "unknown")) {
+          lost.add(c.lease);
+          throw new LeaseLost();
+        }
+        if (res.status !== 429 && res.status < 500) throw new TaskyError(res.status, code);
+        wait = Math.max(wait, retryAfter(res));
+        why = `HTTP ${res.status}`;
+      } catch (error) {
+        if (error instanceof LeaseLost || error instanceof BadToken || error instanceof TaskyError) throw error;
+        c.signal?.throwIfAborted();
+        why = networkCode(error);
+      } finally {
+        clearTimeout(timer);
+      }
+      either.throwIfAborted();
+      o.onRetry?.(name, why);
+      await sleep(wait, either);
+      either.throwIfAborted();
+    }
+  }
+
+  const post = <T>(name: string, path: string, body: unknown, c: Call = {}) =>
+    call(name, path, { ...c, method: "POST", type: "application/json", body: typeof body === "string" ? body : JSON.stringify(body) }, (res) => res.json() as Promise<T>);
+
+  const runPath = (run: string, what: string) => `runs/${encodeURIComponent(run)}/${what}`;
+
+  return {
+    /** `stop` ends the retrying only: a claim on its way may come back with a run. */
+    claim: (body: ClaimBody, stop?: AbortSignal) => post<ClaimReply>("claim", "claim", fitClaim(body), { stop }),
+
+    /** Sent in as many calls as their number and size need. An empty list renews the lease. */
+    async sendEvents(run: string, lease: string, body: EventsBody, signal?: AbortSignal): Promise<EventsReply> {
+      const send = (b: unknown) => post<EventsReply>("events", runPath(run, "events"), b, { lease, signal });
+      let cancel = false;
+      for (const batch of batches(fitEvents(body))) {
+        const sent = JSON.stringify(batch);
+        try {
+          cancel = (await send(sent)).cancel || cancel;
+        } catch (error) {
+          if (!(error instanceof TaskyError && error.status === 400)) throw error;
+          // Never the same body again. What was refused is dropped, and a note says so.
+          const [first] = batch.events;
+          const note = { text: `Tasky refused ${batch.events.length} events, so they are missing here.` };
+          const instead = JSON.stringify({ events: first ? [{ seq: first.seq, kind: "note", payload: note }] : [] });
+          if (instead === sent) throw error;
+          cancel = (await send(instead)).cancel || cancel;
+        }
+      }
+      return { cancel };
+    },
+
+    /** Tried until Tasky has it: a lost result means the run is paid for again. */
+    async finish(run: string, lease: string, body: FinishBody, signal?: AbortSignal): Promise<FinishReply> {
+      const send = (b: string) => post<FinishReply>("finish", runPath(run, "finish"), b, { lease, signal });
+      const full = fitFinish(body);
+      const bare: FinishBody = { ...full, usage: undefined, sessionId: undefined, ...(full.outcome === "completed" ? { files: [] } : {}) };
+      const failed: FinishBody = { outcome: "failed", code: "bad_result", message: "Tasky refused the result of this run.", retryable: false };
+      let refused: unknown;
+      // Never the same body again after a 400: a finished run must not be repeated.
+      for (const b of new Set([full, bare, failed].map((x) => JSON.stringify(x)))) {
+        try {
+          return await send(b);
+        } catch (error) {
+          if (!(error instanceof TaskyError && error.status === 400)) throw error;
+          refused = error;
+        }
+      }
+      throw refused;
+    },
+
+    getTask: (run: string, lease: string, signal?: AbortSignal) => call("task", runPath(run, "task"), { lease, signal }, (res) => res.json() as Promise<TaskForRun>),
+
+    getFile: (run: string, lease: string, id: string, signal?: AbortSignal) =>
+      call("file", runPath(run, `files?${new URLSearchParams({ id })}`), { lease, signal }, async (res) => new Uint8Array(await res.arrayBuffer())),
+
+    async putFile(run: string, lease: string, file: { id: string; name: string; data: Uint8Array<ArrayBuffer> }, signal?: AbortSignal): Promise<void> {
+      const path = runPath(run, `files?${new URLSearchParams({ id: file.id, name: file.name })}`);
+      try {
+        await call("upload", path, { method: "POST", lease, signal, type: "application/octet-stream", body: file.data }, (res) => res.arrayBuffer());
+      } catch (error) {
+        // The runner chose the id, so this file is already there.
+        if (!(error instanceof TaskyError && error.code === "id_conflict")) throw error;
+      }
+    },
+  };
+}
+
+/** Waits `ms`, less when `signal` aborts. Not node:timers/promises, whose clock tests can't move. */
+export function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((done) => {
+    if (signal.aborted) return done();
+    const end = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", end);
+      done();
+    };
+    const timer = setTimeout(end, ms);
+    signal.addEventListener("abort", end);
+  });
+}
+
+/** Tasky's error code, and nothing else that an answer may hold. */
+async function errorCode(res: Response): Promise<string> {
+  const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
+  return typeof body?.error === "string" && /^[a-z_]{1,40}$/.test(body.error) ? body.error : "unknown";
+}
+
+function retryAfter(res: Response): number {
+  const value = res.headers.get("retry-after") ?? "";
+  const ms = /^\d+$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+  return Number.isFinite(ms) ? Math.min(ms, MAX_RETRY_AFTER) : 0;
+}
+
+/** Such as ECONNREFUSED. Never the message of a failed fetch: it can hold the address. */
+function networkCode(error: unknown): string {
+  const code = (error as { cause?: { code?: unknown } } | null)?.cause?.code;
+  return typeof code === "string" && /^[A-Z0-9_]+$/.test(code) ? code : "network error";
+}
+
+// What Tasky would answer 400 to (§6.2, "Sizes"), brought within its limit.
+
+const isWord = (value: string | undefined, max: number): value is string => !!value && value.length <= max && /^[\x20-\x7e]+$/.test(value);
+const start = (text: string, max: number) => text.slice(0, max);
+
+function fitClaim(body: ClaimBody): ClaimBody {
+  return { ...body, usage: body.usage && body.usage.filter((w) => isWord(w.window, 64)).slice(0, 20), folders: body.folders?.slice(0, 1000) };
+}
+
+const fitUsage = (usage: UsageReport | undefined) => (usage && isWord(usage.sessionId, 200) ? usage : undefined);
+
+function fitEvent(event: RunEvent): RunEvent {
+  if (event.kind === "tool") {
+    const { toolId, label, detail, state } = event.payload;
+    const id = toolId.replace(/[^\x20-\x7e]/g, "?").slice(0, 200) || "?";
+    return { ...event, payload: { toolId: id, label: start(label, 200), detail: start(detail, 2000), state } };
+  }
+  if (event.kind === "file") {
+    const { name, fileId, reason } = event.payload;
+    return { ...event, payload: { name: start(name, 500), fileId: isWord(fileId ?? undefined, 64) ? fileId : null, reason: reason && start(reason, 500) } };
+  }
+  return { ...event, payload: { text: start(event.payload.text, 20_000) } };
+}
+
+function fitEvents({ events, sessionId, remote, usage }: EventsBody): EventsBody {
+  return {
+    events: events.map(fitEvent),
+    sessionId: isWord(sessionId, 200) ? sessionId : undefined,
+    remote: remote && {
+      state: remote.state,
+      sessionId: isWord(remote.sessionId, 200) ? remote.sessionId : undefined,
+      url: remote.url?.startsWith("https://") && remote.url.length <= 2000 ? remote.url : undefined,
+    },
+    usage: fitUsage(usage),
+  };
+}
+
+/** At most 64 events and 1 MiB each. The session, link and usage go with the first. */
+function batches({ events, ...rest }: EventsBody): EventsBody[] {
+  const size = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+  const all: EventsBody[] = [{ ...rest, events: [] }];
+  let bytes = size(all[0]);
+  for (const event of events) {
+    const add = size(event) + 1;
+    let batch = all[all.length - 1];
+    if (batch.events.length === 64 || (batch.events.length && bytes + add > MAX_BODY)) {
+      all.push((batch = { events: [] }));
+      bytes = size(batch);
+    }
+    batch.events.push(event);
+    bytes += add;
+  }
+  return all;
+}
+
+function fitFinish(body: FinishBody): FinishBody {
+  const ending = { usage: fitUsage(body.usage), sessionId: isWord(body.sessionId, 200) ? body.sessionId : undefined };
+  switch (body.outcome) {
+    case "completed":
+      return { ...body, ...ending, summary: start(body.summary, 20_000), files: body.files.filter((id) => isWord(id, 64)).slice(0, 50) };
+    case "needs_input":
+      if (!body.questions.length) return { ...ending, outcome: "failed", code: "bad_result", message: "Claude asked for input without a question.", retryable: false };
+      return { ...body, ...ending, summary: start(body.summary, 20_000), questions: body.questions.slice(0, 10).map((q) => start(q, 2000)) };
+    case "failed":
+      // Of an error output the end says what happened.
+      return { ...body, ...ending, message: body.message.slice(-2000) };
+    default:
+      return { ...body, ...ending };
+  }
+}
