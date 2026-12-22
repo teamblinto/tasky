@@ -7,7 +7,7 @@
 // project (a move: the old and the new one), published after commit.
 // Input schemas and the client's optimistic applies: lib/taskMutations.ts;
 // the domain rules both run: lib/tasks.ts, lib/repeat.ts.
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import * as schema from "../db/schema.ts";
 import { createId } from "../lib/ids.ts";
 import { nextOccurrence } from "../lib/repeat.ts";
@@ -519,6 +519,51 @@ const prioritySet = defineMutation({
 });
 
 /**
+ * Writes a place's status list (null: inherit; the workspace: placeId unused)
+ * and sends each task whose status left its project's list back to To Do,
+ * which it returns. Emits: task upd for each of those. The caller has checked
+ * that the person may, and that the list is valid.
+ */
+export async function applyStatuses(
+  tx: Tx,
+  ctx: MemberCtx,
+  w: World,
+  place: { type: "workspace" | "space" | "folder" | "project"; id: string },
+  list: Status[] | null,
+  emit: Emit,
+): Promise<{ id: string; projectId: string }[]> {
+  if (place.type === "workspace") await tx.update(schema.workspaces).set({ statuses: list }).where(eq(schema.workspaces.id, ctx.workspaceId));
+  else {
+    const t = place.type === "space" ? schema.spaces : place.type === "folder" ? schema.folders : schema.projects;
+    await tx.update(t).set({ statuses: list }).where(and(eq(t.id, place.id), eq(t.workspaceId, ctx.workspaceId)));
+  }
+  const after: StatusPlaces = {
+    ...w.places,
+    workspaceStatuses: place.type === "workspace" ? list : w.places.workspaceStatuses,
+    spaces: w.places.spaces.map((s) => (place.type === "space" && s.id === place.id ? { ...s, statuses: list } : s)),
+    folders: w.places.folders.map((f) => (place.type === "folder" && f.id === place.id ? { ...f, statuses: list } : f)),
+    projects: w.places.projects.map((p) => (place.type === "project" && p.id === place.id ? { ...p, statuses: list } : p)),
+  };
+  // Reset tasks whose status left their project's list (a project the caller can't open included: its list changed too).
+  const reset: { id: string; projectId: string }[] = [];
+  // Each reset is a status change, notified as the prototype's setState does (TMB:12140-12152, TM:1353-1360).
+  const notify = await notifier(tx, ctx, w.data, emit);
+  for (const p of w.data.projects) {
+    const list = projectStatuses(after, p.id);
+    const ids = list.map((s) => s.id);
+    const gone = and(eq(schema.tasks.projectId, p.id), isNull(schema.tasks.deletedAt), sql`not (${schema.tasks.status} = any(${sql.param(ids)}::text[]))`);
+    // Locked in `seq` order, as every loop that writes several tasks goes, so two can't deadlock.
+    await tx.select({ id: schema.tasks.id }).from(schema.tasks).where(gone).orderBy(schema.tasks.seq).for("no key update");
+    const rows = await tx.update(schema.tasks).set({ status: "todo" }).where(gone).returning({ id: schema.tasks.id, assignee: schema.tasks.assigneeId, pm: schema.tasks.pmId });
+    reset.push(...rows.map((r) => ({ id: r.id, projectId: p.id })));
+    const text = `changed status to ${list.find((s) => s.id === "todo")?.name || "todo"}`;
+    for (const r of rows) for (const to of new Set([r.assignee ?? "", r.pm ?? ""])) await notify({ to, kind: "status", taskId: r.id, projectId: p.id, text });
+  }
+  for (const r of reset) emit(ev("task", r.id, "upd"), atProjects(r.projectId));
+  return reset;
+}
+
+/**
  * StatusEditorDialog save (TMB:~12100-12152): the workspace list (owners and
  * managers, Settings → Tasks) or a place's own list (null: inherit again).
  * Every task in an affected project whose status the list no longer has
@@ -538,35 +583,17 @@ const statusesSet = defineMutation({
     } else if (!input.placeId || !canPlace(actor, "statuses", { type: input.placeType, id: input.placeId }, w.data)) throw forbidden();
     const list = input.statuses ? normalizeStatusList(input.statuses as Status[]) : null;
     if (list && !validStatusList(list)) throw new HttpError(400, "invalid");
+    if (input.placeType === "project") {
+      // Held so a workflow.save of this project can't run in between. Never `for update`: a new run takes a key lock on this row.
+      await tx.select({ id: schema.projects.id }).from(schema.projects).where(and(eq(schema.projects.id, input.placeId), eq(schema.projects.workspaceId, ctx.workspaceId))).for("no key update");
+      const [workflow] = await tx.select({ enabled: schema.projectWorkflows.enabled }).from(schema.projectWorkflows).where(eq(schema.projectWorkflows.projectId, input.placeId));
+      if (workflow?.enabled) {
+        if (!list) throw new HttpError(409, "workflow_on");
+        await tx.delete(schema.workflowStages).where(and(eq(schema.workflowStages.projectId, input.placeId), notInArray(schema.workflowStages.statusId, list.map((s) => s.id))));
+      }
+    }
     const prior = input.placeType === "workspace" ? w.places.workspaceStatuses : input.placeType === "space" ? w.places.spaces.find((s) => s.id === input.placeId)?.statuses : input.placeType === "folder" ? w.places.folders.find((f) => f.id === input.placeId)?.statuses : w.places.projects.find((p) => p.id === input.placeId)?.statuses;
-    if (input.placeType === "workspace") await tx.update(schema.workspaces).set({ statuses: list }).where(eq(schema.workspaces.id, ctx.workspaceId));
-    else {
-      const t = input.placeType === "space" ? schema.spaces : input.placeType === "folder" ? schema.folders : schema.projects;
-      await tx.update(t).set({ statuses: list }).where(and(eq(t.id, input.placeId), eq(t.workspaceId, ctx.workspaceId)));
-    }
-    const after: StatusPlaces = {
-      ...w.places,
-      workspaceStatuses: input.placeType === "workspace" ? list : w.places.workspaceStatuses,
-      spaces: w.places.spaces.map((s) => (input.placeType === "space" && s.id === input.placeId ? { ...s, statuses: list } : s)),
-      folders: w.places.folders.map((f) => (input.placeType === "folder" && f.id === input.placeId ? { ...f, statuses: list } : f)),
-      projects: w.places.projects.map((p) => (input.placeType === "project" && p.id === input.placeId ? { ...p, statuses: list } : p)),
-    };
-    // Reset tasks whose status left their project's list (a project the caller can't open included: its list changed too).
-    const reset: { id: string; projectId: string }[] = [];
-    // Each reset is a status change, notified as the prototype's setState does (TMB:12140-12152, TM:1353-1360).
-    const notify = await notifier(tx, ctx, w.data, emit);
-    for (const p of w.data.projects) {
-      const list = projectStatuses(after, p.id);
-      const ids = list.map((s) => s.id);
-      const rows = await tx
-        .update(schema.tasks)
-        .set({ status: "todo" })
-        .where(and(eq(schema.tasks.projectId, p.id), isNull(schema.tasks.deletedAt), sql`not (${schema.tasks.status} = any(${sql.param(ids)}::text[]))`))
-        .returning({ id: schema.tasks.id, assignee: schema.tasks.assigneeId, pm: schema.tasks.pmId });
-      reset.push(...rows.map((r) => ({ id: r.id, projectId: p.id })));
-      const text = `changed status to ${list.find((s) => s.id === "todo")?.name || "todo"}`;
-      for (const r of rows) for (const to of new Set([r.assignee ?? "", r.pm ?? ""])) await notify({ to, kind: "status", taskId: r.id, projectId: p.id, text });
-    }
+    const reset = await applyStatuses(tx, ctx, w, { type: input.placeType, id: input.placeId }, list, emit);
     await tx.insert(schema.auditLog).values({
       id: createId(),
       workspaceId: ctx.workspaceId,
@@ -579,7 +606,6 @@ const statusesSet = defineMutation({
     });
     if (input.placeType === "workspace") emit(ev("settings", ctx.workspaceId, "upd"), "workspace");
     else emit(ev(input.placeType, input.placeId, "upd"), { places: [{ type: input.placeType, id: input.placeId }] });
-    for (const r of reset) emit(ev("task", r.id, "upd"), atProjects(r.projectId));
     return { tasks: await rowsOf(tx, ctx, w, reset.map((r) => r.id)), removed: [] };
   },
 });

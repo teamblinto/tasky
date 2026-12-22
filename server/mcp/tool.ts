@@ -198,6 +198,8 @@ const MESSAGES: Record<string, string> = {
   storage_unavailable: "File storage isn't available right now.",
   upload_failed: "The file could not be stored. Try again.",
   rate_limited: "Too many requests. Wait a minute.",
+  workflow_on: "This project's workflow is on, so it needs its own status list. Turn the workflow off first.",
+  runner_off: "The AI runner isn't set up on this server, so a stage can't be set to AI.",
 };
 
 /** What the AI app is told about a failure, or null for an unexpected one (never its details). */
