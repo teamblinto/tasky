@@ -1,16 +1,33 @@
 // The AI workflow tables (migration 0008) against real Postgres: the rules
 // the database itself keeps, whatever the code above it does.
 import { readFileSync } from "node:fs";
-import { eq } from "drizzle-orm";
+import { makeSignature } from "better-auth/crypto";
+import { and, asc, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { closePool, getDb } from "@/db/client";
 import * as schema from "@/db/schema";
 import { deleteWorkspace, insertRows } from "@/db/seed/db";
 import { SEED_WORKSPACE_ID, seedToRows, type SeedFile } from "@/db/seed/mapping";
 import { createId } from "@/lib/ids";
+import { DEFAULT_STATUSES } from "@/lib/tasks";
+import { defaultStages, type Workflow } from "@/lib/workflow";
+import type { Routed } from "@/server/events";
 
 const hasDb = !!process.env.DATABASE_URL;
 if (!hasDb && process.env.REQUIRE_DB === "1") throw new Error("REQUIRE_DB=1 but DATABASE_URL is not set");
+
+const ORIGIN = "https://tasky.test";
+Object.assign(process.env, {
+  BETTER_AUTH_URL: ORIGIN,
+  BETTER_AUTH_SECRET: "test-only-secret-0123456789abcdef0123456789abcdef",
+  GOOGLE_CLIENT_ID: "fake",
+  GOOGLE_CLIENT_SECRET: "fake",
+});
+
+const { getAuth } = await import("@/server/auth");
+const { setPublisher } = await import("@/server/events");
+const mutationRoute = await import("@/app/api/w/[ws]/m/[name]/route");
+const workflowRoute = await import("@/app/api/w/[ws]/projects/[id]/workflow/route");
 
 const db = () => getDb();
 const WEBSITE = "r4x8b3nf6a";
@@ -38,7 +55,6 @@ describe.skipIf(!hasDb)("AI workflow tables", () => {
     await db().delete(schema.aiRuns);
     await db().delete(schema.projectWorkflows);
   });
-  afterAll(() => closePool());
 
   it.each(ACTIVE)("refuses a second active run for a task while one is %s", async (state) => {
     await addRun({ state });
@@ -118,5 +134,240 @@ describe.skipIf(!hasDb)("AI workflow tables", () => {
     await db().insert(schema.comments).values({ id, workspaceId: SEED_WORKSPACE_ID, taskId: PLAN, authorId: OWNER, html: "Done", runId: run });
     await db().delete(schema.aiRuns).where(eq(schema.aiRuns.id, run));
     expect((await db().select().from(schema.comments).where(eq(schema.comments.id, id)))[0]).toMatchObject({ html: "Done", runId: null });
+  });
+});
+
+const SLUG = "noor-studio";
+const MANAGER = "demo-amina";
+const MEMBER = "demo-yusuf";
+const GUEST = "demo-ibrahim";
+const OUTSIDER = "wf-outsider";
+const OTHER_WS = "wf-other-ws";
+
+describe.skipIf(!hasDb)("workflow.save and the workflow read", () => {
+  const events: Routed[] = [];
+  const cookies: Record<string, string> = {};
+
+  async function cookieFor(userId: string): Promise<string> {
+    const ctx = await getAuth().$context;
+    const session = await ctx.internalAdapter.createSession(userId);
+    if (!session) throw new Error(`no session for ${userId}`);
+    return `${ctx.authCookies.sessionToken.name}=${encodeURIComponent(`${session.token}.${await makeSignature(session.token, ctx.secret)}`)}`;
+  }
+  async function call(who: string, name: string, body: unknown, ws = SLUG) {
+    const res = await mutationRoute.POST(
+      new Request(`${ORIGIN}/api/w/${ws}/m/${name}`, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, cookie: cookies[who] }, body: JSON.stringify(body) }),
+      { params: Promise.resolve({ ws, name }) },
+    );
+    return { status: res.status, body: (await res.json()) as { ok?: boolean; result?: unknown; error?: string } };
+  }
+  const read = (who: string | null, id = WEBSITE, ws = SLUG) =>
+    workflowRoute.GET(new Request(`${ORIGIN}/api/w/${ws}/projects/${id}/workflow`, { headers: who ? { cookie: cookies[who] } : {} }), { params: Promise.resolve({ ws, id }) });
+  const workflow = async () => ((await (await read(OWNER)).json()) as { workflow: Workflow | null }).workflow;
+
+  const PLANNING = { id: "plan", name: "Plan", color: "#9CA3AF", group: "active" as const };
+  const statuses = [DEFAULT_STATUSES[0], PLANNING, ...DEFAULT_STATUSES.slice(1)];
+  const stages = (ai = false) => defaultStages(statuses, ai);
+  const body = (over: Record<string, unknown> = {}) => ({
+    projectId: WEBSITE,
+    enabled: true,
+    statuses,
+    project: { instruction: "Secret brief", model: null, dailyRunLimit: 20, shell: false, network: "restricted", repoUrl: null },
+    stages: stages(),
+    ...over,
+  });
+  const save = (over: Record<string, unknown> = {}, who = OWNER) => call(who, "workflow.save", body(over));
+  const setStatuses = (list: unknown) => call(OWNER, "statuses.set", { placeType: "project", placeId: WEBSITE, statuses: list });
+  const stageIds = async () => (await db().select().from(schema.workflowStages).orderBy(asc(schema.workflowStages.statusId))).map((s) => s.statusId);
+  const task = async (id = PLAN) => (await db().select().from(schema.tasks).where(eq(schema.tasks.id, id)))[0];
+  const listsAround = async () => {
+    const [p] = await db().select().from(schema.projects).where(eq(schema.projects.id, WEBSITE));
+    const [space] = await db().select({ s: schema.spaces.statuses }).from(schema.spaces).where(eq(schema.spaces.id, p.spaceId));
+    const [ws] = await db().select({ s: schema.workspaces.statuses }).from(schema.workspaces).where(eq(schema.workspaces.id, SEED_WORKSPACE_ID));
+    return { space: space.s, workspace: ws.s };
+  };
+
+  beforeAll(() => setPublisher((_ws, evs) => events.push(...evs)));
+  beforeEach(async () => {
+    delete process.env.RUNNER_TOKEN_HASH;
+    const seed = JSON.parse(readFileSync("fixtures/seed.json", "utf8")) as SeedFile;
+    await db().delete(schema.workspaces).where(eq(schema.workspaces.id, OTHER_WS));
+    await db().delete(schema.user).where(eq(schema.user.id, OUTSIDER));
+    await deleteWorkspace(db(), SEED_WORKSPACE_ID);
+    await insertRows(db(), seedToRows(seed).rows);
+    await db().insert(schema.user).values({ id: OUTSIDER, name: "Out Sider", email: "outsider@example.com", emailVerified: true });
+    await db().insert(schema.workspaces).values({ id: OTHER_WS, slug: OTHER_WS, name: "Other", ownerId: OUTSIDER, timezone: "UTC" });
+    await db().insert(schema.memberships).values({ workspaceId: OTHER_WS, email: "outsider@example.com", userId: OUTSIDER, role: "owner", status: "active" });
+    for (const uid of [OWNER, MANAGER, MEMBER, GUEST, OUTSIDER]) cookies[uid] = await cookieFor(uid);
+    events.length = 0;
+  });
+  afterAll(async () => {
+    delete process.env.RUNNER_TOKEN_HASH;
+    setPublisher(undefined);
+    await db().delete(schema.workspaces).where(eq(schema.workspaces.id, OTHER_WS));
+    await db().delete(schema.user).where(eq(schema.user.id, OUTSIDER));
+    await closePool();
+  });
+
+  it.each([OWNER, MANAGER])("lets %s save and read it back, without touching the parents' lists", async (who) => {
+    const before = await listsAround();
+    expect(await (await read(who)).json()).toEqual({ workflow: null });
+    expect(await save({}, who)).toMatchObject({ status: 200, body: { ok: true, result: {} } });
+    const res = await read(who);
+    expect(res.headers.get("cache-control")).toBe("private, no-store");
+    const { workflow: saved } = (await res.json()) as { workflow: Workflow };
+    expect(saved.enabled).toBe(true);
+    expect(saved.project).toEqual(body().project);
+    const byId = (a: { statusId: string }, b: { statusId: string }) => a.statusId.localeCompare(b.statusId);
+    expect([...saved.stages].sort(byId)).toEqual([...stages()].sort(byId));
+    const [p] = await db().select().from(schema.projects).where(eq(schema.projects.id, WEBSITE));
+    expect((p.statuses as { id: string }[]).map((s) => s.id)).toEqual(statuses.map((s) => s.id));
+    expect(await listsAround()).toEqual(before);
+    expect(events.map((e) => [e.event.type, e.event.id, e.event.op])).toContainEqual(["project", WEBSITE, "upd"]);
+  });
+
+  it.each([MEMBER, GUEST])("refuses %s the save with 403 and the read with 404", async (who) => {
+    await save();
+    expect((await save({ enabled: false }, who)).status).toBe(403);
+    expect((await read(who)).status).toBe(404);
+    expect((await workflow())?.enabled).toBe(true);
+  });
+
+  it("refuses people outside the workspace, a manager taken off the project, and no session", async () => {
+    await save();
+    expect((await save({}, OUTSIDER)).status).toBe(403);
+    expect((await read(OUTSIDER)).status).toBe(403);
+    // Another workspace's owner, naming this project through their own workspace.
+    expect((await call(OUTSIDER, "workflow.save", body(), OTHER_WS)).status).toBe(403);
+    expect((await read(OUTSIDER, WEBSITE, OTHER_WS)).status).toBe(404);
+    expect((await read(null)).status).toBe(401);
+    await db().insert(schema.placeAccess).values({ workspaceId: SEED_WORKSPACE_ID, placeType: "project", placeId: WEBSITE, userId: MANAGER, kind: "revoke" });
+    expect((await save({}, MANAGER)).status).toBe(403);
+    expect((await read(MANAGER)).status).toBe(404);
+  });
+
+  it("sends a removed status's tasks to To Do and drops its row; renaming and reordering keep tasks", async () => {
+    await save();
+    await db().update(schema.tasks).set({ status: "plan" }).where(eq(schema.tasks.id, PLAN));
+    const renamed = [statuses[0], ...statuses.slice(2, -1), { ...PLANNING, name: "Thinking" }, statuses.at(-1)!];
+    expect((await save({ statuses: renamed })).status).toBe(200);
+    expect((await task()).status).toBe("plan");
+    events.length = 0;
+    const without = statuses.filter((s) => s.id !== "plan");
+    expect((await save({ statuses: without, stages: stages().filter((s) => s.statusId !== "plan") })).status).toBe(200);
+    expect((await task()).status).toBe("todo");
+    expect(await stageIds()).not.toContain("plan");
+    expect(events.map((e) => [e.event.type, e.event.id])).toContainEqual(["task", PLAN]);
+  });
+
+  it("keeps everything when turned off", async () => {
+    await save();
+    await save({ enabled: false });
+    expect(await workflow()).toMatchObject({ enabled: false, project: { instruction: "Secret brief" } });
+    expect(await stageIds()).toHaveLength(statuses.length);
+  });
+
+  it("refuses a bad list or stages with 400, and writes nothing", async () => {
+    const stage = stages()[1];
+    const ai = (id: string) => stages().map((s) => (s.statusId === id ? { ...s, mode: "ai" } : s));
+    for (const bad of [
+      { statuses: statuses.filter((s) => s.id !== "todo"), stages: [] },
+      { statuses: [...statuses, PLANNING] },
+      { stages: [{ ...stage, statusId: "nope" }] },
+      { stages: [stage, stage] },
+      { stages: ai("todo") },
+      { stages: ai("done") },
+      { stages: stages().map((s) => (s.statusId === "todo" ? { ...s, mode: "off_path" } : s)) },
+    ]) {
+      expect(await save(bad), JSON.stringify(bad)).toMatchObject({ status: 400, body: { error: "invalid" } });
+    }
+    expect(await workflow()).toBeNull();
+  });
+
+  it("gives a body over the limit its normal error", async () => {
+    const big = stages().map((s) => ({ ...s, instruction: "x".repeat(20_000) }));
+    const many = Array.from({ length: 14 }, (_, i) => ({ ...big[0], statusId: `s${i}` }));
+    expect(await save({ stages: many })).toMatchObject({ status: 413, body: { error: "too_large" } });
+  });
+
+  it("refuses a new AI stage with 409 while the runner isn't set up, and keeps the ones already there", async () => {
+    expect(await save({ stages: stages(true) })).toMatchObject({ status: 409, body: { error: "runner_off" } });
+    expect(await workflow()).toBeNull();
+    process.env.RUNNER_TOKEN_HASH = "a".repeat(64);
+    expect((await save({ stages: stages(true) })).status).toBe(200);
+    delete process.env.RUNNER_TOKEN_HASH;
+    expect((await save({ stages: stages(true), enabled: false })).status).toBe(200);
+    const more = stages(true).map((s) => (s.statusId === "blocked" ? { ...s, mode: "ai" } : s));
+    expect(await save({ stages: more })).toMatchObject({ status: 409, body: { error: "runner_off" } });
+  });
+
+  it("audits the save with modes and counts, never the instructions", async () => {
+    await save();
+    const [row] = await db().select().from(schema.auditLog).where(and(eq(schema.auditLog.action, "workflow.save"), eq(schema.auditLog.workspaceId, SEED_WORKSPACE_ID)));
+    expect(row).toMatchObject({ actorId: OWNER, targetType: "project", targetId: WEBSITE, details: { enabled: true, statuses: statuses.length, modes: { manual: 5, off_path: 1 }, reset: 0 } });
+    expect(JSON.stringify(row)).not.toMatch(/Secret brief|Restate the goal/);
+  });
+
+  it("refuses statuses.set null only while the workflow is on, and drops the rows of removed statuses", async () => {
+    await save();
+    expect(await setStatuses(null)).toMatchObject({ status: 409, body: { error: "workflow_on" } });
+    expect((await setStatuses(statuses.filter((s) => s.id !== "plan"))).status).toBe(200);
+    expect(await stageIds()).toEqual(["blocked", "done", "progress", "review", "todo"]);
+    await save({ enabled: false });
+    expect((await setStatuses(null)).status).toBe(200);
+  });
+
+  // A status that goes takes its stage with it, on or off: a stale row would
+  // come back in the read and give its settings to a later status of that id.
+  const readBack = async () => (await workflow())!.stages.map((s) => s.statusId).sort();
+  const without = (id: string) => statuses.filter((s) => s.id !== id);
+  const offWithOwnList = async () => {
+    expect((await save()).status).toBe(200);
+    expect((await save({ enabled: false })).status).toBe(200);
+  };
+
+  it("drops the row of a status removed while off, so what it reads saves again", async () => {
+    await offWithOwnList();
+    expect((await setStatuses(without("plan"))).status).toBe(200);
+    expect(await readBack()).not.toContain("plan");
+    expect((await save({ statuses: without("plan"), stages: (await workflow())!.stages })).status).toBe(200);
+  });
+
+  it("drops rows when an inherited list loses a status", async () => {
+    await offWithOwnList();
+    expect((await setStatuses(null)).status).toBe(200);
+    expect(await readBack()).toEqual(["blocked", "done", "progress", "review", "todo"]);
+    const [p] = await db().select().from(schema.projects).where(eq(schema.projects.id, WEBSITE));
+    expect((await call(OWNER, "statuses.set", { placeType: "space", placeId: p.spaceId, statuses: DEFAULT_STATUSES.filter((s) => s.id !== "review") })).status).toBe(200);
+    expect(await readBack()).toEqual(["blocked", "done", "progress", "todo"]);
+  });
+
+  it("drops rows when a project moves to a folder whose list lacks them", async () => {
+    await offWithOwnList();
+    expect((await setStatuses(null)).status).toBe(200);
+    const folderId = "f5c2j8wn3b";
+    const [folder] = await db().select().from(schema.folders).where(eq(schema.folders.id, folderId));
+    await db().update(schema.folders).set({ statuses: DEFAULT_STATUSES.filter((s) => s.id !== "review") }).where(eq(schema.folders.id, folderId));
+    await db().update(schema.projects).set({ folderId: null }).where(eq(schema.projects.id, WEBSITE));
+    expect((await call(OWNER, "project.move", { id: WEBSITE, spaceId: folder.spaceId, folderId })).status).toBe(200);
+    expect(await readBack()).toEqual(["blocked", "done", "progress", "todo"]);
+  });
+
+  it("gives a re-added status id none of its old settings", async () => {
+    process.env.RUNNER_TOKEN_HASH = "a".repeat(64);
+    expect((await save({ stages: stages(true) })).status).toBe(200);
+    expect((await save({ stages: stages(true), enabled: false })).status).toBe(200);
+    delete process.env.RUNNER_TOKEN_HASH;
+    await setStatuses(without("plan"));
+    await setStatuses(statuses);
+    expect(await readBack()).not.toContain("plan");
+    expect(await save({ stages: stages(true) })).toMatchObject({ status: 409, body: { error: "runner_off" } });
+  });
+
+  it("resets no task outside the saved project", async () => {
+    const [other] = await db().select().from(schema.tasks).where(and(eq(schema.tasks.projectId, "10r4763hh0"), eq(schema.tasks.workspaceId, SEED_WORKSPACE_ID)));
+    await db().update(schema.tasks).set({ status: "elsewhere" }).where(eq(schema.tasks.id, other.id));
+    expect((await save()).status).toBe(200);
+    expect((await task(other.id)).status).toBe("elsewhere");
   });
 });

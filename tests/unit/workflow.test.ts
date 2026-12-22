@@ -73,6 +73,26 @@ describe("workflow.save", () => {
   });
   const ok = (b: unknown) => WORKFLOW_SCHEMAS["workflow.save"].safeParse(b).success;
 
+  it("holds every limit at both ends", () => {
+    const b = body();
+    const stage = b.stages[1];
+    const project = (over: object) => ok({ ...b, project: { ...b.project, ...over } });
+    const staged = (over: object) => ok({ ...b, stages: [{ ...stage, ...over }] });
+    const statusList = (n: number) => Array.from({ length: n }, (_, i) => ({ id: `s${i}`, name: `S${i}`, color: "#9CA3AF" }));
+    const many = (n: number) => Array.from({ length: n }, () => stage);
+    const text = (n: number) => "x".repeat(n);
+
+    expect([2, 50, 1, 51].map((n) => ok({ ...b, statuses: statusList(n) }))).toEqual([true, true, false, false]);
+    expect([50, 51].map((n) => ok({ ...b, stages: many(n) }))).toEqual([true, false]);
+    expect([20_000, 20_001].map((n) => [project({ instruction: text(n) }), staged({ instruction: text(n) })])).toEqual([[true, true], [false, false]]);
+    expect([1, 500, 0, 501, 1.5].map((n) => project({ dailyRunLimit: n }))).toEqual([true, true, false, false, false]);
+    expect(["restricted", "open", "off"].map((network) => project({ network }))).toEqual([true, true, false]);
+    expect([1, 500, 0, 501, 1.5].map((turns) => staged({ limits: { turns } }))).toEqual([true, true, false, false, false]);
+    expect([1, 240, 0, 241].map((minutes) => staged({ limits: { minutes } }))).toEqual([true, true, false, false]);
+    expect([0.1, 100, 0.09, 101].map((usd) => staged({ limits: { usd } }))).toEqual([true, true, false, false]);
+    expect(staged({ limits: { other: 1 } })).toBe(false);
+  });
+
   it("takes the default workflow, and refuses shell, a repository, unknown models and keys", () => {
     const b = body();
     expect(ok(b)).toBe(true);

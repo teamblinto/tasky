@@ -184,6 +184,7 @@ The task's project is resolved **by `project_id` only** (F11). Comments, reactio
 | Team page, time report | ✓ | ✓ | — | — | `routes.js:300-301` (team route), `TM:1128-1130` |
 | Members directory | all + emails | all + emails | all + emails | people sharing a project, **no emails** | `TMB:8890-8921` (UI only, F2) |
 | Spaces/folders: create, rename, delete, statuses | ✓ | ✓ (not where taken off) | — | — | `P:444-460` |
+| Project: AI workflow, read and save (`workflow.save`; session only, no API tokens; others get 403 on save, 404 on read) | ✓ | proj | — | — | `server/workflow.ts` |
 | Space/folder/project share lists | ✓ | ✓ except managers and owner | — | — | `TM:842-855`, `P:402-436` |
 | Project: create, rename, move, delete | ✓ | proj | — | — | `TM:842-855` |
 | Project: view | ✓ | proj | proj | proj | `P:131-136` |
