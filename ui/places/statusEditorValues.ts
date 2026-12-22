@@ -332,7 +332,7 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
     load: at.wf.load,
     reloads: at.wf.load === "error" && (at.wf.behind || caughtUp()),
     retry: () => {
-      if (caughtUp()) act.setUi({ sed: openStatusEditor(s, place) });
+      if (caughtUp()) act.setUi({ sed: openStatusEditor(s, place, { turnOn: at.wf!.turnOn }) });
       void loadWorkflow(act, place.id);
     },
     on: at.wf.enabled,

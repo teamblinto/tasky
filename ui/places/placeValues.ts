@@ -9,7 +9,7 @@ import { createId } from "@/lib/ids";
 import { nameTaken, placeMutation, type PlaceArgs, type PlaceMutationName } from "@/lib/places";
 import type { ShellRoute } from "@/lib/routes";
 import type { Mutation } from "@/lib/store";
-import { workflowAccess } from "@/lib/selectors/tasks";
+import { projectView, workflowAccess } from "@/lib/selectors/tasks";
 import type { Snapshot } from "@/server/snapshot";
 import type { ViewId } from "@/ui/tasks/ViewSwitch";
 import type { UiState } from "@/ui/shell/viewModel";
@@ -655,14 +655,13 @@ export function placeValues(s: Snapshot, ui: UiState, act: PlaceActs) {
     })),
   };
   const openProject = ui.page === "project" ? project(ui.projectId) : undefined;
-  const offered = !!openProject && workflowAccess(s, openProject.id).offered;
-  const stored = ui.mtView.project;
+  const access = workflowAccess(s, openProject?.id ?? "");
   const pjv = {
     show: !!openProject,
     notesOn: !!openProject && ui.projectNotes,
     name: openProject?.name ?? "",
-    workflow: offered,
-    view: (stored === "workflow" ? (offered ? "workflow" : "board") : stored === "board" ? "board" : "list") as ViewId,
+    workflow: access.offered,
+    view: projectView(ui.mtView.project, access),
     setView: (view: ViewId) => act.setUi({ mtView: { ...act.getUi().mtView, project: view }, menu: null }),
     pickNotes: () => openProject && setProjectTab(openProject.id, "notes"),
     pickView: (view: ViewId) => {

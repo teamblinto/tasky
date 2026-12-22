@@ -216,7 +216,7 @@ test("the Workflow view: set up, columns, drag, keys and a phone; a member witho
   const names = [`First ${stamp}`, `Second ${stamp}`];
   for (const [i, name] of names.entries()) {
     await mutate(page, "task.create", {
-      id: `wft${i}${stamp}x`, projectId: project.id, parent: "", name, status: "todo", priority: "Normal", assignee: "demo-amina", pm: "demo-amina",
+      id: `wt${i}${stamp}x`, projectId: project.id, parent: "", name, status: "todo", priority: "Normal", assignee: "demo-amina", pm: "demo-amina",
       dept: "", due: "", start: "", startTime: "", time: "", estimate: {}, repeat: null, descHtml: "", links: [],
     });
   }

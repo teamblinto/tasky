@@ -554,6 +554,12 @@ export function workflowAccess(s: Snapshot, projectId: string) {
   return { on, canSetUp, offered: on || canSetUp };
 }
 
+/** The view a project page shows: a workflow view that isn't offered shows the Board; the stored choice stays. */
+export function projectView(stored: string | undefined, access: { offered: boolean }): "list" | "board" | "workflow" {
+  if (stored === "workflow") return access.offered ? "workflow" : "board";
+  return stored === "board" ? "board" : "list";
+}
+
 /** The filter object a list page reads. */
 export function listFilters(ui: TaskUi, page: ListPage): FilterState {
   return (page === "project" ? ui.pjFilters : page === "managing" ? ui.mgFilters : ui.mtFilters) ?? LIST_FILTERS;
@@ -576,12 +582,11 @@ export function selectTaskList(s: Snapshot, ui: TaskUi, today: string, ctx = tas
   const statusById = Object.fromEntries(statuses.map((x) => [x.id, x]));
   const circles = c.circles(statuses);
 
-  // Workflow is a project page's view. Without a workflow to show or set up, it shows the Board.
-  const stored = ui.mtView[page];
-  const workflow = page === "project" && stored === "workflow" ? workflowAccess(s, projectId!) : null;
-  const view = workflow?.offered ? "workflow" : stored === "board" || workflow ? "board" : "list";
+  // Workflow is a project page's view only.
+  const access = page === "project" ? workflowAccess(s, projectId!) : null;
+  const view = access ? projectView(ui.mtView[page], access) : ui.mtView[page] === "board" ? "board" : "list";
   const columns = view === "workflow";
-  const workflowSetup = columns && !!workflow?.canSetUp;
+  const workflowSetup = columns && !!access?.canSetUp;
   const stages = columns ? s.projects.find((x) => x.id === projectId)?.workflow?.stages : undefined;
 
   let groupBy = columns ? "status" : ui.mtGroupBy[page] || "status";

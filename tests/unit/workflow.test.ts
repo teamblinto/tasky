@@ -6,6 +6,8 @@ import { ACTIVE_STATES, defaultStages, nextStage, WORKFLOW_SCHEMAS, type StageMo
 import type { Snapshot } from "@/server/snapshot";
 import { loadWorkflow, openStatusEditor, sedDirty, statusEditorValues } from "@/ui/places/statusEditorValues";
 import type { UiState } from "@/ui/shell/viewModel";
+import { DEFAULT_TASK_UI } from "@/lib/selectors/tasks";
+import { taskValues } from "@/ui/tasks/taskValues";
 
 const template = BUILTIN_TEMPLATES.find((t) => t.id === "tpl-workflow")!;
 const list = () => applyTemplate(template.statuses, DEFAULT_STATUSES);
@@ -180,6 +182,19 @@ describe("status editor: workflow", () => {
     e.v().wf!.toggle();
     expect(await e.v().save()).toBe(true);
     expect(e.sent[0].body).toMatchObject({ projectId: "a", enabled: true });
+  });
+
+  it("still turns the switch on when Try again starts over on a list that has caught up", async () => {
+    const e = editor({ saved: { a: { enabled: true, project, stages: [] } } });
+    e.act.setUi({ sed: openStatusEditor(e.snapshot, { type: "project", id: "a" }, { turnOn: true }) });
+    await loadWorkflow(e.act, "a");
+    expect(e.v().wf!.load).toBe("error");
+    // Meanwhile the list has arrived, and the workflow was turned off again.
+    e.snapshot.projects[0].statuses = [...DEFAULT_STATUSES];
+    vi.stubGlobal("fetch", async () => Response.json({ workflow: null }));
+    e.v().wf!.retry();
+    await vi.waitFor(() => expect(e.v().wf!.load).toBe("ready"));
+    expect(e.v().wf!.on).toBe(true);
   });
 
   it("sends statuses.set for a project whose workflow stays off", async () => {
@@ -371,5 +386,36 @@ describe("status editor: workflow", () => {
     vi.stubGlobal("fetch", async () => new Response(null, { status: 500 }));
     await other.open();
     expect(other.v().wf).toMatchObject({ load: "error", reloads: false });
+  });
+});
+
+// A card moved on a project's board or Workflow view (ui/tasks/taskValues.ts).
+describe("moving a card", () => {
+  const move = (view: "board" | "workflow") => {
+    const snapshot = {
+      me: { id: "me", name: "Me", email: "", image: null },
+      membership: { role: "owner", profile: {}, prefs: {}, priorityOrder: [] },
+      workspace: { statuses: null },
+      wsSettings: { statusTemplates: [], teams: [] },
+      settings: { defPrio: "Normal", depts: [], subtaskLevels: 3, work: {} },
+      spaces: [{ id: "s", name: "S", position: 0, statuses: null }],
+      folders: [],
+      projects: [{ id: "p1", spaceId: "s", folderId: null, name: "P", position: 0, statuses: null, workflow: { enabled: true, stages: {} } }],
+      projectMembers: { p1: ["me"] },
+      people: [],
+      sprints: [],
+      tasks: { a: { id: "a", projectId: "p1", parent: "", name: "a", status: "todo", priority: "Normal", assignee: "me", pm: "me", dept: "", due: "", time: "", estimate: {} } },
+    } as unknown as Snapshot;
+    let ui = { ...DEFAULT_TASK_UI, page: "project", projectId: "p1", mtView: { project: view }, menu: null, mtDraft: "", mtDraftTask: { priority: "Normal", assignee: "me", due: "", time: "", start: "", startTime: "" }, tv: {} } as unknown as UiState;
+    const update = vi.fn();
+    const deps = { getUi: () => ui, setUi: (patch: Partial<UiState>) => void (ui = { ...ui, ...patch }), getServer: () => snapshot, acts: { update }, today: "2026-11-30" } as unknown as Parameters<typeof taskValues>[2];
+    taskValues(snapshot, ui, deps).mt.moveTask("a", "st-progress");
+    expect(update).toHaveBeenCalledWith("a", { status: "progress" });
+    return ui.mtNew;
+  };
+
+  it("keeps a card dropped in the Workflow view shown, whatever the filter hides, as a task added there", () => {
+    expect(move("workflow")).toEqual(["a"]);
+    expect(move("board")).toEqual([]);
   });
 });

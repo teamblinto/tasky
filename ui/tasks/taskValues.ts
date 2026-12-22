@@ -269,6 +269,8 @@ export function taskValues(server: Snapshot, ui: UiState, d: DetailDeps) {
         const patch = (g.dropPatch.status ? { status: statusFor(t, g) } : g.dropPatch) as Record<string, string>;
         if (Object.keys(patch).every((k) => (t[k as keyof Task] || "") === patch[k])) return;
         d.acts.update(taskId, patch);
+        // A Workflow column shows even when the filter hides its status: keep the dropped card there, like one added there.
+        if (list.view === "workflow") d.setUi({ mtNew: [...d.getUi().mtNew, taskId] });
         closeMenu();
       },
       groupLabel: list.groupLabel,

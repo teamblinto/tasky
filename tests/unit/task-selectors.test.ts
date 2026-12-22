@@ -1,7 +1,7 @@
 // The task-screen selectors' pieces: AppRoot's guestNothing (not a
 // renderVals field), the filter helpers, and nesting.
 import { describe, expect, it } from "vitest";
-import { DASH_FILTERS, DEFAULT_TASK_UI, dueFilterPasses, filterActive, LIST_FILTERS, nestTaskSelection, selectDashboard, selectTaskList, taskStats, workflowAccess } from "@/lib/selectors/tasks";
+import { DASH_FILTERS, DEFAULT_TASK_UI, dueFilterPasses, filterActive, LIST_FILTERS, nestTaskSelection, selectDashboard, selectTaskList, taskStats, projectView, workflowAccess } from "@/lib/selectors/tasks";
 import type { Task } from "@/lib/tasks";
 import type { Snapshot } from "@/server/snapshot";
 import { wsSettingsOf } from "@/lib/settings";
@@ -147,7 +147,6 @@ describe("workflow view", () => {
         expect(select(snap(role, workflow, tasks))).toMatchObject({ view: "workflow", workflowSetup: true, isBoard: false, isList: false });
       }
     }
-    expect(ui.mtView.project).toBe("workflow");
   });
 
   it("is never a My Tasks or Managed by Me view", () => {
@@ -155,6 +154,13 @@ describe("workflow view", () => {
       const l = select(snap("owner", on, tasks), { page, mtView: { mytasks: "workflow", managing: "workflow" } });
       expect(l).toMatchObject({ view: "list", isList: true, workflowSetup: false });
     }
+  });
+
+  it("a project's view is the stored one, the Board for a workflow view that isn't offered, else the List", () => {
+    expect(projectView("workflow", { offered: true })).toBe("workflow");
+    expect(projectView("workflow", { offered: false })).toBe("board");
+    expect(projectView("board", { offered: false })).toBe("board");
+    expect(projectView(undefined, { offered: true })).toBe("list");
   });
 
   it("offers the view when the workflow is on, or to someone who can edit the statuses", () => {
