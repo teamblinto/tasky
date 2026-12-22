@@ -24,7 +24,45 @@ export type Mutation<S> = {
   dropOnFail?: boolean;
 };
 
-type Pending<S> = Mutation<S> & { clientMutationId: string };
+/**
+ * `keys`: what it writes, so an older value is never sent over a newer one.
+ * `safe`: it may be sent twice. `unsent`: the last try got no answer (network
+ * or gateway). `left`: some try may have reached the server. `n`: the order
+ * the changes were made in.
+ */
+type Pending<S> = Mutation<S> & { clientMutationId: string; n: number; keys: string[]; safe: boolean; unsent?: boolean; left?: boolean };
+
+/**
+ * The changes that set plain values, so sending one twice does no harm, and
+ * what each writes. Anything not listed (creates above all: the server may have
+ * made it though no answer came) is sent again only if it never left the
+ * browser; otherwise it waits for "Retry saving".
+ */
+function writes(name: string, args: Record<string, unknown>): { keys: string[]; safe: boolean } {
+  const id = String(args.id);
+  const fields = (kind: string, value: unknown) => Object.keys((value ?? {}) as object).map((field) => `${kind}:${id}:${field}`);
+  switch (name) {
+    case "task.update": {
+      // Completing a repeating task again could move its dates on again.
+      const patch = args.patch as { status?: string } | undefined;
+      return { keys: fields("task", patch), safe: patch?.status !== "done" };
+    }
+    case "note.update":
+      return { keys: fields("note", args.patch), safe: true };
+    case "task.setText":
+      return { keys: [`task:${id}:${String(args.field)}`], safe: true };
+    case "task.setLinks":
+      return { keys: [`task:${id}:links`], safe: true };
+    case "priority.set":
+      return { keys: ["priority"], safe: true };
+    case "space.rename":
+    case "folder.rename":
+    case "project.rename":
+      return { keys: [`${name}:${id}`], safe: true };
+    default:
+      return { keys: [], safe: false };
+  }
+}
 
 export type SendResult = { ok: true; result: unknown } | { ok: false; status: number; error: string };
 export type Transport = (name: string, args: Record<string, unknown>, clientMutationId: string) => Promise<SendResult>;
@@ -41,8 +79,14 @@ export type View<S, U> = { server: S; ui: U; sync: SyncStatus };
 
 const SAVE_ERROR = "Your latest change couldn’t be saved. Check your connection, then retry.";
 
+/** Waits between tries after coming back online. */
+// shortcut: gives up after 18 s and leaves "Retry saving"; wait longer if real reconnects take more.
+const RECONNECT_DELAYS = [1_000, 2_000, 5_000, 10_000];
+
 let seq = 0;
 const nextMutationId = () => `${Date.now().toString(36)}-${(seq++).toString(36)}`;
+/** No answer, or a proxy's answer while the server restarts. */
+const UNSENT = new Set([0, 502, 503, 504]);
 
 export class Store<S, U> {
   private server: S;
@@ -52,6 +96,12 @@ export class Store<S, U> {
   private failed: Pending<S>[] = [];
   private loadError: string | null = null;
   private commits = 0;
+  private made = 0;
+  /** The newest change of each key. */
+  private latest = new Map<string, number>();
+  private reconnecting: Promise<void> | null = null;
+  /** The change being sent again after coming back online. */
+  private resending: Promise<boolean> | null = null;
   private listeners = new Set<() => void>();
   private view: View<S, U> | null = null;
 
@@ -122,9 +172,22 @@ export class Store<S, U> {
     this.changed();
   }
 
+  private entry(mutation: Mutation<S>): Pending<S> {
+    const n = ++this.made;
+    const { keys, safe } = writes(mutation.name, mutation.args);
+    for (const key of keys) this.latest.set(key, n);
+    return { ...mutation, clientMutationId: nextMutationId(), n, keys, safe };
+  }
+
+  /** Every value it writes has been picked again since. */
+  private superseded(m: Pending<S>): boolean {
+    return m.keys.length > 0 && m.keys.every((k) => this.latest.get(k)! > m.n);
+  }
+
   /** Applies at once, then sends. Resolves true when the server committed. */
   async mutate(mutation: Mutation<S>): Promise<boolean> {
-    const entry: Pending<S> = { ...mutation, clientMutationId: nextMutationId() };
+    const entry = this.entry(mutation);
+    this.failed = this.failed.filter((m) => !this.superseded(m));
     this.pending.push(entry);
     this.changed();
     return this.flush(entry, true);
@@ -149,28 +212,66 @@ export class Store<S, U> {
       return true;
     }
     if (res.status === 409 && res.error === "id_conflict" && mayRegenerate && entry.regenerate) {
-      const again: Pending<S> = { ...entry.regenerate(), clientMutationId: nextMutationId() };
+      const again = this.entry(entry.regenerate());
       this.pending.splice(index >= 0 ? index : this.pending.length, 0, again);
       this.changed();
       return this.flush(again, false);
     }
     // Rolled back from the view until Retry; Discard drops it.
-    if (!entry.dropOnFail) this.failed.push(entry);
+    entry.unsent = UNSENT.has(res.status);
+    if (res.error !== "offline") entry.left = true;
+    if (!entry.dropOnFail && !this.superseded(entry)) this.failed.push(entry);
     this.changed();
     return false;
   }
 
   /** SyncNotice "Retry saving". */
   async retry(): Promise<boolean> {
-    const again = this.failed.splice(0);
+    // One being sent again is back in `failed` if it doesn't get through. A
+    // request that hangs therefore holds the button until the browser ends it.
+    while (this.resending) await this.resending;
+    // Oldest first: one that failed again went to the end of the list.
+    const again = this.failed.splice(0).sort((a, b) => a.n - b.n);
     this.pending.push(...again);
     this.changed();
     const results = await Promise.all(again.map((m) => this.flush(m, true)));
     return results.every(Boolean);
   }
 
+  /**
+   * Back online: sends what is safe to send again, then keeps trying. The
+   * browser says "online" before requests get through, so one try isn't enough.
+   */
+  reconnected(delays: readonly number[] = RECONNECT_DELAYS): Promise<void> {
+    this.reconnecting ??= this.resend([0, ...delays]).finally(() => (this.reconnecting = null));
+    return this.reconnecting;
+  }
+
+  /** One at a time, oldest first; a round ends at the first that can't be sent. */
+  private async resend(delays: readonly number[]): Promise<void> {
+    const again = (m: Pending<S>) => m.unsent && (m.safe || !m.left);
+    const waiting = (n: number) => this.failed.some((f) => f.n === n && again(f));
+    // Not one that shares values with a newer change already sent: that would undo those.
+    const due = (m: Pending<S>) => again(m) && !m.keys.some((k) => this.latest.get(k)! > m.n && !waiting(this.latest.get(k)!));
+    for (const ms of delays) {
+      if (!this.failed.some(due)) return;
+      if (ms) await new Promise((resolve) => setTimeout(resolve, ms));
+      for (let next; (next = this.failed.filter(due).sort((a, b) => a.n - b.n)[0]); ) {
+        this.failed.splice(this.failed.indexOf(next), 1);
+        this.pending.push(next);
+        this.changed();
+        this.resending = this.flush(next, true);
+        const saved = await this.resending;
+        this.resending = null;
+        if (!saved && next.unsent) break;
+      }
+    }
+  }
+
   /** SyncNotice "Discard changes": back to what the server has. */
   discard() {
+    // One being sent again must not come back, and be sent once more.
+    for (const m of this.pending) if (m.unsent !== undefined) m.dropOnFail = true;
     this.failed = [];
     this.changed();
   }
@@ -182,18 +283,25 @@ export class Store<S, U> {
 
   /** Changes the server refused, kept for Retry (leaving a page inside the app loses nothing else: in-flight ones still land). */
   hasFailed(): boolean {
-    return this.failed.length > 0;
+    return this.failed.length > 0 || this.resending !== null;
   }
 }
 
 /** The production transport: POST /api/w/:ws/m/:name (server/mutation.ts). */
 export function httpTransport(workspace: string, tabId: string): Transport {
   return async (name, args) => {
-    const res = await fetch(`/api/w/${encodeURIComponent(workspace)}/m/${encodeURIComponent(name)}`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-tab-id": tabId },
-      body: JSON.stringify(args),
-    });
+    // Offline the browser contacts no server (HTML standard), so such a request never left.
+    const offline = (globalThis.navigator as { onLine?: boolean } | undefined)?.onLine === false;
+    let res: Response;
+    try {
+      res = await fetch(`/api/w/${encodeURIComponent(workspace)}/m/${encodeURIComponent(name)}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-tab-id": tabId },
+        body: JSON.stringify(args),
+      });
+    } catch {
+      return { ok: false, status: 0, error: offline ? "offline" : "network" };
+    }
     const body = (await res.json().catch(() => ({}))) as { result?: unknown; error?: string };
     return res.ok ? { ok: true, result: body.result ?? null } : { ok: false, status: res.status, error: body.error ?? "error" };
   };

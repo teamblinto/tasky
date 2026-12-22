@@ -1,8 +1,8 @@
 // The client store (R1): optimistic apply, rollback on failure with
 // Retry/Discard, pending changes re-applied over a new snapshot, and the
 // R3 id conflict (409 → regenerate the id, retry once).
-import { describe, expect, it } from "vitest";
-import { Store, type Mutation, type SendResult, type Transport } from "@/lib/store";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { httpTransport, Store, type Mutation, type SendResult, type Transport } from "@/lib/store";
 
 type S = { names: Record<string, string> };
 type Call = { name: string; args: Record<string, unknown>; resolve: (r: SendResult) => void };
@@ -144,6 +144,208 @@ describe("Store", () => {
   });
 });
 
+describe("Store: back online", () => {
+  /** A server with one task and names; `network` says which sends get no answer. */
+  function world(network: boolean[] = []) {
+    const server: Record<string, string> = { priority: "High" };
+    const sent: string[] = [];
+    let n = 0;
+    const send: Transport = async (name, args) => {
+      const patch = (args.patch ?? { [args.id as string]: args.name }) as Record<string, string>;
+      const ok = network[n++] ?? true;
+      sent.push(`${ok ? "saved" : "fail"} ${Object.values(patch)}`);
+      if (!ok) return { ok: false, status: 0, error: "network" };
+      Object.assign(server, patch);
+      return { ok: true, result: null };
+    };
+    const store = new Store<S, object>({ names: {} }, {}, send);
+    const update = (patch: Record<string, string>) =>
+      store.mutate({ name: "task.update", args: { id: "t", patch }, apply: (s) => ({ names: { ...s.names, ...patch } }) });
+    return { store, server, sent, update };
+  }
+
+  it("keeps trying a change that still can't be sent, until it saves", async () => {
+    const w = world([false, false, false]);
+    await w.update({ priority: "Low" });
+    await w.store.reconnected([0, 0, 0]);
+    expect(w.sent).toHaveLength(4);
+    expect(w.store.hasUnsaved()).toBe(false);
+    expect(w.server.priority).toBe("Low");
+  });
+
+  it("gives up after the last delay and keeps the change for Retry", async () => {
+    const w = world([false, false, false, false]);
+    await w.update({ priority: "Low" });
+    await w.store.reconnected([0, 0]);
+    expect(w.sent).toHaveLength(4);
+    expect(w.store.hasFailed()).toBe(true);
+  });
+
+  it("never sends an old pick over a newer one that was saved during the wait", async () => {
+    vi.useFakeTimers();
+    const w = world([false, false]);
+    await w.update({ priority: "Low" });
+    const back = w.store.reconnected([1000]);
+    await vi.advanceTimersByTimeAsync(10);
+    await w.update({ priority: "Urgent" });
+    await vi.advanceTimersByTimeAsync(2000);
+    await back;
+    vi.useRealTimers();
+    expect(w.server.priority).toBe("Urgent");
+    expect(w.store.getView().server.names.priority).toBe("Urgent");
+    expect(w.store.hasUnsaved()).toBe(false);
+  });
+
+  it("of two offline picks of one field, only the last is sent", async () => {
+    const w = world([false, false, false]);
+    await w.update({ priority: "Low" });
+    await w.update({ priority: "Urgent" });
+    await w.store.reconnected([0, 0]);
+    expect(w.sent).toEqual(["fail Low", "fail Urgent", "fail Urgent", "saved Urgent"]);
+    expect(w.server.priority).toBe("Urgent");
+  });
+
+  it("drops an old change that fails only after a newer one of the field was saved", async () => {
+    const t = manualTransport();
+    const store = new Store<S, object>({ names: {} }, {}, t.send);
+    const pick = (priority: string) => store.mutate({ name: "task.update", args: { id: "t", patch: { priority } }, apply: (s) => s });
+    const old = pick("Low");
+    const newer = pick("Urgent");
+    t.calls[1].resolve({ ok: true, result: null });
+    await newer;
+    t.calls[0].resolve({ ok: false, status: 0, error: "network" });
+    await old;
+    expect(store.hasUnsaved()).toBe(false);
+  });
+
+  it("sends offline changes one at a time, oldest first, and stops at the first that can't be sent", async () => {
+    const w = world([false, false, false]);
+    await w.update({ priority: "Low" });
+    await w.update({ due: "2026-12-24" });
+    await w.store.reconnected([0]);
+    expect(w.sent.slice(2)).toEqual(["fail Low", "saved Low", "saved 2026-12-24"]);
+  });
+
+  it("leaves what isn't safe to send twice to Retry: a create, and completing a task", async () => {
+    const t = manualTransport();
+    const store = new Store<S, object>({ names: {} }, {}, t.send);
+    for (const [name, args] of [["project.create", { id: "p1", name: "A" }], ["task.update", { id: "t", patch: { status: "done" } }]] as const) {
+      const saved = store.mutate({ name, args, apply: (s) => s });
+      t.calls.at(-1)!.resolve({ ok: false, status: 0, error: "network" });
+      await saved;
+    }
+    await store.reconnected([0]);
+    expect(t.calls).toHaveLength(2);
+    expect(store.hasFailed()).toBe(true);
+  });
+
+  it("tries a gateway error again, but not a refusal", async () => {
+    for (const [status, sends] of [[503, 3], [403, 1]] as const) {
+      let sent = 0;
+      const store = new Store<S, object>({ names: {} }, {}, async () => (sent++, { ok: false, status, error: "x" }));
+      await store.mutate({ name: "project.rename", args: { id: "p", name: "A" }, apply: (s) => s });
+      await store.reconnected([0]);
+      expect(sent).toBe(sends);
+    }
+  });
+
+  it("Retry saving waits for a change being sent again, so it can't report it saved early", async () => {
+    const t = manualTransport();
+    const store = new Store<S, object>({ names: {} }, {}, t.send);
+    const saved = store.mutate({ name: "project.rename", args: { id: "p", name: "A" }, apply: (s) => s });
+    t.calls[0].resolve({ ok: false, status: 0, error: "network" });
+    await saved;
+    void store.reconnected([]);
+    let done: boolean | undefined;
+    const retried = store.retry().then((ok) => (done = ok));
+    await tick();
+    expect(done).toBeUndefined();
+    t.calls[1].resolve({ ok: false, status: 0, error: "network" });
+    await tick();
+    t.calls[2].resolve({ ok: true, result: null });
+    await retried;
+    expect(done).toBe(true);
+  });
+  it("Retry saving waits for every change being sent again, not just the first", async () => {
+    const t = manualTransport();
+    const store = new Store<S, object>({ names: {} }, {}, t.send);
+    for (const id of ["a", "b"]) {
+      const saved = store.mutate({ name: "project.rename", args: { id, name: id }, apply: (s) => s });
+      t.calls.at(-1)!.resolve({ ok: false, status: 0, error: "network" });
+      await saved;
+    }
+    void store.reconnected([]);
+    let done = false;
+    void store.retry().then(() => (done = true));
+    t.calls[2].resolve({ ok: true, result: null });
+    await tick();
+    expect(done).toBe(false);
+    t.calls[3].resolve({ ok: true, result: null });
+    await tick();
+    expect(done).toBe(true);
+  });
+
+  const lost = { ok: false, status: 0, error: "network" } as const;
+  const neverLeft = { ok: false, status: 0, error: "offline" } as const;
+  const create = { name: "task.create", args: { id: "n" }, apply: (x: S) => x };
+
+  it("sends a change made while offline once when back, a create too", async () => {
+    const t = manualTransport();
+    const store = new Store<S, object>({ names: {} }, {}, t.send);
+    const made = store.mutate(create);
+    t.calls[0].resolve(neverLeft);
+    await made;
+    const back = store.reconnected([0]);
+    t.calls[1].resolve({ ok: true, result: null });
+    await back;
+    expect(store.hasUnsaved()).toBe(false);
+  });
+
+  it("does not repeat a create once it has left and no answer came", async () => {
+    let sent = 0;
+    const store = new Store<S, object>({ names: {} }, {}, async () => (sent++ ? lost : neverLeft));
+    await store.mutate(create);
+    await store.reconnected([0, 0]);
+    await store.reconnected([0]);
+    expect(sent).toBe(2);
+    expect(store.hasFailed()).toBe(true);
+  });
+
+  it("sends a partly replaced change before the newer one, so the last pick stays", async () => {
+    const w = world([false, false]);
+    await w.update({ start: "S1", due: "D1" });
+    await w.update({ due: "D2" });
+    await w.store.reconnected([0]);
+    expect(w.server).toMatchObject({ start: "S1", due: "D2" });
+    expect(w.store.hasUnsaved()).toBe(false);
+  });
+
+  it("Retry saving sends the oldest first after a resend failed", async () => {
+    const w = world([false, false, false]);
+    await w.update({ start: "S1", due: "D1" });
+    await w.update({ due: "D2" });
+    await w.store.reconnected([]);
+    await w.store.retry();
+    expect(w.server).toMatchObject({ start: "S1", due: "D2" });
+    expect(w.store.hasUnsaved()).toBe(false);
+  });
+
+  it("still counts as unsaved, and stays discarded, while a change is being sent again", async () => {
+    const t = manualTransport();
+    const store = new Store<S, object>({ names: {} }, {}, t.send);
+    const saved = store.mutate({ name: "project.rename", args: { id: "p", name: "A" }, apply: (x) => x });
+    t.calls[0].resolve(lost);
+    await saved;
+    const back = store.reconnected([0]);
+    expect(store.hasFailed()).toBe(true);
+    store.discard();
+    t.calls[1].resolve(lost);
+    await back;
+    expect(t.calls).toHaveLength(2);
+    expect(store.hasUnsaved()).toBe(false);
+  });
+});
+
 describe("Store.reread", () => {
   it("reads again when a change committed during the read", async () => {
     const t = manualTransport();
@@ -159,5 +361,18 @@ describe("Store.reread", () => {
     reads[1]("new, from the server");
     await done;
     expect(store.getView().server.names.a).toBe("new, from the server");
+  });
+});
+
+describe("httpTransport", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    [false, "offline"],
+    [true, "network"],
+  ])("with navigator.onLine %s, a request that got no answer is \"%s\"", async (onLine, error) => {
+    vi.stubGlobal("navigator", { onLine });
+    vi.stubGlobal("fetch", async () => Promise.reject(new TypeError("Failed to fetch")));
+    expect(await httpTransport("w", "t")("task.create", {}, "1")).toEqual({ ok: false, status: 0, error });
   });
 });

@@ -388,7 +388,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   // Back online: changes that couldn't be sent go now.
   useEffect(() => {
     const online = () => {
-      if (store.hasFailed()) void store.retry();
+      if (store.hasFailed()) void store.reconnected();
     };
     window.addEventListener("online", online);
     return () => window.removeEventListener("online", online);
