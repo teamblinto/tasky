@@ -134,6 +134,7 @@ const SAVE_ERRORS: Record<string, string> = {
   runner_off: "The AI runner isn't connected, so a stage can't be changed to AI.",
   workflow_on: "Turn the workflow off before inheriting statuses.",
   invalid: "Couldn't save: check that the limits and runs per day are within range.",
+  too_large: "Couldn't save: the instructions are too long together. Shorten some of them.",
   network: "Couldn't reach the server. Press Apply changes again: that is safe even if the first try got through.",
 };
 
