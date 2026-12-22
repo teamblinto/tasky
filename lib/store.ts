@@ -51,6 +51,7 @@ export class Store<S, U> {
   /** Refused mutations, kept for Retry until Discard. */
   private failed: Pending<S>[] = [];
   private loadError: string | null = null;
+  private commits = 0;
   private listeners = new Set<() => void>();
   private view: View<S, U> | null = null;
 
@@ -101,6 +102,21 @@ export class Store<S, U> {
     this.changed();
   }
 
+  /**
+   * Hydrates with what `read` answers, reading again when a change of ours
+   * committed meanwhile: that answer may predate it, and our own events are
+   * skipped, so nothing would put it right.
+   */
+  async reread(read: () => Promise<((current: S) => S) | null>): Promise<void> {
+    for (;;) {
+      const before = this.commits;
+      const next = await read();
+      if (before !== this.commits) continue;
+      if (next) this.hydrate(next);
+      return;
+    }
+  }
+
   setLoadError(message: string | null) {
     this.loadError = message;
     this.changed();
@@ -124,6 +140,7 @@ export class Store<S, U> {
     const index = this.pending.indexOf(entry);
     if (index >= 0) this.pending.splice(index, 1);
     if (res.ok) {
+      this.commits++;
       if (entry.commit) this.server = entry.commit(this.server, res.result);
       // The committed change is now part of `server` unless the server
       // returned it: keep it applied by folding it in.

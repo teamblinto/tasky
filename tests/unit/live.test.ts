@@ -2,7 +2,7 @@
 // refetch, our own tab's events are skipped, and a refetch waits while a
 // drag or a focused field is active, then runs once it ends.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { liveQueue, type LiveEvent, type Refetch } from "@/lib/live";
+import { latestReads, liveQueue, type LiveEvent, type Refetch } from "@/lib/live";
 
 const ev = (type: string, tab: string | null = "them"): LiveEvent => ({ type, id: "p8w4n1zr6t", op: "upd", tab });
 
@@ -163,5 +163,27 @@ describe("liveQueue: run events", () => {
     live.push(ev("run"));
     await vi.advanceTimersByTimeAsync(1000);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("latestReads", () => {
+  it("knows a key still being read, and only the newest read of it wins", () => {
+    const reads = latestReads();
+    expect(reads.has("t1")).toBe(false);
+    const first = reads.start("t1");
+    expect(reads.has("t1")).toBe(true);
+    const second = reads.start("t1");
+    reads.start("t2");
+    expect([first(), second()]).toEqual([false, true]);
+    expect(reads.keys()).toEqual(["t1", "t2"]);
+  });
+
+  it("a forgotten read never counts again, even once the key is read anew", () => {
+    const reads = latestReads();
+    const old = reads.start("t1");
+    reads.forget("t1");
+    expect([reads.has("t1"), old()]).toEqual([false, false]);
+    const next = reads.start("t1");
+    expect([old(), next()]).toEqual([false, true]);
   });
 });

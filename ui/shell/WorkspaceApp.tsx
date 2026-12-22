@@ -10,7 +10,8 @@ import { usePathname, useRouter } from "next/navigation";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
 import { pathFromRoute, routeFromPath, sharedNoteFromUrl, splitWorkspacePath, workspaceUrl, type Page, type ShellRoute } from "@/lib/routes";
 import { isTypingTarget, isWidgetTarget } from "@/lib/shortcuts";
-import { liveQueue } from "@/lib/live";
+import { shownNotes } from "@/lib/inbox";
+import { latestReads, liveQueue } from "@/lib/live";
 import { detailMutation, mergeDetail, type TaskDetail } from "@/lib/taskDetail";
 import { taskUiFromPrefs } from "@/lib/selectors/tasks";
 import { httpTransport, Store } from "@/lib/store";
@@ -260,15 +261,18 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   }, [placeGone, store]);
 
   /** Reads a task's detail (lib/taskDetail.ts) into the store; a task that can't be opened leaves it. */
+  const [detailReads] = useState(latestReads);
   const loadDetail = useCallback(
     async (id: string) => {
-      const res = await fetch(`/api/w/${encodeURIComponent(slug)}/tasks/${encodeURIComponent(id)}`, { cache: "no-store" });
-      if (res.status === 404) return store.hydrate((s) => mergeDetail(s, { taskId: id, detail: null }));
-      if (!res.ok) return;
-      const { detail } = (await res.json()) as { detail: TaskDetail };
-      store.hydrate((s) => mergeDetail(s, { taskId: id, detail }));
+      const newest = detailReads.start(id);
+      await store.reread(async () => {
+        const res = await fetch(`/api/w/${encodeURIComponent(slug)}/tasks/${encodeURIComponent(id)}`, { cache: "no-store" });
+        if (!res.ok && res.status !== 404) return null;
+        const detail = res.ok ? ((await res.json()) as { detail: TaskDetail }).detail : null;
+        return newest() ? (s) => mergeDetail(s, { taskId: id, detail }) : null;
+      });
     },
-    [slug, store],
+    [slug, store, detailReads],
   );
 
   const loadInbox = useInbox(store, slug, view.server, ui, loadDetail);
@@ -276,6 +280,8 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   // ---- Live updates (architecture.md §6) ------------------------------
   useEffect(() => {
     const base = `/api/w/${encodeURIComponent(slug)}/snapshot`;
+    // Set when the stream opens: what happened before that never arrived.
+    let missed = false;
     const live = liveQueue({
       tab,
       busy: () => document.body.classList.contains("zt-sorting") || isTypingTarget(document.activeElement),
@@ -284,18 +290,19 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         if (what === "inbox" || what === "snapshot") void loadInbox();
         if (what === "inbox") return;
         if (typeof what === "object" && "details" in what) {
-          // Only details this tab holds (an open task): the rest load when opened.
-          const held = what.details.filter((id) => store.getView().server.details?.[id]);
+          // Only details this tab holds or is reading (an open task): the rest load when opened.
+          const held = what.details.filter((id) => detailReads.has(id) || store.getView().server.details?.[id]);
           for (const id of held) await loadDetail(id);
           return;
         }
         if (typeof what === "object" && "notes" in what) {
-          const res = await fetch(`${base}?only=notes`, { cache: "no-store" });
-          if (res.status === 401 || res.status === 403) return window.location.reload();
-          if (res.ok) {
+          await store.reread(async () => {
+            const res = await fetch(`${base}?only=notes`, { cache: "no-store" });
+            if (res.status === 401 || res.status === 403) window.location.reload();
+            if (!res.ok) return null;
             const part = (await res.json()) as { notes: Snapshot["notes"] };
-            store.hydrate((s) => mergeNotes(s, part.notes));
-          }
+            return (s) => mergeNotes(s, part.notes);
+          });
           // Someone else's shared note being read: read it again (it has no socket, §7.4).
           const open = store.getView().ui.sharedNote;
           if (open && what.notes.includes(open.id)) {
@@ -311,19 +318,34 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
             : what === "places"
               ? `${base}?only=places`
               : base;
-        const res = await fetch(url, { cache: "no-store" });
-        // Signed out or no longer a member: the page itself shows the no-access message.
-        if (res.status === 401 || res.status === 403) return window.location.reload();
-        // Anything else: the next event or reconnect tries again.
-        if (!res.ok) return;
-        if (typeof what === "object") {
-          const part = (await res.json()) as { tasks: Snapshot["tasks"]; missing: string[] };
-          store.hydrate((s) => mergeTasks(s, part.tasks, part.missing));
-          return;
+        let read = false;
+        await store.reread(async () => {
+          const res = await fetch(url, { cache: "no-store" });
+          // Signed out or no longer a member: the page itself shows the no-access message.
+          if (res.status === 401 || res.status === 403) window.location.reload();
+          // Anything else: the next event or reconnect tries again.
+          if (!res.ok) return null;
+          read = true;
+          if (typeof what === "object") {
+            const part = (await res.json()) as { tasks: Snapshot["tasks"]; missing: string[] };
+            return (s) => mergeTasks(s, part.tasks, part.missing);
+          }
+          const part = (await res.json()) as Partial<Snapshot>;
+          // A project that left the places takes its tasks with it.
+          return (s) => (what === "places" ? dropHiddenTasks({ ...s, ...part }) : { ...s, ...part });
+        });
+        if (what !== "snapshot" || !read || !missed) return;
+        // The snapshot carries no details: read the open one again, and drop the rest so they load when next opened.
+        missed = false;
+        const { ui, server } = store.getView();
+        const talk = ui.page === "inbox" ? shownNotes(server).find((n) => n.id === ui.inboxId)?.taskId : null;
+        const open = new Set([ui.detailId, talk].filter((id): id is string => !!id));
+        for (const id of new Set([...Object.keys(server.details ?? {}), ...detailReads.keys()])) {
+          if (open.has(id)) continue;
+          detailReads.forget(id);
+          store.hydrate((s) => mergeDetail(s, { taskId: id, detail: null }));
         }
-        const part = (await res.json()) as Partial<Snapshot>;
-        // A project that left the places takes its tasks with it.
-        store.hydrate((s) => (what === "places" ? dropHiddenTasks({ ...s, ...part }) : { ...s, ...part }));
+        for (const id of open) await loadDetail(id);
       },
     });
     let source: EventSource;
@@ -331,7 +353,10 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     const connect = () => {
       source = new EventSource(`/api/events?ws=${encodeURIComponent(slug)}`);
       // Every (re)connect re-reads the snapshot: events missed meanwhile aren't replayed.
-      source.onopen = () => live.resync();
+      source.onopen = () => {
+        missed = true;
+        live.resync();
+      };
       source.onmessage = (message) => live.push(JSON.parse(message.data as string));
       source.onerror = () => {
         // CLOSED: the server refused the stream (e.g. 403). Re-read (which handles a lost workspace), then try again.
@@ -346,7 +371,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       clearTimeout(retry);
       live.stop();
     };
-  }, [slug, store, tab, loadDetail, loadInbox]);
+  }, [slug, store, tab, loadDetail, loadInbox, detailReads]);
 
   // Opening the workspace: "/" comes back to it next time (a POST, never a GET side effect).
   // Bookkeeping only: a failure here never shows the SyncNotice.
