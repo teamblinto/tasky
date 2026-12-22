@@ -1287,7 +1287,7 @@ export function claudeEnv(from: NodeJS.ProcessEnv, dir: string): Record<string, 
 export function scopeName(runId: string, attempt: number): string;
 export async function stopScope(name: string): Promise<void>;        // everything in it, now
 export async function stopLeftovers(slice?: string): Promise<void>;   // tasky-runs.slice, when the runner starts
-export async function wasKilledForMemory(name: string): Promise<boolean>;   // a yes is given once: it removes the failed scope
+export async function wasKilledForMemory(name: string): Promise<boolean>;   // ask after every exit, also code 0. A yes is given once: it removes the failed scope. Rejects if systemd doesn't say
 ```
 
 - Scope name `tasky-run-<runId>-<attempt>`, slice `tasky-runs.slice`. Properties: `MemoryMax`, `MemorySwapMax=0`, `TasksMax=256`, `CPUQuota=200%`, `OOMPolicy=stop`, `TimeoutStopSec=10s`, `Delegate=yes`.
@@ -1381,6 +1381,7 @@ Later messages: `answer` sends "Answers to your questions:" and the text, `chang
 
   | Signal | Outcome |
   |---|---|
+  | Memory kill (`wasKilledForMemory`). Ask at every ending and before the rows below: a killed run can still exit 0 or report success | `failed`, `memory` |
   | `subtype: "success"`, no `is_error`, valid `structured_output` | Its own outcome: `completed`, `needs_input`, or `failed` with `claude_error`, not retryable |
   | `error_max_turns` | `failed`, `turn_limit` |
   | `error_max_budget_usd` | `failed`, `size_limit` |
@@ -1389,7 +1390,6 @@ Later messages: `answer` sends "Answers to your questions:" and the text, `chang
   | Status 429, or a usage limit reason | `waiting` until the reset time. If unknown, 15 minutes |
   | Status 529 or 5xx, connection lost | `failed`, `network`, **retryable** |
   | `authentication_failed` or 401 | `failed`, `login` |
-  | Memory kill | `failed`, `memory` |
   | No message for 10 minutes while no tool runs | `failed`, `stalled`, **retryable** |
   | No first message within 5 minutes, or Tasky tools not ready in 90 seconds | `failed`, `start_failed`, **retryable** |
   | `No conversation found with session ID:` | Start once more without `resume`, with the first message and earlier summaries |

@@ -164,16 +164,19 @@ export async function stopLeftovers(slice: string = RUNS_SLICE): Promise<void> {
 }
 
 /**
- * Whether a run ended because it used too much memory. Ask once, after its
- * process exited, before or after stopScope: a yes also removes the failed scope.
- * Rejects as stopScope does.
+ * Whether a run ended because it used too much memory. Ask after every exit, also
+ * one with code 0: the kernel ends one process, and Claude itself may still finish
+ * normally before systemd ends the rest. Before or after stopScope. A yes is given
+ * once, since it removes the failed scope. Rejects if systemd doesn't say, and as
+ * stopScope does.
  */
 export async function wasKilledForMemory(name: string): Promise<boolean> {
   checkScope(name);
   if (withoutScope()) return false;
   const unit = `${name}.scope`;
   const state = await settled(unit);
-  if (state?.result !== "oom-kill") return false;
+  if (!state) throw new Error(`can't tell whether ${unit} ran out of memory`);
+  if (state.result !== "oom-kill") return false;
   // systemd may still be ending the rest of the scope.
   await end(unit, state);
   await systemctl("reset-failed", unit);

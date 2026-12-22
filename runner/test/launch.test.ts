@@ -157,7 +157,7 @@ describe("without systemd", () => {
     await expect(checkSystemd()).rejects.toThrow("systemd user manager");
     await expect(stopScope(newName())).rejects.toThrow("did not stop");
     await expect(stopLeftovers(SLICE)).rejects.toThrow("did not stop");
-    expect(await wasKilledForMemory(newName())).toBe(false);
+    await expect(wasKilledForMemory(newName())).rejects.toThrow("memory");
     expect(existsSync(ran)).toBe(false);
   });
 
@@ -322,7 +322,8 @@ describe("with a systemd that fails", () => {
   it("says so when it can't tell whether a scope is gone", async () => {
     await expect(stopScope(newName())).rejects.toThrow("did not stop");
     await expect(stopLeftovers(SLICE)).rejects.toThrow("did not stop");
-    expect(await wasKilledForMemory(newName())).toBe(false);
+    // Not "no": the caller would take a killed run for a finished one.
+    await expect(wasKilledForMemory(newName())).rejects.toThrow("memory");
   });
 
   it("gives up on a stop that hangs", async () => {
@@ -431,18 +432,30 @@ describe.runIf(works)("in a systemd scope", () => {
 
   describe("out of memory", () => {
     const EAT = "const a = []; for (let i = 0; i < 25; i++) a.push(Buffer.alloc(10 << 20, 1)); console.log('survived')";
-    const eat = (name: string) => sh(`sleep 60 >/dev/null 2>&1 & echo $!; ${process.execPath} -e "${EAT}"; echo after`, { name, limits: { ...LIMITS, memoryMax: "100M" } });
+    const eat = (name: string, first = "") => sh(`${first} sleep 60 >/dev/null 2>&1 & echo $!; ${process.execPath} -e "${EAT}"; echo after`, { name, limits: { ...LIMITS, memoryMax: "100M" } });
 
     it("is seen after the scope is gone, once, and the failed unit is removed", async () => {
       const name = newName();
       const p = eat(name);
-      expect(await p.exit).not.toBe(0);
+      // No word on the exit code: the kernel ends only the child, and the shell can finish with 0
+      // before systemd ends the rest.
+      await p.exit;
       expect(p.out()).not.toContain("survived");
       const [sleep] = await pids(p.out);
       expect(await wasKilledForMemory(name)).toBe(true);
       expect(alive(sleep)).toBe(false);
       gone(name);
       expect(await wasKilledForMemory(name)).toBe(false);
+    }, 20_000);
+
+    it.each([false, true])("is seen when the process itself exits 0 (stopScope first: %s)", async (stopFirst) => {
+      const name = newName();
+      const p = eat(name, "trap 'exit 0' TERM;");
+      expect(await p.exit).toBe(0);
+      expect(p.out()).not.toContain("survived");
+      if (stopFirst) await stopScope(name);
+      expect(await wasKilledForMemory(name)).toBe(true);
+      gone(name);
     }, 20_000);
 
     it("is still seen after stopScope, called at once", async () => {
