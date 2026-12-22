@@ -40,7 +40,7 @@ import { pendingFiles, type PendingFile } from "@/ui/files";
 import { PRIORITY_COLORS } from "@/ui/palette";
 import type { RunSignals } from "@/lib/live";
 import { nextStage, type StageMode } from "@/lib/workflow";
-import { panelTarget } from "@/ui/runs/runValues";
+import { movingTask, panelTarget } from "@/ui/runs/runValues";
 import type { DialogValues } from "./dialogValues";
 import type { TaskDeps } from "./taskValues";
 import { taskLogged, timerField } from "@/ui/time/timeValues";
@@ -53,7 +53,7 @@ type FieldName = Extract<TaskMenu, { type: "field" }>["field"];
 /** What the detail needs beyond the task screens' deps. */
 export type DetailDeps = TaskDeps & {
   /** What the run panel needs beyond the snapshot and the detail. */
-  runs: { signals: RunSignals; confirmCancel: (go: () => void) => void };
+  runs: { signals: RunSignals; confirmCancel: (go: () => void) => void; saved: (taskId: string) => Task | undefined };
   mutate: (m: Mutation<Snapshot>) => void;
   /** Runs `action`, or asks first when changes aren't saved (the guard). */
   confirmLeave: (action: () => void) => boolean;
@@ -714,9 +714,11 @@ export function detailValues(
     person: nameOf,
     member: server.membership.role !== "guest",
     runner: server.aiRunner,
+    moving: movingTask(d.runs.saved(id), task),
     prefs,
     slug: d.workspaceSlug,
-    ...d.runs,
+    signals: d.runs.signals,
+    confirmCancel: d.runs.confirmCancel,
   };
 
   const dt = {

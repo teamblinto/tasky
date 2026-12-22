@@ -304,21 +304,24 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       busy: () => document.body.classList.contains("zt-sorting") || isTypingTarget(document.activeElement),
       refetch: async (what) => {
         // The Inbox isn't in the snapshot: read it on its own events and with every full snapshot.
-        if (what === "inbox" || what === "snapshot") void loadInbox();
-        if (what === "inbox") return;
+        if (what === "snapshot") void loadInbox().catch(() => undefined);
+        if (what === "inbox") return (await loadInbox()) ? undefined : what;
         if (typeof what === "object" && "details" in what) {
           // Only details this tab holds or is reading (an open task): the rest load when opened.
           const held = what.details.filter((id) => detailReads.has(id) || store.getView().server.details?.[id]);
           return readDetails(held);
         }
         if (typeof what === "object" && "notes" in what) {
+          let got = false;
           await store.reread(async () => {
             const res = await fetch(`${base}?only=notes`, { cache: "no-store" });
             if (res.status === 401 || res.status === 403) window.location.reload();
             if (!res.ok) return null;
+            got = true;
             const part = (await res.json()) as { notes: Snapshot["notes"] };
             return (s) => mergeNotes(s, part.notes);
           });
+          if (!got) return what;
           // Someone else's shared note being read: read it again (it has no socket, §7.4).
           const open = store.getView().ui.sharedNote;
           if (open && what.notes.includes(open.id)) {
@@ -686,16 +689,19 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   /**
    * A task write, then the open task's detail read again once it commits:
    * its Activity shows your own changes (and a subtask's) as the prototype's
-   * did at once. Other people's arrive through live events.
+   * did at once, and so is the run in its panel. Other people's arrive through
+   * live events.
    */
   const mutateTask = useCallback(
     (m: Parameters<typeof store.mutate>[0]) =>
       store.mutate(m).then((ok) => {
         const open = store.getView().ui.detailId;
         if (ok && open && store.getView().server.details?.[open]) void loadDetail(open);
+        // A move may have ended the run shown, and our own run events are skipped.
+        if (ok && open) signals.emit(null);
         return ok;
       }),
-    [store, loadDetail],
+    [store, loadDetail, signals],
   );
   const files = useMemo<FileDeps>(() => ({ upload: (target, body, name) => uploadFile(slug, tab, target, body, name), reloadDetail: loadDetail }), [slug, tab, loadDetail]);
   // A change that would cancel Claude's work, waiting for the person's answer.
@@ -749,7 +755,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         setTaskLinks: (id, links) => void store.mutate(detailMutation(store.getView().server.me.id, "task.setLinks", { id, links })),
         openTask,
         files,
-        runs: { signals, confirmCancel: (go) => setMoveAsk({ go, cancelOnly: true }) },
+        runs: { signals, confirmCancel: (go) => setMoveAsk({ go, cancelOnly: true }), saved: (id) => store.saved().tasks[id] },
       }),
     [view.server, ui, acts, store, taskAnchor, drag, refs, slug, confirmLeave, openPage, unsavedApi, drafts, openTask, files, signals],
   );

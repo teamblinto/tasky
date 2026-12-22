@@ -167,6 +167,9 @@ export class Store<S, U> {
     return this.view;
   };
 
+  /** The server's state, without the changes it hasn't answered yet. */
+  saved = (): S => this.server;
+
   /**
    * Who reads tasks again that may not be as the server has them: a change was
    * refused because one has moved, or a discarded change may have arrived.

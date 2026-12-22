@@ -15,7 +15,8 @@ import type { AiRunner, Decision, RunView, TaskRun } from "@/lib/workflow";
 import type { TaskDetail } from "@/lib/taskDetail";
 import { RichText } from "@/ui/RichText";
 import { RunChip } from "./RunChip";
-import { isActiveRun, runLabel, runnerNotice, runOffers } from "./runValues";
+import { RunFeed } from "./RunFeed";
+import { isActiveRun, limitLine, runLabel, runnerNotice, runOffers, usageLine } from "./runValues";
 import { useRun } from "./useRun";
 
 export type RunPanelVals = {
@@ -29,6 +30,8 @@ export type RunPanelVals = {
   person: (userId: string) => string;
   member: boolean;
   runner: AiRunner | null;
+  /** The person's own move of the task isn't answered yet: nothing is started until it is. */
+  moving: boolean;
   prefs: DateFormatPrefs;
   slug: string;
   signals: RunSignals;
@@ -59,7 +62,7 @@ export function RunPanel({ v }: { v: RunPanelVals }) {
   const [message, setMessage] = useState<{ text: string; seen: string | null } | null>(null);
   const [busy, setBusy] = useState(false);
   // Kept here: what was typed outlives the field when someone else decides first.
-  const [draft, setDraft] = useState<{ requestId: string; runId: string; text: string } | null>(null);
+  const [draft, setDraft] = useState<{ requestId: string; runId: string; text: string; own?: boolean } | null>(null);
   const section = useRef<HTMLElement>(null);
   // Neither outlives the run it was chosen over, also if that one comes back.
   if (started && started.over !== v.runId) setStarted(null);
@@ -112,9 +115,13 @@ export function RunPanel({ v }: { v: RunPanelVals }) {
     if (message.seen === null) setMessage({ ...message, seen: shown });
     else if (message.seen !== shown) setMessage(null);
   }
+  // The person's own move ends what was asked: nobody else decided.
+  if (v.moving && draft && !draft.own) setDraft({ ...draft, own: true });
   // Typed for a decision that isn't waiting any more.
   const lost = !busy && draft?.text.trim() && run?.id === draft.runId && run.request?.id !== draft.requestId ? draft.text : "";
   const spent = run?.startedAt ? formatDuration(Math.max(1, Math.round(((run.finishedAt ?? now.getTime()) - run.startedAt) / 60_000))) : "";
+  const usage = v.member && run ? usageLine(run.usage) : null;
+  const limit = v.member && run ? limitLine(v.runner, now, v.prefs) : null;
   const older = v.runs.filter((r) => r.id !== latest && r.id !== shownId);
   const cancel = (runId: string) => v.confirmCancel(() => void act("run.cancel", { runId }));
   const cancelId = run ? (offers?.cancel ? run.id : null) : v.member && failed && isActiveRun(card) ? card!.id : null;
@@ -145,7 +152,7 @@ export function RunPanel({ v }: { v: RunPanelVals }) {
           <p className={MUTED}>Claude hasn&apos;t worked on this stage</p>
           {canStart && (
             <div className="zt-run-actions">
-              <button type="button" className={PRIMARY} disabled={busy} onClick={() => void act("run.start", { taskId: v.taskId })}>
+              <button type="button" className={PRIMARY} disabled={busy || v.moving} onClick={() => void act("run.start", { taskId: v.taskId })}>
                 Start
               </button>
             </div>
@@ -189,9 +196,11 @@ export function RunPanel({ v }: { v: RunPanelVals }) {
       )}
       {lost && (
         <div className="flex flex-col [gap:4px]">
-          <p role="alert" className="m-0 text-[13px] text-[#B91C1C]">
-            Someone else already decided
-          </p>
+          {!draft?.own && (
+            <p role="alert" className="m-0 text-[13px] text-[#B91C1C]">
+              Someone else already decided
+            </p>
+          )}
           <label className="flex flex-col [gap:4px] text-[13px] text-[#6B7280]">
             What you typed
             <textarea readOnly value={lost} rows={3} className={FIELD} />
@@ -201,7 +210,7 @@ export function RunPanel({ v }: { v: RunPanelVals }) {
       {(offers?.retry || cancelId) && (
         <div className="zt-run-actions">
           {offers?.retry && (
-            <button type="button" className={PRIMARY} disabled={busy} onClick={() => void act("run.start", { taskId: v.taskId })}>
+            <button type="button" className={PRIMARY} disabled={busy || v.moving} onClick={() => void act("run.start", { taskId: v.taskId })}>
               Retry
             </button>
           )}
@@ -217,6 +226,9 @@ export function RunPanel({ v }: { v: RunPanelVals }) {
           {message.text}
         </p>
       )}
+      {!!events?.length && <RunFeed key={shownId} events={events} running={run?.state === "running"} />}
+      {usage && <p className={MUTED}>{usage}</p>}
+      {limit && <p className={MUTED}>{limit}</p>}
       {shownId !== latest && (
         <button type="button" onClick={() => show(null)} className={LINK}>
           {latest ? "Back to the latest run" : "Back to this stage"}

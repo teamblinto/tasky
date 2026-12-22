@@ -6,7 +6,8 @@ import { Store } from "@/lib/store";
 import type { Task } from "@/lib/tasks";
 import type { AiRunner, TaskRun } from "@/lib/workflow";
 import type { Snapshot } from "@/server/snapshot";
-import { panelTarget, runnerNotice, runOffers, runLabel } from "@/ui/runs/runValues";
+import type { RunEventsPage } from "@/lib/workflow";
+import { addToFeed, EMPTY_FEED, limitLine, movingTask, panelTarget, runnerNotice, runOffers, runLabel, usageLine } from "@/ui/runs/runValues";
 import { taskActs } from "@/ui/tasks/taskActs";
 
 const now = new Date(2026, 11, 22, 10, 0);
@@ -44,6 +45,101 @@ describe("runLabel", () => {
     expect(runLabel({ ...limit, until: later.toISOString() }, null, now, prefs).text).toBe(
       `Waiting for Claude limit, resumes at ${formatDateTime(later, prefs, { style: "short", weekday: false, today: "2026-12-22" })}`,
     );
+  });
+});
+
+type Ev = RunEventsPage["events"][number];
+const tool = (seq: number, toolId: string, state: "started" | "done" | "failed", label = "Read a file", detail = "notes.md"): Ev => ({ seq, at: 0, kind: "tool", payload: { toolId, label, detail, state } });
+const said = (seq: number, kind: "message" | "thinking" | "note" | "human" | "progress", text: string): Ev => ({ seq, at: 0, kind, payload: { text } });
+
+describe("the feed", () => {
+  it("shows one row for a tool, where it started, with its latest state", () => {
+    const { items } = addToFeed(EMPTY_FEED, [tool(1, "a", "started"), said(2, "message", "Reading"), tool(3, "b", "started", "Search"), tool(4, "a", "done", "", "")]);
+    expect(items).toEqual([
+      { key: 1, kind: "tool", label: "Read a file", detail: "notes.md", state: "done" },
+      { key: 2, kind: "message", text: "Reading" },
+      { key: 3, kind: "tool", label: "Search", detail: "notes.md", state: "started" },
+    ]);
+  });
+
+  it("takes later batches into the rows it has, leaving the others as they were", () => {
+    const first = [tool(1, "a", "started"), said(2, "message", "Reading")];
+    const before = addToFeed(EMPTY_FEED, first);
+    const after = addToFeed(before, [...first, tool(3, "a", "failed"), said(4, "progress", "Half way")]);
+    expect(after.count).toBe(4);
+    expect(after.items.map((i) => i.key)).toEqual([1, 2, 4]);
+    expect(after.items[0]).toMatchObject({ state: "failed" });
+    expect(after.items[1]).toBe(before.items[1]);
+    // The feed it was made from is as it was.
+    expect(before.items[0]).toMatchObject({ state: "started" });
+    expect(before.items).toHaveLength(2);
+    expect(addToFeed(after, [...first, tool(3, "a", "failed"), said(4, "progress", "Half way"), tool(5, "a", "started")]).items[0]).toMatchObject({ state: "failed" });
+  });
+
+  it("shows a tool whose start never came, and keeps files and every kind of text", () => {
+    const { items } = addToFeed(EMPTY_FEED, [
+      tool(1, "a", "done"),
+      said(2, "thinking", "Hm"),
+      said(3, "human", "Add rain"),
+      said(4, "note", "Restarted"),
+      { seq: 5, at: 0, kind: "file", payload: { name: "plan.md", fileId: null, reason: "Too large" } },
+    ]);
+    expect(items.map((i) => i.kind)).toEqual(["tool", "thinking", "human", "note", "file"]);
+    expect(items[0]).toMatchObject({ state: "done" });
+    expect(items[4]).toEqual({ key: 5, kind: "file", name: "plan.md", fileId: null, reason: "Too large" });
+  });
+
+  it("starts over when what was read is gone", () => {
+    const feed = addToFeed(EMPTY_FEED, [said(1, "message", "a"), said(2, "message", "b")]);
+    expect(addToFeed(feed, [said(1, "message", "c")]).items).toEqual([{ key: 1, kind: "message", text: "c" }]);
+  });
+});
+
+describe("usageLine", () => {
+  const used = { usd: 0.42, input: 1000, output: 200, cacheRead: 30_000, cacheWrite: 34 };
+  it("counts every token and says the money is an estimate", () => {
+    expect(usageLine(used)).toBe("31,234 tokens · about $0.42 of work (an estimate)");
+  });
+  it("leaves out what is missing", () => {
+    expect(usageLine({ ...used, usd: 0 })).toBe("31,234 tokens");
+    expect(usageLine({ usd: 1.5, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })).toBe("about $1.50 of work (an estimate)");
+    expect(usageLine({ usd: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })).toBeNull();
+    expect(usageLine(undefined)).toBeNull();
+  });
+});
+
+describe("limitLine", () => {
+  const window = (percent: number | null, resetsAt: Date | null, name = "w") => ({ window: name, percent, resetsAt: resetsAt?.toISOString() ?? null });
+  const line = (...usage: ReturnType<typeof window>[]) => limitLine({ ...runner("ok"), usage }, now, prefs);
+  const later = new Date(2026, 11, 24, 9, 0);
+
+  it("is about the fullest window", () => {
+    expect(line(window(10, later, "week"), window(62.4, at, "five_hour"))).toBe("Claude limit: 62% used, resets at 14:00");
+    expect(line(window(70, later))).toBe(`Claude limit: 70% used, resets at ${formatDateTime(later, prefs, { style: "short", weekday: false, today: "2026-12-22" })}`);
+  });
+  it("leaves out what is missing", () => {
+    expect(line(window(62, null))).toBe("Claude limit: 62% used");
+    expect(line(window(null, at))).toBe("Claude limit: resets at 14:00");
+    expect(line(window(null, at), window(5, null))).toBe("Claude limit: 5% used");
+    expect(line(window(null, null))).toBeNull();
+    expect(line()).toBeNull();
+    expect(limitLine(null, now, prefs)).toBeNull();
+  });
+  it("says nothing of a window that has reset since it was read", () => {
+    expect(line(window(90, now), window(20, at))).toBe("Claude limit: 20% used, resets at 14:00");
+    expect(line(window(90, now))).toBeNull();
+  });
+});
+
+describe("movingTask", () => {
+  const saved = task("t", { status: "todo" });
+  it("is a change of status, parent or project that the server hasn't answered", () => {
+    expect(movingTask(saved, saved)).toBe(false);
+    expect(movingTask(saved, { ...saved, name: "other" })).toBe(false);
+    expect(movingTask(saved, { ...saved, status: "progress" })).toBe(true);
+    expect(movingTask(saved, { ...saved, parent: "x" })).toBe(true);
+    expect(movingTask(saved, { ...saved, projectId: "p2" })).toBe(true);
+    expect(movingTask(undefined, saved)).toBe(true);
   });
 });
 
