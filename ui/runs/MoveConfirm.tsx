@@ -3,12 +3,22 @@
 // Asked before a change that would cancel Claude's work on a task, on the
 // pattern of Settings' ConfirmDialog: the safe button first and focused. It
 // covers the whole window, so it needs no app root to portal into.
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { useEscape } from "@/ui/settings/SettingsDialog";
 
 export function MoveConfirm({ onConfirm, onClose }: { onConfirm: () => void; onClose: () => void }) {
   const dialogRef = useRef<HTMLDivElement>(null);
+  const keepRef = useRef<HTMLButtonElement>(null);
   useEscape(dialogRef, onClose);
+  // An effect, not autoFocus: a dialog that closes as this opens ("Make subtask")
+  // gives focus back to its opener after autoFocus would have run.
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    keepRef.current?.focus();
+    return () => {
+      if (before?.isConnected) before.focus();
+    };
+  }, []);
   return (
     <div className="fixed inset-0 z-[110] flex items-center justify-center bg-[rgba(17,24,39,0.28)]" onClick={onClose}>
       <div
@@ -22,7 +32,7 @@ export function MoveConfirm({ onConfirm, onClose }: { onConfirm: () => void; onC
         <p className="mt-0 mb-[24px] text-[14px] leading-[22px] text-[#111827]">Claude is working on this task. Moving it will cancel that work.</p>
         <div className="flex justify-end gap-[8px]">
           <button
-            autoFocus
+            ref={keepRef}
             type="button"
             onClick={onClose}
             className="zt-btn h-[36px] cursor-pointer rounded-[8px] border border-solid border-[#e5e7eb] bg-white px-[14px] text-[13px] font-medium text-[#374151]"
