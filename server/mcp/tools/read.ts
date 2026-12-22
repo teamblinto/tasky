@@ -22,7 +22,7 @@ import { asTimer, timerElapsedMs } from "../../../lib/timeEntries.ts";
 import { TASK_ORDER } from "../order.ts";
 import { dateArg, findFolder, findPerson, findProject, findSpace, findSprint, findTask, folderArg, idArg, personArg, projectArg, spaceArg, sprintArg, statusesOf, taskArg } from "../find.ts";
 import { dayStart, tool, ToolError, wsTool, type ToolDef, type Workspace } from "../tool.ts";
-import { compact, entryView, iso, noteView, page, person, project, sprintView, taskView } from "../views.ts";
+import { compact, entryView, iso, maker, noteView, page, person, project, sprintView, taskView } from "../views.ts";
 
 const limit = z.number().int().min(1).max(200).optional().describe("How many to return (default 50)");
 const offset = z.number().int().min(0).optional().describe("Where to start: a previous answer's next_offset");
@@ -33,8 +33,7 @@ async function taskDetail(ws: Workspace, id: string) {
   const t = findTask(s, id);
   const d = await loadTaskDetail(undefined, ws.ctx, id);
   if (!d) throw new ToolError(`No task ${id} that this person can see.`);
-  const by = (uid: string, run?: DetailRun) => (run ? { name: AI_NAME, started_by: person(s, run.startedBy) } : person(s, uid));
-  const file = (f: { id: string; name: string; size: number; type: string; addedBy: string; run?: DetailRun }) => ({ id: f.id, name: f.name, size: f.size, type: f.type, added_by: by(f.addedBy, f.run), url: appOrigin() + fileUrl(f.id) });
+  const file = (f: { id: string; name: string; size: number; type: string; addedBy: string; run?: DetailRun }) => ({ id: f.id, name: f.name, size: f.size, type: f.type, added_by: maker(s, f.addedBy, f.run), url: appOrigin() + fileUrl(f.id) });
   return compact({
     ...taskView(ws, s, t),
     description_html: d.desc,
@@ -48,8 +47,8 @@ async function taskDetail(ws: Workspace, id: string) {
     followers: d.followers.map((f) => person(s, f)),
     created_by: person(s, d.createdBy),
     created_at: iso(d.createdAt),
-    comments: d.comments.map((c) => compact({ id: c.id, author: by(c.author, c.run), at: iso(c.createdAt), edited: c.edited || undefined, reply_to: c.replyTo, html: c.html, likes: c.likes.map((l) => person(s, l)?.name), files: c.files.map(file) })),
-    history: d.activity.slice(-30).map((a) => compact({ at: iso(a.at), by: by(a.actor, a.run)?.name, started_by: a.run && person(s, a.run.startedBy)?.name, change: a.type, from: a.from, to: a.to })),
+    comments: d.comments.map((c) => compact({ id: c.id, author: maker(s, c.author, c.run), at: iso(c.createdAt), edited: c.edited || undefined, reply_to: c.replyTo, html: c.html, likes: c.likes.map((l) => person(s, l)?.name), files: c.files.map(file) })),
+    history: d.activity.slice(-30).map((a) => compact({ at: iso(a.at), by: maker(s, a.actor, a.run)?.name, started_by: a.run && person(s, a.run.startedBy)?.name, change: a.type, from: a.from, to: a.to })),
   });
 }
 
@@ -386,7 +385,7 @@ export const READ_TOOLS: ToolDef[] = [
       const s = await ws.snapshot();
       const rows = (await loadInbox(undefined, ws.ctx)).filter((n) => (a.show === "cleared" ? n.cleared : !n.cleared && (a.show !== "unread" || !n.read)));
       return page(rows, a, (n) =>
-        compact({ id: n.id, text: [n.pre, n.hl || n.hlDate, n.post].filter(Boolean).join(" ").replace(/\s+/g, " ").trim(), from: n.reminder ? undefined : person(s, n.who), at: iso(n.createdAt), read: n.read, task: n.taskId ? { id: n.taskId, name: s.tasks[n.taskId]?.name ?? "" } : undefined, sprint_id: n.sprintId }),
+        compact({ id: n.id, text: [n.pre, n.hl || n.hlDate, n.post].filter(Boolean).join(" ").replace(/\s+/g, " ").trim(), from: n.reminder ? undefined : n.ai && !n.who ? { name: AI_NAME } : person(s, n.who), at: iso(n.createdAt), read: n.read, task: n.taskId ? { id: n.taskId, name: s.tasks[n.taskId]?.name ?? "" } : undefined, sprint_id: n.sprintId }),
       );
     },
   }),
@@ -402,9 +401,10 @@ export const READ_TOOLS: ToolDef[] = [
       if (!projects.length) return { items: [] };
       const act = schema.activity;
       const rows = await getDb()
-        .select({ at: act.at, actor: act.actorId, type: act.type, from: act.from, to: act.to, taskId: act.taskId, name: schema.tasks.name, projectId: schema.tasks.projectId })
+        .select({ at: act.at, actor: act.actorId, runId: act.runId, startedBy: schema.aiRuns.startedBy, type: act.type, from: act.from, to: act.to, taskId: act.taskId, name: schema.tasks.name, projectId: schema.tasks.projectId })
         .from(act)
         .innerJoin(schema.tasks, eq(schema.tasks.id, act.taskId))
+        .leftJoin(schema.aiRuns, eq(schema.aiRuns.id, act.runId))
         .where(
           and(
             eq(act.workspaceId, ws.ctx.workspaceId),
@@ -416,7 +416,7 @@ export const READ_TOOLS: ToolDef[] = [
         )
         .orderBy(desc(act.at), desc(act.seq))
         .limit(a.limit ?? 50);
-      return { items: rows.map((r) => compact({ at: r.at.toISOString(), by: person(s, r.actor), task: { id: r.taskId, name: r.name }, project: project(s, r.projectId), change: r.type, from: r.from, to: r.to })) };
+      return { items: rows.map((r) => compact({ at: r.at.toISOString(), by: maker(s, r.actor, r.runId ? { id: r.runId, startedBy: r.startedBy ?? "" } : undefined), task: { id: r.taskId, name: r.name }, project: project(s, r.projectId), change: r.type, from: r.from, to: r.to })) };
     },
   }),
   wsTool({

@@ -12,6 +12,7 @@ import { formatDuration } from "../lib/estimates.ts";
 import { createId } from "../lib/ids.ts";
 import { EXTRA_PARTS, exportCsv, exportPlaces, partsOf, placeNames, projectIdOf, projectKey, type ExportRows, type ImportView } from "../lib/integrations.ts";
 import { richTextToPlain } from "../lib/richText.ts";
+import { AI_NAME } from "../lib/taskDetail.ts";
 import { DEFAULT_STATUSES, type Status } from "../lib/tasks.ts";
 import { defineMutation, type Tx } from "./mutation.ts";
 import { HttpError, visibleProjectIds, type MemberCtx } from "./policy.ts";
@@ -95,13 +96,13 @@ export async function buildExport(ctx: MemberCtx, projectIds: readonly string[],
   if (parts.includes("comments") && tasks.length) {
     const byTask = new Map(tasks.map((t) => [t.id, t]));
     const list = await db
-      .select({ taskId: schema.comments.taskId, who: schema.comments.authorId, html: schema.comments.html, at: schema.comments.createdAt })
+      .select({ taskId: schema.comments.taskId, who: schema.comments.authorId, runId: schema.comments.runId, html: schema.comments.html, at: schema.comments.createdAt })
       .from(schema.comments)
       .where(and(inArray(schema.comments.taskId, [...byTask.keys()]), isNull(schema.comments.deletedAt)))
       .orderBy(asc(schema.comments.createdAt));
     for (const c of list) {
       const t = byTask.get(c.taskId)!;
-      rows.comments.push({ task: t.name, project: projectName.get(t.projectId) ?? "", person: (c.who && person.get(c.who)) || "", date: c.at.toISOString(), text: richTextToPlain(c.html).trim() });
+      rows.comments.push({ task: t.name, project: projectName.get(t.projectId) ?? "", person: c.who ? (person.get(c.who) ?? "") : c.runId ? AI_NAME : "", date: c.at.toISOString(), text: richTextToPlain(c.html).trim() });
     }
   }
   return { rows, keys, parts, places: placeNames(places, keys), allKeys: snap.projects.map((p) => projectKey(p.id)) };

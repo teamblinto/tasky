@@ -561,6 +561,38 @@ describe.skipIf(!hasDb)("MCP", () => {
       await ok(client, "delete_comment", { comment_id: c.id });
     });
 
+    it("names Claude for what an AI run did, and still nobody for a former member", async () => {
+      const { client } = await connect(OWNER);
+      const omar = (await snapOf(OWNER)).people.find((p) => p.id === OWNER)!;
+      const [t] = await db().select().from(schema.tasks).where(and(eq(schema.tasks.workspaceId, WS), isNull(schema.tasks.deletedAt))).limit(1);
+      await db().insert(schema.aiRuns).values({ id: "mcp-run", workspaceId: WS, projectId: t.projectId, taskId: t.id, statusId: "progress", state: "succeeded", startedBy: OWNER });
+      const at = (s: number) => new Date(Date.now() + s * 1000);
+      const line = { workspaceId: WS, taskId: t.id, type: "name", from: "a" };
+      await db().insert(schema.activity).values([
+        { ...line, id: "mcp-1", to: "by Claude", runId: "mcp-run", at: at(3) },
+        { ...line, id: "mcp-2", to: "by a former member", at: at(2) },
+        { ...line, id: "mcp-3", to: "by Omar", actorId: OWNER, at: at(1) },
+      ]);
+      const list = (args: object) => ok<{ items: Record<string, unknown>[] }>(client, "list_activity", args as Record<string, unknown>);
+      const [claude, former, person] = (await list({ limit: 3 })).items;
+      const who = { id: OWNER, name: omar.name };
+      expect(claude).toMatchObject({ to: "by Claude", by: { name: "Claude", started_by: who } });
+      expect(former).toMatchObject({ to: "by a former member" });
+      expect(former).not.toHaveProperty("by");
+      expect(person).toMatchObject({ to: "by Omar", by: who });
+      // Claude's work isn't the starter's own.
+      expect((await list({ person: "me", limit: 1 })).items).toMatchObject([{ to: "by Omar" }]);
+
+      const note = { workspaceId: WS, recipientId: OWNER, kind: "task", taskId: t.id };
+      await db().insert(schema.notifications).values([
+        { ...note, id: "mcp-1", parts: { pre: "finished Plan", ai: "1" }, createdAt: at(3) },
+        { ...note, id: "mcp-2", parts: { pre: "changed it" }, createdAt: at(2) },
+      ]);
+      const inbox = (await ok<{ items: Record<string, unknown>[] }>(client, "list_notifications", { limit: 2 })).items;
+      expect(inbox).toMatchObject([{ id: "mcp-1", from: { name: "Claude" } }, { id: "mcp-2" }]);
+      expect(inbox[1]).not.toHaveProperty("from");
+    });
+
     it("time and the timer", async () => {
       const { client } = await connect(MEMBER);
       const id = Object.keys((await snapOf(MEMBER)).tasks)[0];

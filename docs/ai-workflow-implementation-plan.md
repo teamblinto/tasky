@@ -1091,14 +1091,14 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 
 **Goal:** a result is saved once, and the task moves on by the workflow's rules.
 **Depends on:** P2-2.
-**Files:** create `app/api/runner/runs/[id]/finish/route.ts`. Change `server/runs.ts`, `server/comments.ts` (export `cleanHtml`), `lib/taskDetail.ts` (`describeActivity`), `tests/unit/mutations.test.ts`, `tests/db/runs.test.ts`.
+**Files:** create `app/api/runner/runs/[id]/finish/route.ts`. Change `server/runs.ts`, `server/comments.ts` (export `cleanHtml`), `server/mcp/` and `server/exports.ts` (name Claude), `tests/unit/mutations.test.ts`, `tests/db/runs.test.ts`. `describeActivity` names Claude since P1-5.
 
 **Changes**
 
-- `finishRun(runId: string, lease: string, body: FinishBody): Promise<FinishReply>` implements S6, S7, S8b, S9, S10, S12 and S13. Lock the task, then the run, then check the lease. If the run was cancelled meanwhile, end the lease, save usage and return `canceled`.
-- `advance(tx, emit, run, startedBy: string)` as described under 6.1.
+- `finishRun(runId: string, lease: string, body: FinishBody): Promise<FinishReply>` implements S6, S7, S8b, S9, S10, S12 and S13. Take `holdWorkspace` and `holdWorkflow`, lock the task, then the run, then check the lease. If the task's project changed while waiting for it, start again. If the run was cancelled meanwhile, end the lease, save usage and return `canceled`. `canceled` for a run nobody cancelled ends it as `canceled` too. The notes of S10 and S12 come with P2-5.
+- `advance(tx, emit, run, startedBy: string)` as described under 6.1. The caller holds the workspace, the workflow and the task, and has saved the run as `succeeded` first. The audit action is `run.advance`.
 - `starterMayContinue(roles, data, run): boolean`: `isProjectMember(...)` and the role isn't `guest`. False gives S12.
-- `completed` and `needs_input` add one comment on the task: `author_id` null, `run_id` set, HTML from `cleanHtml(markdownToHtml(summary))` (`lib/richText.ts`), because Claude writes Markdown, plus the questions as a list. It sends `comment new`, and no "commented" notification, because the approval note covers it.
+- `completed` and `needs_input` add one comment on the task: `author_id` null, `run_id` set, HTML from `cleanHtml(markdownToHtml(summary))` (`lib/richText.ts`), because Claude writes Markdown, plus the questions as a list. Without any visible text there is no comment. It sends `comment new`, and no "commented" notification, because the approval note covers it.
 - `files` must be ids of files with this `run_id`. Others are dropped.
 - The `input` request of `needs_input` has the payload `{ questions: string[] }`. The claim (P2-2) reads it to send the questions along with the answer.
 - `failed` with code `login` never uses an attempt (S6). The 5-minute wait prevents a tight loop when Claude rejects the login but `claude auth status` still says it is fine.
