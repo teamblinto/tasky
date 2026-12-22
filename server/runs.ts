@@ -14,7 +14,7 @@ import { and, asc, desc, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, lt
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { createId, isValidId } from "../lib/ids.ts";
-import { markdownToHtml, richTextToPlain } from "../lib/richText.ts";
+import { isRichTextEmpty, markdownToHtml, richTextToPlain } from "../lib/richText.ts";
 import type { ClaimBody, ClaimReply, EventsBody, EventsReply, FinishBody, FinishReply, RunConfig, RunEvent, RunJob, RunState, UsageWindow } from "../lib/runner.ts";
 import { ACTIVE_STATES, addUsage, DEFAULT_LIMITS, DEFAULT_MODEL, MAX_CHANGES, nextStage, NO_USAGE, type AiRunner, type RunEventsPage, type RunUsage, type RunView, type StageMode, type TaskRun } from "../lib/workflow.ts";
 import { projectStatuses, taskFromRow, withOutOfSprint } from "../lib/tasks.ts";
@@ -40,6 +40,8 @@ const LEASE_MS = 60_000;
 const MAX_ATTEMPTS = 3;
 /** How long a run waits after Claude refused the login. */
 const LOGIN_WAIT_MS = 5 * 60_000;
+/** How often one finish call tries to save. */
+const FINISH_TRIES = 3;
 /** How full a usage window may get before no run starts. */
 const FULL_PERCENT = 85;
 /** Without a call for this long, the runner is offline. */
@@ -450,13 +452,19 @@ export async function advance(tx: Tx, emit: Emit, run: Pick<typeof r.$inferSelec
   await runsAfterStatus(tx, emit, { workspaceId, before, after, by: { userId: startedBy, role: w.roles.get(startedBy) ?? "guest" }, start: status !== "done" });
 }
 
-/** Claude's words on the task, by nobody but its run. No notification: the approval note covers it. Emits: comment new. */
-async function comment(tx: Tx, emit: Emit, run: { id: string; workspaceId: string; taskId: string }, projectId: string, markdown: string[]) {
-  // Each part by itself: an open code block in one doesn't swallow the next.
-  const html = cleanHtml(markdown.map(markdownToHtml).join(""));
-  if (!html) return;
-  await tx.insert(schema.comments).values({ id: createId(), workspaceId: run.workspaceId, taskId: run.taskId, authorId: null, runId: run.id, html, text: richTextToPlain(html) });
-  emit({ type: "comment", id: run.taskId, op: "new" }, { places: [{ type: "project", id: projectId }] });
+/** Claude's words as a comment: the summary, then the questions as a list. */
+type Said = { html: string; text: string; questions: string[] };
+
+/** Null when the outcome says nothing on the task. */
+function wordsOf(body: FinishBody): Said | null {
+  if (body.outcome !== "completed" && body.outcome !== "needs_input") return null;
+  const summary = markdownToHtml(body.summary);
+  let questions = body.outcome === "needs_input" ? body.questions.filter((x) => !isRichTextEmpty(markdownToHtml(x))) : [];
+  // Someone has to answer, so there must be something to read.
+  if (body.outcome === "needs_input" && !questions.length && isRichTextEmpty(summary)) questions = ["Claude needs more information."];
+  // The list by itself: an open code block in the summary doesn't swallow it.
+  const html = cleanHtml(summary + markdownToHtml(questions.map((x, i) => `${i + 1}. ${x.replace(/\s+/g, " ").trim()}`).join("\n")));
+  return { html, text: richTextToPlain(html), questions };
 }
 
 /**
@@ -468,17 +476,27 @@ async function comment(tx: Tx, emit: Emit, run: { id: string; workspaceId: strin
  * `advance` emits.
  */
 export async function finishRun(runId: string, lease: string, body: FinishBody): Promise<FinishReply> {
-  for (;;) {
+  // Before the transaction: nobody waits for a lock meanwhile.
+  const said = wordsOf(body);
+  // Again, with nothing written, when the task changed project while this waited for it, or after a deadlock (a sprint change locks sprints before tasks).
+  for (let tries = 1; ; tries++) {
     const events: Routed[] = [];
-    const done = await getDb().transaction((tx) => finishIn(tx, (event, to) => void events.push({ event, to }), runId, lease, body));
-    // The task changed project while this waited for it. Nothing was written: again, with the right workflow.
-    if (!done) continue;
-    if (events.length) publish(done.workspaceId, events, null);
-    return { state: done.state };
+    const done = await getDb()
+      .transaction((tx) => finishIn(tx, (event, to) => void events.push({ event, to }), runId, lease, body, said))
+      .catch((error: unknown) => {
+        if (tries < FINISH_TRIES && (error as { cause?: { code?: string } })?.cause?.code === "40P01") return null;
+        throw error;
+      });
+    if (done) {
+      if (events.length) publish(done.workspaceId, events, null);
+      return { state: done.state };
+    }
+    // The runner sends it again.
+    if (tries >= FINISH_TRIES) throw new Error("the task kept changing project");
   }
 }
 
-async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: FinishBody): Promise<{ workspaceId: string; state: RunState } | null> {
+async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: FinishBody, said: Said | null): Promise<{ workspaceId: string; state: RunState } | null> {
   const [found] = await tx.select({ workspaceId: r.workspaceId, taskId: r.taskId, projectId: t.projectId }).from(r).innerJoin(t, eq(t.id, r.taskId)).where(eq(r.id, runId));
   if (!found) throw new HttpError(404, "not_found");
   const { workspaceId, taskId, projectId } = found;
@@ -516,9 +534,17 @@ async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: 
   const spared = { attempt: Math.max(0, run.attempt - 1) };
   const ask = (kind: "result" | "input", payload: object) => tx.insert(q).values({ id: createId(), runId, workspaceId, kind, payload });
 
+  /** By nobody but the run. No notification: the approval note covers it. */
+  const comment = async () => {
+    if (!said?.html) return;
+    await tx.insert(schema.comments).values({ id: createId(), workspaceId, taskId, authorId: null, runId, html: said.html, text: said.text });
+    emit({ type: "comment", id: taskId, op: "new" }, { places: [{ type: "project", id: projectId }] });
+  };
+
   switch (body.outcome) {
     case "waiting":
-      return requeue(Date.parse(body.resumesAt) - now.getTime(), { ...spared, waitReason: "usage_limit" });
+      // Never at once: it costs no attempt, so a wrong time would start it again and again.
+      return requeue(Math.max(Date.parse(body.resumesAt) - now.getTime(), 60_000), { ...spared, waitReason: "usage_limit" });
     case "paused":
       return requeue(0, spared);
     case "failed": {
@@ -529,11 +555,12 @@ async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: 
       return save("failed", { finishedAt: now, error: { code, message, retryable } });
     }
     case "canceled":
-      return save("canceled", { finishedAt: now });
+      // Nobody asked for it here, so say who did.
+      return save("canceled", { finishedAt: now, error: { code: "claude_error", message: "The runner stopped this run.", retryable: true } });
     case "needs_input": {
       const saved = await save("awaiting_input");
-      await ask("input", { questions: body.questions });
-      await comment(tx, emit, run, projectId, [body.summary, body.questions.map((x, i) => `${i + 1}. ${x.replace(/\s+/g, " ")}`).join("\n")]);
+      await ask("input", { questions: said!.questions });
+      await comment();
       return saved;
     }
     case "completed": {
@@ -544,7 +571,7 @@ async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: 
       const { roles, data } = await loadWorld(tx, { workspaceId });
       const approve = (run.config as RunConfig).approveAfter || !starterMayContinue(roles, data, { startedBy: run.startedBy, projectId });
       const saved = await save(approve ? "awaiting_approval" : "succeeded", { result, ...(approve ? {} : { finishedAt: now }) });
-      await comment(tx, emit, run, projectId, [body.summary]);
+      await comment();
       if (approve) await ask("result", {});
       else await advance(tx, emit, run, run.startedBy!);
       return saved;

@@ -12,9 +12,10 @@ const time = z.iso.datetime({ offset: true });
 /**
  * Text written by Claude or a program. Too long is cut, never refused: a
  * refused finish loses the result, and the run is done and paid for again.
- * Dropped too: what Postgres refuses, NUL and half a surrogate pair.
+ * Dropped too: control characters but tab and newline, and half a surrogate
+ * pair. Postgres refuses that and NUL.
  */
-const text = (max: number) => z.string().overwrite((s) => s.slice(0, max).replace(/\0|\p{Surrogate}/gu, ""));
+const text = (max: number) => z.string().overwrite((s) => s.slice(0, max).replace(/[^\P{Cc}\t\n]|\p{Surrogate}/gu, ""));
 
 const usageWindow = z.object({ window: word(64), percent: z.number().min(0).max(100).nullable(), resetsAt: time.nullable() }).strict();
 /** `percent` is 0-100, `resetsAt` an ISO time. */

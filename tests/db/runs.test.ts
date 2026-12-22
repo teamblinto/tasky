@@ -703,6 +703,7 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
     const told = () => [...new Set(events.map((e) => `${e.event.type} ${e.event.id} ${e.event.op}`))].sort();
     /** Everything a finish may write, to show that a repeat writes nothing. */
     const everything = async (id: string) => ({ run: await run(id), task: await task(PLAN), runs: await runs(PLAN), comments: await comments(), history: await history(), audit: await byAi(), requests: await requests(id) });
+    const claim = async () => (await claimRun({ version: "1", want: 1, login: { ok: true, endsAt: null }, usage: null })).run;
     /** In how many seconds the run is tried again. */
     const dueIn = async (id: string) => Math.round(((await run(id)).nextAt.getTime() - Date.now()) / 1000);
 
@@ -828,6 +829,25 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
       expect((await comments())[0].html).toBe("<pre>code</pre><ol><li>Go on?</li></ol>");
     });
 
+    it("S10: leaves blank questions out, and asks something when nothing else was said", async () => {
+      const blank = ["", " \n", "\u200b", "```\n```"];
+      const ask = async (summary: string, questions: string[]) => {
+        await db().delete(schema.comments).where(eq(schema.comments.taskId, PLAN));
+        await db().delete(schema.aiRuns);
+        const id = await leased();
+        expect(await finishRun(id, "lease", { outcome: "needs_input", summary, questions })).toEqual({ state: "awaiting_input" });
+        return [(await requests(id))[0].payload, (await comments()).map((c) => c.html)];
+      };
+      expect(await ask("Look", [blank[0], "Which?", ...blank, "When?"])).toEqual([{ questions: ["Which?", "When?"] }, ["<p>Look</p><ol><li>Which?</li><li>When?</li></ol>"]]);
+      expect(await ask("Look", blank)).toEqual([{ questions: [] }, ["<p>Look</p>"]]);
+      expect(await ask(" ", blank)).toEqual([{ questions: ["Claude needs more information."] }, ["<ol><li>Claude needs more information.</li></ol>"]]);
+    });
+
+    it("stores a summary without its control characters", async () => {
+      await finishRun(await leased(), "lease", completed({ summary: "`code`" + " \u00010\u0001".repeat(20) }));
+      expect((await comments())[0].html).toBe(`<p><code>code</code>${" 0".repeat(20)}</p>`);
+    });
+
     it("keeps nothing of Claude's text that a browser would run", async () => {
       const bad = [
         "<script>alert(1)</script>", "<img src=x onerror=alert(1)>", '<a href="javascript:alert(1)">a</a>', "[b](javascript:alert(1))", "[c](JaVaScRiPt:alert(1))", "[d](data:text/html,x)",
@@ -865,6 +885,13 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
         expect(await comments()).toEqual([]);
         expect(told()).toEqual([`run ${id} upd`, `task ${PLAN} upd`]);
         expect(await refused(id, "lease", body)).toEqual(LOST);
+      });
+
+      it.each([-90 * MIN, 0, MIN / 2])("S6: a limit that lifts in %i ms is waited for at least a minute", async (ms) => {
+        const id = await leased();
+        expect(await finishRun(id, "lease", { outcome: "waiting", resumesAt: new Date(Date.now() + ms).toISOString() })).toEqual({ state: "queued" });
+        expect(Math.abs((await dueIn(id)) - 60)).toBeLessThan(15);
+        expect(await claim()).toBeNull();
       });
 
       it.each([[1, 60], [2, 120]])("S7: attempt %i that may be repeated is, after %i seconds", async (attempt, seconds) => {
@@ -939,7 +966,7 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
         const id = await leased();
         await setStatus(PLAN, "todo");
         for (let i = 0; i < 2; i++) expect(await finishRun(id, "lease", completed({ usage }))).toEqual({ state: "canceled" });
-        expect(await run(id)).toMatchObject({ state: "canceled", leaseUntil: null, leaseToken: "lease", result: null, usage: { total: { usd: 1 } } });
+        expect(await run(id)).toMatchObject({ state: "canceled", leaseUntil: null, leaseToken: "lease", result: null, error: null, usage: { total: { usd: 1 } } });
         expect(await comments()).toEqual([]);
         expect((await task(PLAN)).status).toBe("todo");
       });
@@ -955,12 +982,10 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
       it("ends a run the runner stopped although nobody cancelled it", async () => {
         const id = await leased();
         expect(await finishRun(id, "lease", { outcome: "canceled" })).toEqual({ state: "canceled" });
-        expect(await run(id)).toMatchObject({ state: "canceled", finishedAt: expect.any(Date), leaseUntil: null, leaseToken: "lease" });
+        expect(await run(id)).toMatchObject({ state: "canceled", finishedAt: expect.any(Date), leaseUntil: null, leaseToken: "lease", error: { code: "claude_error", message: "The runner stopped this run.", retryable: true } });
         expect(told()).toEqual([`run ${id} upd`, `task ${PLAN} upd`]);
       });
     });
-
-    const claim = async () => (await claimRun({ version: "1", want: 1, login: { ok: true, endsAt: null }, usage: null })).run;
 
     describe("beside other changes", () => {
       /** Holds a lock while `first` runs into it and `second` waits too, then lets both go on. */
@@ -1086,6 +1111,47 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
         expect(await finishing).toEqual({ state: "succeeded" });
         expect(await active(PLAN)).toMatchObject([{ projectId: STORE, statusId: "progress", state: "queued" }]);
         for (const e of events) expect(e.to).toEqual({ places: [{ type: "project", id: STORE }] });
+      });
+
+      it("goes again after a deadlock with a sprint change, and saves once", async () => {
+        const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+        await db().update(schema.sprints).set({ status: "planned" }).where(eq(schema.sprints.workspaceId, WS));
+        const sprint = createId();
+        await db().insert(schema.sprints).values({ id: sprint, workspaceId: WS, name: "Now", status: "active", start: day(-7), end: day(7) });
+        const id = await leased({}, { sprintId: null, outOfSprint: null, start: day(0), due: day(1) });
+        let finishing: ReturnType<typeof finishRun> | undefined;
+        await db().transaction(async (tx) => {
+          // The finish looks for the deadlock first, so it is the one that is ended.
+          await tx.execute(sql`set local deadlock_timeout = '20s'`);
+          await tx.select().from(schema.sprints).where(eq(schema.sprints.id, sprint)).for("update");
+          finishing = finishRun(id, "lease", completed({ usage }));
+          finishing.catch(() => undefined);
+          await waiting(1);
+          await tx.update(schema.tasks).set({ name: "In the sprint change" }).where(eq(schema.tasks.id, PLAN));
+        });
+        expect(await finishing).toEqual({ state: "succeeded" });
+        expect(await task(PLAN)).toMatchObject({ name: "In the sprint change", status: "progress", outOfSprint: sprint });
+        expect([(await comments()).length, (await history()).length, (await active(PLAN)).length]).toEqual([1, 1, 1]);
+        expect(events.filter((e) => e.event.type === "comment")).toHaveLength(1);
+      }, 15_000);
+
+      it("gives up after three tries, with nothing saved", async () => {
+        const id = await leased();
+        const before = await everything(id);
+        // Fails as a deadlock does, and counts how often (a sequence keeps its count).
+        await db().execute(sql`create sequence runs_test_tries`);
+        await db().execute(sql`create function runs_test_fail() returns trigger language plpgsql as $$ begin perform nextval('runs_test_tries'); raise exception 'test' using errcode = '40P01'; end $$`);
+        await db().execute(sql`create trigger runs_test_fail before insert on comments for each row execute function runs_test_fail()`);
+        try {
+          await expect(finishRun(id, "lease", completed())).rejects.toMatchObject({ cause: { code: "40P01" } });
+          expect((await db().execute<{ n: number }>(sql`select last_value::int as n from runs_test_tries`)).rows[0].n).toBe(3);
+        } finally {
+          await db().execute(sql`drop trigger runs_test_fail on comments`);
+          await db().execute(sql`drop function runs_test_fail()`);
+          await db().execute(sql`drop sequence runs_test_tries`);
+        }
+        expect(await everything(id)).toEqual(before);
+        expect(events).toEqual([]);
       });
 
       it("finishes, batches, claims, task changes, saves and the jobs at once: nothing fails but a lost lease", async () => {

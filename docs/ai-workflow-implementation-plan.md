@@ -835,7 +835,7 @@ Every row happens in one transaction together with the listed data. "Events" are
 | S3 | `awaiting_start` → `queued` | Approve | Member or above | Request `approved`. If the starter is a guest, `started_by` becomes the approver |
 | S4 | `awaiting_start`, `awaiting_input`, `awaiting_approval` → `canceled` | Stop | Member or above | Request `stopped`, `finished_at` |
 | S5 | `queued` → `running` | Claim | Runner | `attempt` + 1, new lease, `started_at` and `config` if empty, `wait_reason` null |
-| S6 | `running` → `queued` | `waiting`, `paused`, or `failed` with code `login` | Runner | `next_at` (reset time, now, or now + 5 minutes for `login`), `wait_reason` (`usage_limit` or null), `attempt` − 1, lease and token cleared |
+| S6 | `running` → `queued` | `waiting`, `paused`, or `failed` with code `login` | Runner | `next_at` (reset time but at least now + 1 minute, now for `paused`, or now + 5 minutes for `login`), `wait_reason` (`usage_limit` or null), `attempt` − 1, lease and token cleared |
 | S7 | `running` → `queued` | `failed` with `retryable`, attempt below 3 | Runner | `next_at` = now + 30 × 2^attempt seconds, `wait_reason = 'retry'`, lease and token cleared |
 | S8 | `running` → `queued` | Lease expired, attempt below 3 | Job `run-requeue` | As S7, but `lease_token` stays |
 | S8b | `queued` → `running` | The old runner calls `events` or `finish` with the token kept in S8, before anyone claimed the run | Runner | Lease renewed, `wait_reason` null. `attempt` doesn't change. A finish is then handled as usual |
@@ -846,7 +846,7 @@ Every row happens in one transaction together with the listed data. "Events" are
 | S13 | `running` → `succeeded` | `completed`, no approval needed | Runner | `result`, comment, `finished_at`, then **advance** |
 | S14 | `awaiting_approval` → `succeeded` | Approve | Member or above | Request `approved`, `finished_at`, then **advance** |
 | S15 | `awaiting_approval` → `queued` | Request changes, at most 5 per run | Member or above | Request `changes` with the text, `attempt` 0, `next_at` now, token cleared |
-| S16 | Any active → `canceled` | Cancel, or a path in P1-9 | Member or above; anyone for a P1-9 path | Pending request `canceled`. The lease stays until the runner confirms or it expires |
+| S16 | Any active → `canceled` | Cancel, or a path in P1-9 | Member or above; anyone for a P1-9 path | Pending request `canceled`. The lease stays until the runner confirms or it expires. When the runner says `canceled` for a run nobody cancelled: `finished_at`, lease ended, and the `error` `claude_error`, "The runner stopped this run." |
 | S17 | `failed`, `canceled` → a **new** run, `queued` | Retry | Member or above | New row that copies `session_id`, the `remote_*` columns and `usage.last`. If the old run has an `answered` or `changes` request that Claude never got, copy it too, so the text isn't lost |
 
 "Lease ended" means `lease_until` is null and `lease_token` stays, so a repeated finish is recognised. It applies to S9, S10, S12 and S13. "Token cleared" means both are null, so an old runner can't touch the run again.
@@ -947,7 +947,7 @@ type TaskForRun = {
 | Lists: usage windows 20, folders 1000, events 64, `files` 50, questions 1-10 | As given | 400 |
 | Bodies: claim 256 KiB, events and finish 1 MiB | As given | 400 |
 
-A text that is too long never makes a call fail, because a refused finish loses the result and the run is done and paid for again. Tasky cuts it to its first characters, and drops NUL and broken surrogate pairs, which Postgres refuses. The runner still cuts texts itself, so that it chooses what stays (of an error output the end) and the body stays small. Before a call it also brings everything marked 400 within its limit: it splits events over more calls, sends the first 50 files and the first 10 questions, and leaves out a `remote.url` or optional session id that doesn't fit. A `needs_input` without a question is sent as `failed` with `bad_result`.
+A text that is too long never makes a call fail, because a refused finish loses the result and the run is done and paid for again. Tasky cuts it to its first characters, and drops control characters other than tab and newline, and broken surrogate pairs. Postgres refuses NUL and those pairs. The runner still cuts texts itself, so that it chooses what stays (of an error output the end) and the body stays small. Before a call it also brings everything marked 400 within its limit: it splits events over more calls, sends the first 50 files and the first 10 questions, and leaves out a `remote.url` or optional session id that doesn't fit. A `needs_input` without a question is sent as `failed` with `bad_result`. Tasky leaves blank questions out. If none is left and the summary is blank too, it asks "Claude needs more information."
 
 The runner removes secrets first and cuts texts after that. A token cut in half gets past the redactor (P2-14).
 
@@ -1095,7 +1095,7 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 
 **Changes**
 
-- `finishRun(runId: string, lease: string, body: FinishBody): Promise<FinishReply>` implements S6, S7, S8b, S9, S10, S12 and S13. Take `holdWorkspace` and `holdWorkflow`, lock the task, then the run, then check the lease. If the task's project changed while waiting for it, start again. If the run was cancelled meanwhile, end the lease, save usage and return `canceled`. `canceled` for a run nobody cancelled ends it as `canceled` too. The notes of S10 and S12 come with P2-5.
+- `finishRun(runId: string, lease: string, body: FinishBody): Promise<FinishReply>` implements S6, S7, S8b, S9, S10, S12 and S13. Take `holdWorkspace` and `holdWorkflow`, lock the task, then the run, then check the lease. If the task's project changed while waiting for it, or after a deadlock, start again, at most three tries. The comment's HTML is made before the transaction. If the run was cancelled meanwhile, end the lease, save usage and return `canceled`. `canceled` for a run nobody cancelled ends it as `canceled` too, with an `error` (S16). The notes of S10 and S12 come with P2-5.
 - `advance(tx, emit, run, startedBy: string)` as described under 6.1. The caller holds the workspace, the workflow and the task, and has saved the run as `succeeded` first. The audit action is `run.advance`.
 - `starterMayContinue(roles, data, run): boolean`: `isProjectMember(...)` and the role isn't `guest`. False gives S12.
 - `completed` and `needs_input` add one comment on the task: `author_id` null, `run_id` set, HTML from `cleanHtml(markdownToHtml(summary))` (`lib/richText.ts`), because Claude writes Markdown, plus the questions as a list. Without any visible text there is no comment. It sends `comment new`, and no "commented" notification, because the approval note covers it.
