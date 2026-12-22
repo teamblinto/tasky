@@ -308,6 +308,8 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?
       ctx.role === "guest"
         ? stored.teams.map((t) => ({ ...t, members: t.members.map((e) => idOfEmail.get(normalizeEmail(e))).filter((id): id is string => !!id) }))
         : stored.teams,
+    // Only those who edit statuses use them.
+    statusTemplates: limited ? [] : stored.statusTemplates,
   };
   const invites: InviteView[] =
     ctx.role === "guest"

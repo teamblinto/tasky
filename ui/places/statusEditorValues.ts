@@ -7,19 +7,22 @@ import type { ChangeEvent, KeyboardEvent, MouseEvent } from "react";
 import { createId } from "@/lib/ids";
 import {
   addStatus,
+  applyTemplate,
+  BUILTIN_TEMPLATES,
   inheritedStatuses,
-  inheritLabel,
+  inheritsFrom,
+  matchTemplate,
   moveStatus,
   newStatusColor,
-  projectInFolder,
   statusEditorNote,
   statusEditorStart,
   statusesToSave,
   statusListBlank,
+  templateNameTaken,
   type StatusPlace,
 } from "@/lib/statusEditor";
-import { statusPlaces, taskMutation } from "@/lib/taskMutations";
-import { isBuiltinStatus, isLockedStatus, normalizeStatusList, STATUS_GROUPS, statusGroupOf, type StatusGroup } from "@/lib/tasks";
+import { statusPlaces, TASK_APPLY, taskMutation } from "@/lib/taskMutations";
+import { isBuiltinStatus, isLockedStatus, normalizeStatusList, STATUS_GROUPS, statusGroupOf, type Status, type StatusGroup } from "@/lib/tasks";
 import type { Mutation } from "@/lib/store";
 import type { Snapshot } from "@/server/snapshot";
 import { TEAM_COLORS } from "@/ui/palette";
@@ -32,11 +35,13 @@ type Acts = { getUi: () => UiState; setUi: (patch: Partial<UiState>) => void; mu
 /** The editor's starting state for `place` (the SpaceMenu item). */
 export function openStatusEditor(s: Snapshot, place: StatusPlace): SedState {
   const start = statusEditorStart(statusPlaces(s), place);
-  return { place, custom: start.custom, useSpace: false, list: start.list, addG: null, nn: "", nc: "", cp: null, base: JSON.stringify(start.list) };
+  return { place, ...start, kept: null, tplOpen: false, tplDel: "", tplName: null, addG: null, nn: "", nc: "", cp: null, base: baseOf(start) };
 }
 
+const baseOf = (x: { custom: boolean; list: Status[] }) => JSON.stringify([x.custom, x.list]);
+
 /** Whether the open editor holds changes (drafts.js tracks `sed` like the Create task draft). */
-export const sedDirty = (sed: SedState | null) => !!sed && (JSON.stringify(sed.list) !== sed.base || sed.useSpace || !!sed.nn.trim());
+export const sedDirty = (sed: SedState | null) => !!sed && (baseOf(sed) !== sed.base || !!sed.nn.trim());
 
 /** Where the colour popover opens: under the swatch, or above it near the bottom (`hN`, TMB:10574). */
 function popoverAt(e: MouseEvent, width: number, height: number) {
@@ -70,6 +75,25 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
       : place.type === "folder"
         ? (s.folders.find((x) => x.id === place.id)?.name ?? "")
         : (s.projects.find((x) => x.id === place.id)?.name ?? "");
+  const inherit = !at.custom;
+  const parent = inheritsFrom(places, place);
+  const parentName = parent?.type ?? "";
+  const saved = s.wsSettings.statusTemplates;
+  const templates = [...saved, ...BUILTIN_TEMPLATES];
+  const template = inherit ? undefined : matchTemplate(templates, at.list);
+  const tplName = at.tplName?.trim() ?? "";
+  const tplTaken = !!tplName && templateNameTaken(saved, tplName);
+  const setArgs = (x: SedState) => ({ placeType: place.type, placeId: place.id, statuses: statusesToSave(x.list, !x.custom) });
+  // Tasks Apply would send back to To Do: their status isn't in the new list.
+  const after = sedDirty(at) ? TASK_APPLY["statuses.set"](s, setArgs(at)).tasks : s.tasks;
+  const moved = Object.values(s.tasks).filter((t) => after[t.id].status !== t.status).length;
+  const saveTemplate = () => {
+    const cur = act.getUi().sed;
+    const name = cur?.tplName?.trim();
+    if (!cur || !name || statusListBlank(cur.list) || templateNameTaken(saved, name)) return;
+    act.mutate(taskMutation("statusTemplate.save", { id: createId(), name, statuses: statusesToSave(cur.list, false)! }));
+    edit((x) => void (x.tplName = null));
+  };
   const di = at.cp;
   const cpColor = di ? (di.ix === "new" ? newStatusColor(at.list, at.nc) : (at.list[di.ix]?.color ?? "")) : "";
   const setColor = (hex: string, close: boolean) =>
@@ -77,10 +101,7 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
       const cp = x.cp;
       if (!cp) return;
       if (cp.ix === "new") x.nc = hex;
-      else if (x.list[cp.ix]) {
-        x.list[cp.ix].color = hex;
-        x.custom = true;
-      }
+      else if (x.list[cp.ix]) x.list[cp.ix].color = hex;
       if (close) x.cp = null;
     });
   const openColor = (ix: number | "new") => (e: MouseEvent) => {
@@ -104,7 +125,6 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
       x.list = addStatus(x.list, { id: createId(), name: nn, color: newStatusColor(x.list, x.nc) }, x.addG);
       x.nn = "";
       x.nc = "";
-      x.custom = true;
       // Done: the row closes (its "Add status" button shows again).
       x.addG = null;
     });
@@ -113,7 +133,6 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
       const next = moveStatus(x.list, from, to);
       if (!next) return;
       x.list = next;
-      x.custom = true;
       x.cp = null;
     });
   const blank = statusListBlank(at.list);
@@ -136,12 +155,72 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
   });
   return {
     open: true as const,
-    isProject: place.type === "project",
-    custom: at.custom,
-    title: "Task statuses",
-    // The workspace list (Settings → Tasks) has nothing to fall back to.
-    canInherit: place.type !== "workspace",
-    inheritLabel: place.type === "workspace" ? "" : inheritLabel(place.type, place.type === "project" && projectInFolder(places, place.id)),
+    title: `Edit ${name || "workspace"} statuses`,
+    inherit,
+    // The workspace list (Settings → Tasks) has nothing to inherit from.
+    canInherit: !!parent,
+    parentName,
+    openParent: () => parent && act.setUi({ sed: openStatusEditor(s, parent) }),
+    useInherited: () =>
+      edit((x) => {
+        if (!x.custom) return;
+        Object.assign(x, { kept: x.list, list: normalizeStatusList(inheritedStatuses(places, place)), custom: false, addG: null, nn: "", nc: "", cp: null, tplName: null });
+      }),
+    useCustom: () =>
+      edit((x) => {
+        if (x.custom) return;
+        x.list = x.kept ?? x.list;
+        x.custom = true;
+      }),
+    tplOpen: at.tplOpen,
+    tplLabel: inherit ? "Select a template..." : (template?.name ?? "Custom"),
+    toggleTpl: () =>
+      edit((x) => {
+        x.tplOpen = !x.tplOpen;
+        x.tplDel = "";
+      }),
+    tplKey: (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || !act.getUi().sed?.tplOpen) return;
+      e.preventDefault();
+      e.stopPropagation();
+      edit((x) => void (x.tplOpen = false));
+    },
+    templates: templates.map((t) => ({
+      id: t.id,
+      name: t.name,
+      colors: t.statuses.map((x) => x.color),
+      on: t === template,
+      canDel: saved.includes(t),
+      confirmDel: at.tplDel === t.id,
+      pick: () =>
+        edit((x) => {
+          Object.assign(x, { list: applyTemplate(t.statuses, statusEditorStart(places, place).list), custom: true, tplOpen: false, tplDel: "", addG: null, nn: "", nc: "", cp: null });
+        }),
+      remove: () => {
+        if (act.getUi().sed?.tplDel !== t.id) return edit((x) => void (x.tplDel = t.id));
+        act.mutate(taskMutation("statusTemplate.delete", { id: t.id }));
+        edit((x) => void (x.tplDel = ""));
+      },
+    })),
+    movedNote: moved ? `${moved} task${moved === 1 ? " is in a status" : "s are in statuses"} this list doesn't have, and will move to ${at.list.find((x) => x.id === "todo")?.name || "To Do"}.` : "",
+    naming: at.tplName !== null,
+    tplName: at.tplName ?? "",
+    tplError: tplTaken ? "There is already a template with this name." : "",
+    tplSaveOff: !tplName || tplTaken || statusListBlank(at.list),
+    openTplName: () => edit((x) => void (x.tplName = "")),
+    closeTplName: () => edit((x) => void (x.tplName = null)),
+    setTplName: (e: ChangeEvent<HTMLInputElement>) => {
+      const v = e.target.value;
+      edit((x) => void (x.tplName = v));
+    },
+    tplNameKey: (e: KeyboardEvent<HTMLInputElement>) => {
+      if (e.key !== "Enter" && e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Enter") saveTemplate();
+      else edit((x) => void (x.tplName = null));
+    },
+    saveTemplate,
     note: statusEditorNote(place.type, name),
     // One section per category, in list order.
     groups: STATUS_GROUPS.map((g) => {
@@ -151,11 +230,11 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
         return [
           {
             id: o.id,
-            sortId: locked ? undefined : o.id,
+            sortId: locked || inherit ? undefined : o.id,
             name: o.name,
             color: o.color,
-            canMove: !locked,
-            canDel: !locked && !isBuiltinStatus(o.id),
+            canMove: !locked && !inherit,
+            canDel: !locked && !inherit && !isBuiltinStatus(o.id),
             locked,
             lockTitle: o.id === "todo" ? "Always first: new tasks start here" : "Always last: a task here is closed",
             cycle: openColor(i),
@@ -164,13 +243,11 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
               const v = e.target.value;
               edit((x) => {
                 x.list[i].name = v;
-                x.custom = true;
               });
             },
             remove: () =>
               edit((x) => {
                 x.list.splice(i, 1);
-                x.custom = true;
                 x.cp = null;
               }),
           },
@@ -181,7 +258,7 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
         label: g.label,
         tip: g.tip,
         rows,
-        canAdd: g.canAdd,
+        canAdd: g.canAdd && !inherit,
         adding: at.addG === g.id,
         sortOff: rows.filter((r) => r.canMove).length < 2,
         reorder,
@@ -226,22 +303,13 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
     addOff: !nnOk,
     addBg: nnOk ? "#0070C9" : "#99C9F0",
     addCur: nnOk ? "pointer" : "default",
-    useSpace: () => {
-      const base = inheritedStatuses(statusPlaces(s), place);
-      edit((x) => {
-        x.list = normalizeStatusList(base);
-        x.cp = null;
-        x.custom = false;
-        x.useSpace = true;
-      });
-    },
     saveOff: blank,
     saveBg: blank ? "#99C9F0" : "#0070C9",
     saveCur: blank ? "default" : "pointer",
     save: () => {
       const cur = act.getUi().sed;
       if (!cur || statusListBlank(cur.list)) return;
-      act.mutate(taskMutation("statuses.set", { placeType: place.type, placeId: place.id, statuses: statusesToSave(cur.list, cur.useSpace && !cur.custom) }));
+      act.mutate(taskMutation("statuses.set", setArgs(cur)));
       act.setUi({ sed: null });
     },
     close: (e?: Ev) => {

@@ -2,6 +2,7 @@
 // SpaceMenu "statuses" item, TMB:11299-11318): where a place's list starts
 // from, what it falls back to, adding and reordering inside a category, and
 // what Save sends. Pure; the save itself is the `statuses.set` mutation.
+import { createId } from "./ids.ts";
 import {
   DEFAULT_STATUSES,
   isLockedStatus,
@@ -11,6 +12,7 @@ import {
   type Status,
   type StatusGroup,
   type StatusPlaces,
+  type StatusTemplate,
 } from "./tasks.ts";
 
 /** The place whose list is edited: the workspace (Settings → Tasks, id ""), a space, a folder or a project (the prototype's `k`: gl / sp / fd / pj). */
@@ -47,9 +49,12 @@ export function statusEditorStart(p: StatusPlaces, place: StatusPlace): { custom
   return { custom: !!own, list: normalizeStatusList(own ?? inheritedStatuses(p, place)) };
 }
 
-/** Whether the project's list comes from its folder (the inherit button names the folder). */
-export function projectInFolder(p: StatusPlaces, projectId: string): boolean {
-  return !!lookup(p, { type: "project", id: projectId }).folder;
+/** The place `place` inherits from: a project's folder or space, a folder's space, a space's workspace; null for the workspace. */
+export function inheritsFrom(p: StatusPlaces, place: StatusPlace): StatusPlace | null {
+  if (place.type === "workspace") return null;
+  if (place.type === "space") return { type: "workspace", id: "" };
+  const { space, folder } = lookup(p, place);
+  return folder ? { type: "folder", id: folder.id } : { type: "space", id: space?.id ?? "" };
 }
 
 /** The colour a new status gets: the one picked, else the next in turn (`Mh`). */
@@ -83,7 +88,7 @@ export function moveStatus(list: readonly Status[], from: string, to: string): S
 /** Save is off while any name is blank. */
 export const statusListBlank = (list: readonly Status[]) => list.some((s) => !(s.name || "").trim());
 
-/** What Save stores: names trimmed, categories explicit, sorted; null to inherit again (`useSpace` and no edit since). */
+/** What Save stores: names trimmed, categories explicit, sorted; null to inherit. */
 export function statusesToSave(list: readonly Status[], inherit: boolean): Status[] | null {
   if (inherit) return null;
   return normalizeStatusList(list.map((s) => ({ id: s.id, name: s.name.trim(), color: s.color, group: statusGroupOf(s) })));
@@ -102,7 +107,67 @@ export function statusEditorNote(type: StatusPlace["type"], name: string): strin
   return `${first} Tasks move from Not started through Active to Done: a task in Complete is done. Drag to change the order within a group.`;
 }
 
-/** The inherit button's label. */
-export function inheritLabel(type: StatusPlace["type"], inFolder: boolean): string {
-  return type === "space" ? "Use the default statuses instead" : type === "project" && inFolder ? "Use the folder's statuses instead" : "Use the space's statuses instead";
+const TODO = DEFAULT_STATUSES[0];
+const DONE = DEFAULT_STATUSES[4];
+const make = (id: string, name: string, color: string, group: StatusGroup = "active"): Status => ({ id, name, color, group });
+
+/** The templates every workspace has. Saved ones are in its settings (`statusTemplates`). */
+export const BUILTIN_TEMPLATES: StatusTemplate[] = [
+  { id: "tpl-standard", name: "Standard", statuses: DEFAULT_STATUSES },
+  { id: "tpl-simple", name: "Simple", statuses: [TODO, DEFAULT_STATUSES[1], DONE] },
+  {
+    id: "tpl-content",
+    name: "Content",
+    statuses: [TODO, make("tpl-ideas", "Ideas", "#A855F7", "notstarted"), make("tpl-writing", "Writing", "#0091FF"), make("tpl-editing", "Editing", "#F59E0B"), make("tpl-scheduled", "Scheduled", "#14B8A6"), DONE],
+  },
+  {
+    id: "tpl-development",
+    name: "Development",
+    statuses: [
+      TODO,
+      make("tpl-backlog", "Backlog", "#6B7280", "notstarted"),
+      DEFAULT_STATUSES[1],
+      make("tpl-code-review", "Code Review", "#F59E0B"),
+      make("tpl-testing", "Testing", "#A855F7"),
+      DEFAULT_STATUSES[3],
+      DONE,
+    ],
+  },
+];
+
+const nameKey = (name: string) => name.trim().toLowerCase();
+
+/** Whether a template's name is taken, by a built-in one too. */
+export const templateNameTaken = (saved: readonly StatusTemplate[], name: string) => [...saved, ...BUILTIN_TEMPLATES].some((t) => nameKey(t.name) === nameKey(name));
+
+/**
+ * A template's list for a place whose tasks use `current`: a status the place
+ * already has by name keeps its id, so its tasks stay in it.
+ */
+export function applyTemplate(template: readonly Status[], current: readonly Status[]): Status[] {
+  const used = new Set<string>();
+  const kept = template.map((t) => {
+    if (isLockedStatus(t.id)) return t.id;
+    // A built-in id has a fixed category, so it can only stand for a status in that one.
+    const same = current.find((c) => !isLockedStatus(c.id) && !used.has(c.id) && nameKey(c.name) === nameKey(t.name) && statusGroupOf({ ...t, id: c.id }) === statusGroupOf(t));
+    if (same) used.add(same.id);
+    return same?.id;
+  });
+  return normalizeStatusList(
+    template.map((t, i) => {
+      let id = kept[i] ?? t.id;
+      if (!kept[i]) {
+        if (used.has(id)) id = createId();
+        used.add(id);
+      }
+      return { id, name: t.name, color: t.color, group: statusGroupOf(t) };
+    }),
+  );
+}
+
+/** The template a list is the same as (names, colours and categories, in order), if any. */
+export function matchTemplate(templates: readonly StatusTemplate[], list: readonly Status[]): StatusTemplate | undefined {
+  const key = (l: readonly Status[]) => JSON.stringify(normalizeStatusList([...l]).map((s) => [nameKey(s.name), s.color.toLowerCase(), s.group]));
+  const k = key(list);
+  return templates.find((t) => key(t.statuses) === k);
 }

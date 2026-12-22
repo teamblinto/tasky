@@ -9,6 +9,7 @@ import { z } from "zod";
 import type { Snapshot } from "../server/snapshot.ts";
 import { todayIso } from "./dates.ts";
 import { ID_PATTERN } from "./ids.ts";
+import { templateNameTaken } from "./statusEditor.ts";
 import { nextOccurrence } from "./repeat.ts";
 import { syncTaskEstimate } from "./estimates.ts";
 import type { Mutation } from "./store.ts";
@@ -147,6 +148,9 @@ export const TASK_SCHEMAS = {
       statuses: z.array(statusSchema).min(2).max(50).nullable(),
     })
     .strict(),
+  /** The status editor's "Save as template": a list the whole workspace can start from. */
+  "statusTemplate.save": z.object({ id: newId, name: z.string().trim().min(1).max(50), statuses: z.array(statusSchema).min(2).max(50) }).strict(),
+  "statusTemplate.delete": z.object({ id: ref }).strict(),
 } as const;
 
 export type TaskMutationName = keyof typeof TASK_SCHEMAS;
@@ -298,6 +302,12 @@ export const TASK_APPLY: { [N in TaskMutationName]: (s: S, a: TaskArgs<N>) => S 
     }
     return changed ? { ...next, tasks } : next;
   },
+  "statusTemplate.save": (s, a) => {
+    const saved = s.wsSettings.statusTemplates;
+    if (saved.some((t) => t.id === a.id) || templateNameTaken(saved, a.name)) return s;
+    return { ...s, wsSettings: { ...s.wsSettings, statusTemplates: [...saved, { id: a.id, name: a.name.trim(), statuses: a.statuses as Status[] }] } };
+  },
+  "statusTemplate.delete": (s, a) => ({ ...s, wsSettings: { ...s.wsSettings, statusTemplates: s.wsSettings.statusTemplates.filter((t) => t.id !== a.id) } }),
 };
 
 /** A store mutation for `name`: the optimistic apply, and the committed rows merged back in. */

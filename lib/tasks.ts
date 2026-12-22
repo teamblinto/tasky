@@ -102,6 +102,9 @@ export function sortStatuses<T extends StatusLike>(list: T[]): T[] {
 
 export const normalizeStatusList = (list: Status[]) => sortStatuses(list.map(normalizeStatus));
 
+/** A named status list, saved for the whole workspace, that any place can start its own list from. */
+export type StatusTemplate = { id: string; name: string; statuses: Status[] };
+
 /** A stored list (jsonb) as statuses, or null when it isn't one. */
 export function asStatusList(value: unknown): Status[] | null {
   if (!Array.isArray(value)) return null;

@@ -8,7 +8,7 @@
 // Pure: the client and the server both run it.
 import { z } from "zod";
 import { ID_PATTERN } from "./ids.ts";
-import { PRIORITIES } from "./tasks.ts";
+import { asStatusList, PRIORITIES, type StatusTemplate } from "./tasks.ts";
 import { breakMinutesFor, parseWorkDuration, workdayMinutes, type WorkSchedule } from "./estimates.ts";
 
 export type SettingsRole = "owner" | "manager" | "member" | "guest";
@@ -106,6 +106,8 @@ export type WsSettings = {
   planMax: number;
   workHours: Record<string, string>;
   fullHours: Record<string, string>;
+  /** Status lists saved as templates (the status editor). */
+  statusTemplates: StatusTemplate[];
 };
 
 const str = (v: unknown, d = "") => (typeof v === "string" ? v : d);
@@ -148,6 +150,12 @@ export function wsSettingsOf(stored: unknown): WsSettings {
     planMax: s.planMax as number,
     workHours: strMap(s.workHours),
     fullHours: strMap(s.fullHours),
+    statusTemplates: Array.isArray(s.statusTemplates)
+      ? s.statusTemplates.flatMap((t: { id?: unknown; name?: unknown; statuses?: unknown } | null) => {
+          const statuses = asStatusList(t?.statuses);
+          return t && typeof t.id === "string" && typeof t.name === "string" && statuses ? [{ id: t.id, name: t.name, statuses }] : [];
+        })
+      : [],
   };
   // Sprint rules keep what is stored (sprintRules.js reads them through its own checks), or the defaults.
   out.sprintDays = s.sprintDays === undefined ? 10 : (s.sprintDays as number);

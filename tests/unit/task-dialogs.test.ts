@@ -10,7 +10,11 @@ import { addMonthsIso, FREQ_PATCH, nextRepeat, repeatDraft, repeatFreq, repeatLo
 import {
   addStatus,
   inheritedStatuses,
-  inheritLabel,
+  inheritsFrom,
+  applyTemplate,
+  matchTemplate,
+  templateNameTaken,
+  BUILTIN_TEMPLATES,
   moveStatus,
   newStatusColor,
   statusEditorNote,
@@ -18,7 +22,7 @@ import {
   statusesToSave,
   statusListBlank,
 } from "@/lib/statusEditor";
-import { TASK_SCHEMAS } from "@/lib/taskMutations";
+import { TASK_SCHEMAS, validStatusList } from "@/lib/taskMutations";
 import { DEFAULT_STATUSES, type Status, type StatusPlaces } from "@/lib/tasks";
 
 describe("date picker (lib/dates.ts)", () => {
@@ -150,13 +154,37 @@ describe("status editor (lib/statusEditor.ts)", () => {
     expect(TASK_SCHEMAS["statuses.set"].safeParse({ placeType: "space", placeId: "s1", statuses: saved }).success).toBe(true);
     expect(statusesToSave(DEFAULT_STATUSES, true)).toBeNull();
   });
-  it("says where the list applies, and what the inherit button goes back to", () => {
+  it("says where the list applies, and which place it inherits from", () => {
     expect(statusEditorNote("space", "Noor Studio")).toBe(
       "Every project in Noor Studio uses these statuses, unless a folder or project sets its own. Tasks move from Not started through Active to Done: a task in Complete is done. Drag to change the order within a group.",
     );
     expect(statusEditorNote("project", "Website").startsWith("Statuses for Website. Tasks move")).toBe(true);
-    expect(inheritLabel("space", false)).toBe("Use the default statuses instead");
-    expect(inheritLabel("project", true)).toBe("Use the folder's statuses instead");
-    expect(inheritLabel("folder", false)).toBe("Use the space's statuses instead");
+    expect(inheritsFrom(places, { type: "workspace", id: "" })).toBeNull();
+    expect(inheritsFrom(places, { type: "space", id: "s1" })).toEqual({ type: "workspace", id: "" });
+    expect(inheritsFrom(places, { type: "folder", id: "f1" })).toEqual({ type: "space", id: "s1" });
+    expect(inheritsFrom(places, { type: "project", id: "p1" })).toEqual({ type: "folder", id: "f1" });
+    expect(inheritsFrom(places, { type: "project", id: "p2" })).toEqual({ type: "space", id: "s2" });
+  });
+  it("a template keeps the ids of statuses the place already has by name", () => {
+    const content = BUILTIN_TEMPLATES.find((t) => t.name === "Content")!.statuses;
+    const now: Status[] = [DEFAULT_STATUSES[0], { id: "mine", name: "writing ", color: "#EC4899", group: "active" }, DEFAULT_STATUSES[4]];
+    const list = applyTemplate(content, now);
+    expect(list.map((s) => s.id)).toEqual(["todo", "tpl-ideas", "mine", "tpl-editing", "tpl-scheduled", "done"]);
+    expect(list[2]).toMatchObject({ name: "Writing", color: "#0091FF" });
+    // "progress" was renamed In Review: it keeps that status, and In Progress gets an id of its own.
+    const renamed = applyTemplate(DEFAULT_STATUSES, [DEFAULT_STATUSES[0], { ...DEFAULT_STATUSES[1], name: "In Review" }, DEFAULT_STATUSES[4]]);
+    expect(renamed.map((s) => s.name)).toEqual(DEFAULT_STATUSES.map((s) => s.name));
+    expect(renamed[2].id).toBe("progress");
+    // A built-in id can't leave its category, so it isn't reused for another one.
+    const early = applyTemplate([DEFAULT_STATUSES[0], { id: "x", name: "Blocked", color: "#EF4444", group: "notstarted" }, DEFAULT_STATUSES[4]], DEFAULT_STATUSES);
+    expect(early[1]).toMatchObject({ id: "x", group: "notstarted" });
+    for (const l of [list, renamed, early, ...BUILTIN_TEMPLATES.map((t) => applyTemplate(t.statuses, DEFAULT_STATUSES))]) expect(validStatusList(l)).toBe(true);
+  });
+  it("names the template a list is the same as, whatever its ids", () => {
+    const content = BUILTIN_TEMPLATES.find((t) => t.name === "Content")!;
+    expect(matchTemplate(BUILTIN_TEMPLATES, content.statuses.map((s) => (s.id === "tpl-writing" ? { ...s, id: "mine" } : s)))).toBe(content);
+    expect(matchTemplate(BUILTIN_TEMPLATES, custom)).toBeUndefined();
+    expect(templateNameTaken([], " standard")).toBe(true);
+    expect(templateNameTaken([], "Agency")).toBe(false);
   });
 });

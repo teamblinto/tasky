@@ -13,6 +13,7 @@ import { closePool, getDb } from "@/db/client";
 import * as schema from "@/db/schema";
 import { deleteWorkspace, insertRows } from "@/db/seed/db";
 import { SEED_WORKSPACE_ID, seedToRows, type SeedFile } from "@/db/seed/mapping";
+import { createId } from "@/lib/ids";
 import { TASK_APPLY, type TaskResult } from "@/lib/taskMutations";
 import { DEFAULT_STATUSES, type Task } from "@/lib/tasks";
 import type { Routed } from "@/server/events";
@@ -113,6 +114,8 @@ const VALID: Record<string, () => Record<string, unknown>> = {
   "task.delete": () => ({ id: PLAN }),
   "priority.set": () => ({ order: [PLAN], removed: [] }),
   "statuses.set": () => ({ placeType: "project", placeId: HIRING, statuses: null }),
+  "statusTemplate.save": () => ({ id: createId(), name: "Agency", statuses: DEFAULT_STATUSES }),
+  "statusTemplate.delete": () => ({ id: createId() }),
 };
 
 describe.skipIf(!hasDb)("Phase 5: task mutations", () => {
@@ -337,6 +340,24 @@ describe.skipIf(!hasDb)("Phase 5: task mutations", () => {
       expect((await call(MANAGER, "statuses.set", { placeType: "space", placeId: INTERNAL, statuses: null })).status).toBe(200);
       expect((await snap(MANAGER)).spaces.find((s) => s.id === INTERNAL)?.statuses).toBeNull();
     });
+  });
+
+  it("status templates: owners and managers only; unique names, valid lists; audited", async () => {
+    const id = createId();
+    const agency = { id, name: "Agency", statuses: DEFAULT_STATUSES.filter((s) => s.id !== "blocked") };
+    expect((await call(MEMBER, "statusTemplate.save", agency)).status).toBe(403);
+    expect((await call(MANAGER, "statusTemplate.save", { ...agency, statuses: DEFAULT_STATUSES.slice(0, 2) })).status).toBe(400);
+    expect((await call(MANAGER, "statusTemplate.save", agency)).status).toBe(200);
+    expect((await call(OWNER, "statusTemplate.save", { ...agency, id: createId(), name: "agency " })).status).toBe(400);
+    expect((await call(OWNER, "statusTemplate.save", { ...agency, id: createId(), name: "Standard" })).status).toBe(400);
+    expect((await snap(OWNER)).wsSettings.statusTemplates).toEqual([agency]);
+    expect((await snap(MEMBER)).wsSettings.statusTemplates).toEqual([]);
+    expect((await call(MEMBER, "statusTemplate.delete", { id })).status).toBe(403);
+    expect((await call(OWNER, "statusTemplate.delete", { id })).status).toBe(200);
+    expect((await snap(OWNER)).wsSettings.statusTemplates).toEqual([]);
+    const rows = await db().select().from(schema.auditLog).where(eq(schema.auditLog.action, "statusTemplate.save"));
+    expect(rows).toHaveLength(1);
+    expect(rows[0].actorId).toBe(MANAGER);
   });
 
   describe("snapshot and refetch scope (Phase 5 B)", () => {

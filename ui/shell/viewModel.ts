@@ -147,17 +147,22 @@ export type DpState = { view: { y: number; m: number }; timeOpen: boolean; rpOpe
 /** The status editor's working copy (`sed`, TMB:11299-11318, 11729-12175). */
 export type SedState = {
   place: StatusPlace;
+  /** It has (or will have) its own list; false: it inherits, and Apply deletes its own. */
   custom: boolean;
-  /** Back to the inherited list (Save then deletes the place's own). */
-  useSpace: boolean;
   list: Status[];
+  /** Its own list as it was when "Inherit" was picked, for switching back. */
+  kept: Status[] | null;
+  /** The template list is open; the saved template whose delete waits for a second click; the name being typed for a new one. */
+  tplOpen: boolean;
+  tplDel: string;
+  tplName: string | null;
   /** The open "Add status" row's category, name and colour. */
   addG: StatusGroup | null;
   nn: string;
   nc: string;
   /** The colour popover: the row (index) or "new", and where it shows. */
   cp: { ix: number | "new"; left: number; top: number } | null;
-  /** The list as it opened (JSON): the unsaved-changes check compares with it. */
+  /** `custom` and the list as it opened (JSON): the unsaved-changes check compares with it. */
   base: string;
 };
 

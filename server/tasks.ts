@@ -13,6 +13,8 @@ import { createId } from "../lib/ids.ts";
 import { nextOccurrence } from "../lib/repeat.ts";
 import { syncTaskEstimate } from "../lib/estimates.ts";
 import { richTextToPlain, safeUrl, sanitizeRichHtml } from "../lib/richText.ts";
+import { wsSettingsOf } from "../lib/settings.ts";
+import { templateNameTaken } from "../lib/statusEditor.ts";
 import { TASK_SCHEMAS, validStatusList, type TaskResult } from "../lib/taskMutations.ts";
 import {
   asStatusList,
@@ -29,6 +31,7 @@ import {
   type SprintLite,
   type Status,
   type StatusPlaces,
+  type StatusTemplate,
   type Task,
 } from "../lib/tasks.ts";
 import type { AppEvent, Route } from "./events.ts";
@@ -550,6 +553,44 @@ const statusesSet = defineMutation({
   },
 });
 
+const MAX_TEMPLATES = 50;
+
+/** Changes the workspace's saved status templates (owners and managers, as its own status list). Emits: settings. */
+async function saveTemplates(tx: Tx, ctx: MemberCtx, emit: (e: AppEvent, to: Route) => void, action: string, id: string, change: (saved: StatusTemplate[]) => StatusTemplate[]): Promise<TaskResult> {
+  if (ctx.role !== "owner" && ctx.role !== "manager") throw forbidden();
+  const [ws] = await tx.select({ settings: schema.workspaces.settings }).from(schema.workspaces).where(eq(schema.workspaces.id, ctx.workspaceId)).for("update");
+  const saved = wsSettingsOf(ws?.settings).statusTemplates;
+  const next = change(saved);
+  await tx
+    .update(schema.workspaces)
+    .set({ settings: sql`${schema.workspaces.settings} || ${JSON.stringify({ statusTemplates: next })}::jsonb` })
+    .where(eq(schema.workspaces.id, ctx.workspaceId));
+  const row = [...next, ...saved].find((t) => t.id === id);
+  await tx.insert(schema.auditLog).values({ id: createId(), workspaceId: ctx.workspaceId, actorId: ctx.userId, via: ctx.via, action, targetType: "workspace", targetId: ctx.workspaceId, details: { template: row ?? { id } } });
+  emit(ev("settings", ctx.workspaceId, "upd"), "workspace");
+  return { tasks: [], removed: [] };
+}
+
+const statusTemplateSave = defineMutation({
+  name: "statusTemplate.save",
+  scope: "workspace",
+  schema: TASK_SCHEMAS["statusTemplate.save"],
+  run: ({ ctx, input, tx, emit }) =>
+    saveTemplates(tx, ctx, emit, "statusTemplate.save", input.id, (saved) => {
+      const statuses = normalizeStatusList(input.statuses as Status[]);
+      if (!validStatusList(statuses) || saved.length >= MAX_TEMPLATES || saved.some((t) => t.id === input.id) || templateNameTaken(saved, input.name)) throw new HttpError(400, "invalid");
+      return [...saved, { id: input.id, name: input.name, statuses }];
+    }),
+});
+
+/** Places that used the template keep their own lists. */
+const statusTemplateDelete = defineMutation({
+  name: "statusTemplate.delete",
+  scope: "workspace",
+  schema: TASK_SCHEMAS["statusTemplate.delete"],
+  run: ({ ctx, input, tx, emit }) => saveTemplates(tx, ctx, emit, "statusTemplate.delete", input.id, (saved) => saved.filter((t) => t.id !== input.id)),
+});
+
 /** The committed detail for a detail-only write's result. */
 async function detailResult(tx: Tx, ctx: MemberCtx, taskId: string): Promise<DetailResult> {
   return { taskId, detail: await loadTaskDetail(tx, ctx, taskId) };
@@ -612,4 +653,4 @@ const taskSetPmEstimate = defineMutation({
   },
 });
 
-export const TASK_MUTATIONS = [taskCreate, taskUpdate, taskMove, taskSetParent, taskDelete, prioritySet, statusesSet, taskSetText, taskSetLinks, taskSetPmEstimate];
+export const TASK_MUTATIONS = [taskCreate, taskUpdate, taskMove, taskSetParent, taskDelete, prioritySet, statusesSet, statusTemplateSave, statusTemplateDelete, taskSetText, taskSetLinks, taskSetPmEstimate];
