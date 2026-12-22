@@ -12,7 +12,10 @@ import { HttpError, membershipFor, type MemberCtx } from "./policy.ts";
 export type Tx = Parameters<Parameters<ReturnType<typeof getDb>["transaction"]>[0]>[0];
 export type AccountCtx = { userId: string; email: string; name: string; image: string | null };
 
-type Run<S extends z.ZodObject, C> = (args: { ctx: C; input: z.infer<S>; tx: Tx; emit: (event: AppEvent, to: Route) => void; headers: Headers }) => Promise<unknown>;
+/** Queues an event, published after commit. */
+export type Emit = (event: AppEvent, to: Route) => void;
+
+type Run<S extends z.ZodObject, C> = (args: { ctx: C; input: z.infer<S>; tx: Tx; emit: Emit; headers: Headers }) => Promise<unknown>;
 
 export type MutationDef<S extends z.ZodObject = z.ZodObject> =
   | { name: string; scope: "workspace"; schema: S; run: Run<S, MemberCtx> }
@@ -64,7 +67,7 @@ export async function executeMutation(def: MutationDef, caller: Caller, body: un
   const parsed = def.schema.safeParse(body);
   if (!parsed.success) throw new HttpError(400, "invalid");
   const events: Routed[] = [];
-  const emit = (event: AppEvent, to: Route) => void events.push({ event, to });
+  const emit: Emit = (event, to) => void events.push({ event, to });
   let result: unknown;
   try {
     result = await getDb().transaction(async (tx) => {

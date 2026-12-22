@@ -35,7 +35,7 @@ import {
   type Task,
 } from "../lib/tasks.ts";
 import type { AppEvent, Route } from "./events.ts";
-import { defineMutation, type Tx } from "./mutation.ts";
+import { defineMutation, type Emit, type Tx } from "./mutation.ts";
 import { canPlace, canTask, HttpError, isProjectMember, loadAccessData, type MemberCtx, type PlaceData, type Role, type TaskAction } from "./policy.ts";
 import { loadTasks, TASK_COLUMNS } from "./snapshot.ts";
 import { notifier, type Notify } from "./notify.ts";
@@ -114,9 +114,13 @@ function allowTask(ctx: MemberCtx, w: World, action: TaskAction, projectId: stri
 /**
  * A live task of this workspace in a project the caller can open, or 404:
  * a task they can't read answers as if it didn't exist, so its id is never
- * confirmed (security.md §6.5).
+ * confirmed (security.md §6.5). `lock` holds the task row until commit, so
+ * what is read is what the change starts from. Never `for update`: rows that
+ * point at the task (history, notifications, runs) must still go in.
  */
-export async function loadTask(tx: Tx, ctx: MemberCtx, w: World, id: string): Promise<Task> {
+export async function loadTask(tx: Tx, ctx: MemberCtx, w: World, id: string, opts: { lock?: boolean } = {}): Promise<Task> {
+  // A statement of its own: the read after it sees what was committed while it waited.
+  if (opts.lock) await tx.select({ id: schema.tasks.id }).from(schema.tasks).where(and(eq(schema.tasks.id, id), eq(schema.tasks.workspaceId, ctx.workspaceId))).for("no key update");
   const [row] = await tx
     .select(TASK_COLUMNS)
     .from(schema.tasks)
@@ -132,6 +136,18 @@ async function projectTree(tx: Tx, ctx: MemberCtx, projectId: string): Promise<R
     .from(schema.tasks)
     .where(and(eq(schema.tasks.workspaceId, ctx.workspaceId), eq(schema.tasks.projectId, projectId), isNull(schema.tasks.deletedAt)));
   return Object.fromEntries(rows.map((r) => [r.id, { id: r.id, parent: r.parentId ?? "" }]));
+}
+
+/**
+ * Loads a task as loadTask does, holding it and its subtasks until commit.
+ * Locked in `seq` order, as every loop that writes several tasks goes, so two can't deadlock.
+ */
+async function lockSubtree(tx: Tx, ctx: MemberCtx, w: World, id: string): Promise<Task> {
+  const t = await loadTask(tx, ctx, w, id);
+  const ids = subtreeIds(await projectTree(tx, ctx, t.projectId), id);
+  await tx.select({ id: schema.tasks.id }).from(schema.tasks).where(inArray(schema.tasks.id, ids)).orderBy(schema.tasks.seq).for("no key update");
+  // Read again: what was committed while it waited.
+  return loadTask(tx, ctx, w, id);
 }
 
 /** The DB columns for (part of) a store Task. */
@@ -166,14 +182,14 @@ export function diff(before: Task, after: Task): Partial<Task> {
   return out as Partial<Task>;
 }
 
-type ActivityRow = typeof schema.activity.$inferInsert;
+/** A history line; `record` adds who made it. */
+type Line = { taskId: string; type: string; from?: unknown; to?: unknown; subId?: string; at: Date };
 const FIELD_EVENTS = ["status", "assignee", "pm", "due", "start", "priority", "name"] as const;
 
 /** History lines for a change (recordActivity, history.js:224-300): the fields shown, subtasks done, project moves. */
-function activityFor(ctx: MemberCtx, before: Task, after: Task, opts: { repeated: boolean; parentLive: boolean; at: Date }): ActivityRow[] {
-  const rows: ActivityRow[] = [];
-  const push = (taskId: string, e: { type: string; from?: unknown; to?: unknown; subId?: string }) =>
-    rows.push({ id: createId(), workspaceId: ctx.workspaceId, taskId, actorId: ctx.userId, type: e.type, from: e.from ?? null, to: e.to ?? null, subId: e.subId ?? null, at: opts.at });
+function activityFor(before: Task, after: Task, opts: { repeated: boolean; parentLive: boolean; at: Date }): Line[] {
+  const rows: Line[] = [];
+  const push = (taskId: string, e: Omit<Line, "taskId" | "at">) => rows.push({ taskId, ...e, at: opts.at });
   for (const field of FIELD_EVENTS) {
     if (opts.repeated && (field === "status" || field === "due" || field === "start")) continue;
     if ((before[field] || "") !== (after[field] || "")) push(before.id, { type: field, from: before[field] || "", to: after[field] || "" });
@@ -189,19 +205,19 @@ function activityFor(ctx: MemberCtx, before: Task, after: Task, opts: { repeated
   return rows;
 }
 
-export async function record(tx: Tx, rows: ActivityRow[]) {
-  if (rows.length) await tx.insert(schema.activity).values(rows);
+export async function record(tx: Tx, by: By, lines: Line[]) {
+  if (lines.length) await tx.insert(schema.activity).values(lines.map((l) => ({ id: createId(), workspaceId: by.workspaceId, actorId: by.userId || null, runId: by.runId ?? null, ...l })));
 }
 
 /**
  * Inserts `copy`, the next time of repeating task `sourceId` (its description,
  * links, block note and manager estimate go with it), and its "created" line.
- * Completing a task (task.update) and the `repeats` job (actor null) share it.
+ * Completing a task (task.update) and the `repeats` job (nobody) share it.
  */
-export async function insertRepeatCopy(tx: Tx, workspaceId: string, sourceId: string, copy: Task, actorId: string | null, at: Date): Promise<void> {
+export async function insertRepeatCopy(tx: Tx, by: By, sourceId: string, copy: Task, at: Date): Promise<void> {
   const [src] = await tx.select({ descHtml: schema.tasks.descHtml, descText: schema.tasks.descText, links: schema.tasks.links, blockNoteHtml: schema.tasks.blockNoteHtml, pmEstimate: schema.tasks.pmEstimate }).from(schema.tasks).where(eq(schema.tasks.id, sourceId));
-  await tx.insert(schema.tasks).values({ ...(columns(copy) as typeof schema.tasks.$inferInsert), id: copy.id, workspaceId, ...src, createdBy: actorId });
-  await record(tx, [{ id: createId(), workspaceId, taskId: copy.id, actorId, type: "created", from: null, to: { repeat: true }, at }]);
+  await tx.insert(schema.tasks).values({ ...(columns(copy) as typeof schema.tasks.$inferInsert), id: copy.id, workspaceId: by.workspaceId, ...src, createdBy: by.userId || null });
+  await record(tx, by, [{ taskId: copy.id, type: "created", to: { repeat: true }, at }]);
 }
 
 /** The committed rows to hand back (the client merges them, lib/taskMutations.ts mergeTaskResult). */
@@ -235,6 +251,55 @@ async function notifyTaskChange(notify: Notify, w: World, before: Task | null, a
     for (const to of new Set([after.assignee, after.pm])) await notify({ ...base, to, kind: "status", text: `changed status to ${name}` });
   }
   if (before.due !== after.due) await notify({ ...base, to: after.assignee, kind: "due", text: after.due ? `set the due date to ${after.due}` : "removed the due date" });
+}
+
+/** Who made a change: a person, or "" for nobody: Claude (with its run) or the `repeats` job. */
+export type By = { workspaceId: string; userId: string; runId?: string };
+
+/**
+ * Writes a task change and everything that follows from it: completion and
+ * its next copy, history, notifications and events. `before` is the task as
+ * loaded with `lock`, `after` what was asked for (already checked). `userId`
+ * "" means Claude here: the notifications say so. Returns the task as saved
+ * and its next copy.
+ */
+export async function writeTaskChange(tx: Tx, w: World, emit: Emit, before: Task, after: Task, by: By, opts: { copyId?: string } = {}): Promise<{ after: Task; copy: Task | null }> {
+  // What was asked for, before a repeat moves the dates on: what notifications describe.
+  const requested = after;
+  const now = new Date();
+  let copy: Task | null = null;
+  let lastDone: string | undefined;
+  let repeated = false;
+  if (before.status !== "done" && after.status === "done") {
+    const today = todayIn(w.timezone, now);
+    after = { ...after, completedAt: today };
+    const rp = nextOccurrence(after, today);
+    if (rp) {
+      repeated = true;
+      const { lastDone: ld, ...task } = rp.task;
+      lastDone = ld;
+      after = task;
+      if (rp.copy) copy = { ...withOpenSprint(rp.copy, w.sprints), id: opts.copyId ?? createId() };
+    }
+  }
+  const changed = diff(before, after);
+  if (Object.keys(changed).length || lastDone) {
+    await tx
+      .update(schema.tasks)
+      .set({ ...columns(changed), ...(lastDone ? { lastDone } : {}) })
+      .where(eq(schema.tasks.id, before.id));
+  }
+  const [parentRow] = after.parent ? await tx.select({ id: schema.tasks.id }).from(schema.tasks).where(and(eq(schema.tasks.id, after.parent), isNull(schema.tasks.deletedAt))) : [];
+  const lines = activityFor(before, after, { repeated, parentLive: !!parentRow, at: now });
+  if (copy) {
+    await insertRepeatCopy(tx, by, before.id, copy, now);
+    emit(ev("task", copy.id, "new"), atProjects(copy.projectId));
+  }
+  await record(tx, by, lines);
+  await notifyTaskChange(await notifier(tx, by, w.data, emit, { ai: !by.userId }), w, before, requested);
+  emit(ev("task", before.id, "upd"), atProjects(before.projectId));
+  if (lines.some((l) => l.type === "subdone")) emit(ev("task", after.parent, "upd"), atProjects(before.projectId));
+  return { after, copy };
 }
 
 // ---------------------------------------------------------------------------
@@ -297,7 +362,7 @@ const taskCreate = defineMutation({
       createdBy: ctx.userId,
     });
     // "added subtask “X”" on the parent; creation itself is shown from created_by/at (history.js:236-245).
-    if (parent) await record(tx, [{ id: createId(), workspaceId: ctx.workspaceId, taskId: parent.id, actorId: ctx.userId, type: "subtask", to: t.name, subId: t.id, at: new Date() }]);
+    if (parent) await record(tx, ctx, [{ taskId: parent.id, type: "subtask", to: t.name, subId: t.id, at: new Date() }]);
     await notifyTaskChange(await notifier(tx, ctx, w.data, emit), w, null, t);
     emit(ev("task", t.id, "new"), atProjects(t.projectId));
     if (parent) emit(ev("task", parent.id, "upd"), atProjects(t.projectId));
@@ -312,7 +377,7 @@ const taskUpdate = defineMutation({
   schema: TASK_SCHEMAS["task.update"],
   run: async ({ ctx, input, tx, emit }): Promise<TaskResult> => {
     const w = await loadWorld(tx, ctx);
-    const before = await loadTask(tx, ctx, w, input.id);
+    const before = await loadTask(tx, ctx, w, input.id, { lock: true });
     allowTask(ctx, w, "edit", before.projectId);
     const p = input.patch;
     // Assigning someone: an active member who can open the project (TM:902-915).
@@ -323,41 +388,7 @@ const taskUpdate = defineMutation({
     // An unknown status is undone (TM:1335-1343).
     if (p.status !== undefined && !projectStatuses(w.places, before.projectId).some((s) => s.id === p.status)) after.status = before.status;
     after = syncTaskEstimate(withOutOfSprint(after, before, w.sprints), before);
-    // What was asked for, before a repeat moves the dates on: what notifications describe.
-    const requested = after;
-    const now = new Date();
-    let copy: Task | null = null;
-    let lastDone: string | undefined;
-    let repeated = false;
-    if (before.status !== "done" && after.status === "done") {
-      const today = todayIn(w.timezone, now);
-      after = { ...after, completedAt: today };
-      const rp = nextOccurrence(after, today);
-      if (rp) {
-        repeated = true;
-        const { lastDone: ld, ...task } = rp.task;
-        lastDone = ld;
-        after = task;
-        if (rp.copy) copy = { ...withOpenSprint(rp.copy, w.sprints), id: input.copyId ?? createId() };
-      }
-    }
-    const changed = diff(before, after);
-    if (Object.keys(changed).length || lastDone) {
-      await tx
-        .update(schema.tasks)
-        .set({ ...columns(changed), ...(lastDone ? { lastDone } : {}) })
-        .where(eq(schema.tasks.id, before.id));
-    }
-    const [parentRow] = after.parent ? await tx.select({ id: schema.tasks.id }).from(schema.tasks).where(and(eq(schema.tasks.id, after.parent), isNull(schema.tasks.deletedAt))) : [];
-    const lines = activityFor(ctx, before, after, { repeated, parentLive: !!parentRow, at: now });
-    if (copy) {
-      await insertRepeatCopy(tx, ctx.workspaceId, before.id, copy, ctx.userId, now);
-      emit(ev("task", copy.id, "new"), atProjects(copy.projectId));
-    }
-    await record(tx, lines);
-    await notifyTaskChange(await notifier(tx, ctx, w.data, emit), w, before, requested);
-    emit(ev("task", before.id, "upd"), atProjects(before.projectId));
-    if (lines.some((l) => l.type === "subdone")) emit(ev("task", after.parent, "upd"), atProjects(before.projectId));
+    const { copy } = await writeTaskChange(tx, w, emit, before, after, ctx, { copyId: input.copyId });
     return { tasks: await rowsOf(tx, ctx, w, [before.id, ...(copy ? [copy.id] : [])]), removed: [] };
   },
 });
@@ -369,14 +400,14 @@ const taskMove = defineMutation({
   schema: TASK_SCHEMAS["task.move"],
   run: async ({ ctx, input, tx, emit }): Promise<TaskResult> => {
     const w = await loadWorld(tx, ctx);
-    const root = await loadTask(tx, ctx, w, input.id);
+    const root = await lockSubtree(tx, ctx, w, input.id);
     allowTask(ctx, w, "move", root.projectId, input.projectId);
     if (root.projectId === input.projectId) return { tasks: [], removed: [] };
     const tree = await projectTree(tx, ctx, root.projectId);
     const ids = subtreeIds(tree, root.id);
     const list = projectStatuses(w.places, input.projectId);
     const now = new Date();
-    const lines: ActivityRow[] = [];
+    const lines: Line[] = [];
     const moving = await loadTasks(tx, ctx.workspaceId, [root.projectId], ids);
     // A status the new project lacks becomes To Do, and that notifies as any change does (TM:1335-1360).
     const notify = await notifier(tx, ctx, w.data, emit);
@@ -392,11 +423,11 @@ const taskMove = defineMutation({
         pm: keep(before.pm),
       };
       await tx.update(schema.tasks).set(columns(diff(before, after))).where(eq(schema.tasks.id, before.id));
-      lines.push(...activityFor(ctx, before, after, { repeated: false, parentLive: false, at: now }));
+      lines.push(...activityFor(before, after, { repeated: false, parentLive: false, at: now }));
       await notifyTaskChange(notify, w, before, after);
       emit(ev("task", before.id, "upd"), atProjects(root.projectId, input.projectId));
     }
-    await record(tx, lines);
+    await record(tx, ctx, lines);
     return { tasks: await rowsOf(tx, ctx, w, ids), removed: [] };
   },
 });
@@ -408,7 +439,7 @@ const taskSetParent = defineMutation({
   schema: TASK_SCHEMAS["task.setParent"],
   run: async ({ ctx, input, tx, emit }): Promise<TaskResult> => {
     const w = await loadWorld(tx, ctx);
-    const t = await loadTask(tx, ctx, w, input.id);
+    const t = await loadTask(tx, ctx, w, input.id, { lock: true });
     const parent = input.parent ? await loadTask(tx, ctx, w, input.parent) : undefined;
     allowTask(ctx, w, "setParent", t.projectId, parent?.projectId);
     // The old parent's project is the task's own; it was checked above.
@@ -432,7 +463,7 @@ const taskDelete = defineMutation({
   schema: TASK_SCHEMAS["task.delete"],
   run: async ({ ctx, input, tx, emit }): Promise<TaskResult> => {
     const w = await loadWorld(tx, ctx);
-    const root = await loadTask(tx, ctx, w, input.id);
+    const root = await lockSubtree(tx, ctx, w, input.id);
     allowTask(ctx, w, "delete", root.projectId);
     const ids = subtreeIds(await projectTree(tx, ctx, root.projectId), root.id);
     const batch = createId();
@@ -556,7 +587,7 @@ const statusesSet = defineMutation({
 const MAX_TEMPLATES = 50;
 
 /** Changes the workspace's saved status templates (owners and managers, as its own status list). Emits: settings. */
-async function saveTemplates(tx: Tx, ctx: MemberCtx, emit: (e: AppEvent, to: Route) => void, action: string, id: string, change: (saved: StatusTemplate[]) => StatusTemplate[]): Promise<TaskResult> {
+async function saveTemplates(tx: Tx, ctx: MemberCtx, emit: Emit, action: string, id: string, change: (saved: StatusTemplate[]) => StatusTemplate[]): Promise<TaskResult> {
   if (ctx.role !== "owner" && ctx.role !== "manager") throw forbidden();
   const [ws] = await tx.select({ settings: schema.workspaces.settings }).from(schema.workspaces).where(eq(schema.workspaces.id, ctx.workspaceId)).for("update");
   const saved = wsSettingsOf(ws?.settings).statusTemplates;

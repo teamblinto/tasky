@@ -40,6 +40,7 @@ export async function runRepeats(workspaceId: string, today: string, now: Date):
 
 async function repeatOne(workspaceId: string, w: World, id: string, today: string, now: Date): Promise<boolean> {
   const events: Routed[] = [];
+  const by = { workspaceId, userId: "" };
   const at = (projectId: string) => ({ places: [{ type: "project" as const, id: projectId }] });
   const done = await getDb().transaction(async (tx) => {
     const [row] = await tx
@@ -57,7 +58,7 @@ async function repeatOne(workspaceId: string, w: World, id: string, today: strin
     if (Object.keys(changed).length) await tx.update(t).set(columns(changed)).where(eq(t.id, id));
     // A repeat catching up: one line, not every field it moved on (history.js:252-257).
     if (JSON.stringify(after.repeat) !== JSON.stringify(before.repeat) || after.due !== before.due) {
-      await record(tx, [{ id: createId(), workspaceId, taskId: id, actorId: null, type: "repeat", from: null, to: after.repeat ? after.due : "", at: now }]);
+      await record(tx, by, [{ taskId: id, type: "repeat", to: after.repeat ? after.due : "", at: now }]);
     }
     events.push({ event: { type: "task", id, op: "upd" }, to: at(before.projectId) });
     if (rp.copy) {
@@ -67,7 +68,7 @@ async function repeatOne(workspaceId: string, w: World, id: string, today: strin
       for (const k of ["assignee", "pm"] as const) {
         if (copy[k] && !isProjectMember(w.roles.get(copy[k]), copy[k], copy.projectId, w.data)) copy[k] = "";
       }
-      await insertRepeatCopy(tx, workspaceId, id, copy, null, now);
+      await insertRepeatCopy(tx, by, id, copy, now);
       events.push({ event: { type: "task", id: copy.id, op: "new" }, to: at(copy.projectId) });
     }
     return true;
