@@ -14,8 +14,8 @@ const MAX_INDENT = 8;
 
 export function runText(value: unknown): string {
   const out: string[] = [];
-  /** Of each open list, whether it is a checklist. */
-  const lists: boolean[] = [];
+  /** The open lists. `count`: the number of a numbered list's last item. No `start`: the sanitiser drops it. */
+  const lists: { check: boolean; numbered: boolean; count: number }[] = [];
   let atStart = true;
   /** What the next text of a list item starts with. */
   let marker = "";
@@ -54,12 +54,17 @@ export function runText(value: unknown): string {
     else if (name === "ul" || name === "ol") {
       block();
       if (closing) lists.pop();
-      else lists.push(part.includes('class="zt-check"'));
+      else lists.push({ check: part.includes('class="zt-check"'), numbered: name === "ol", count: 0 });
     } else if (name === "li") {
       if (closing && marker) write("");
       block();
-      const box = lists.at(-1) ? (part.includes("data-done=") ? "[x] " : "[ ] ") : "";
-      marker = closing ? "" : `${"  ".repeat(Math.min(Math.max(lists.length - 1, 0), MAX_INDENT))}- ${box}`;
+      marker = "";
+      if (!closing) {
+        const list = lists.at(-1);
+        const bullet = list?.numbered ? `${++list.count}. ` : "- ";
+        const box = list?.check ? (part.includes("data-done=") ? "[x] " : "[ ] ") : "";
+        marker = `${"  ".repeat(Math.min(Math.max(lists.length - 1, 0), MAX_INDENT))}${bullet}${box}`;
+      }
     } else if (name === "pre") {
       block();
       pre = !closing;

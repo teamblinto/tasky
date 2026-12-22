@@ -11,12 +11,17 @@ describe("rich text for a run", () => {
     expect(runText("")).toBe("");
   });
 
-  it("marks the items of bullet and numbered lists", () => {
-    expect(runText("<p>Do:</p><ul><li><p>one</p></li><li>two</li></ul><ol>\n  <li>first</li>\n  <li>second</li>\n</ol><p>After</p>")).toBe("Do:\n- one\n- two\n- first\n- second\nAfter");
+  it("marks the items of bullet lists and counts those of numbered ones", () => {
+    // Claude's questions are a numbered list, and people answer by number.
+    expect(runText("<p>Do:</p><ul><li><p>one</p></li><li>two</li></ul><ol>\n  <li><p>first</p></li>\n  <li>second</li>\n</ol><ol><li>again</li></ol>")).toBe("Do:\n- one\n- two\n1. first\n2. second\n1. again");
   });
 
-  it("indents a nested list", () => {
-    expect(runText("<ul><li><p>a</p><ul><li><p>b</p><ol><li>c</li></ol></li></ul></li><li>d</li></ul>")).toBe("- a\n  - b\n    - c\n- d");
+  it("indents a nested list, which counts for itself", () => {
+    expect(runText("<ol><li><p>a</p><ol><li><p>b</p></li><li>c</li></ol></li><li>d<ol><li>e</li></ol></li><li>f</li></ol>")).toBe("1. a\n  1. b\n  2. c\n2. d\n  1. e\n3. f");
+  });
+
+  it("keeps count around lists of other kinds", () => {
+    expect(runText('<ol><li>a<ul><li>b<ol><li>c</li></ol></li></ul><ul class="zt-check"><li data-done="1">d</li></ul></li><li>e</li></ol>')).toBe("1. a\n  - b\n    1. c\n  - [x] d\n2. e");
   });
 
   it("says which checklist items are done", () => {
