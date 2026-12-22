@@ -60,6 +60,24 @@ describe("liveQueue", () => {
     expect(calls).toHaveLength(5);
   });
 
+  it("reads tasks it is asked to in turn with the events' refetches, so an older answer can't land last", async () => {
+    const calls: Refetch[] = [];
+    const answers: (() => void)[] = [];
+    const live = liveQueue({ tab: "mine", busy: () => false, refetch: (what) => new Promise((resolve) => (calls.push(what), answers.push(resolve))) });
+    live.reread(["a", "b"]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(calls).toEqual([{ tasks: ["a", "b"] }]);
+    live.push({ type: "task", id: "a", op: "upd", tab: "them" });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(calls).toHaveLength(1);
+    answers[0]();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls.slice(1)).toEqual([{ details: ["a", "b"] }]);
+    answers[1]();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls.slice(2)).toEqual([{ tasks: ["a"] }]);
+  });
+
   it("skips events our own tab caused", async () => {
     const { calls, live } = setup();
     live.push(ev("project", "mine"));
