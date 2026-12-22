@@ -1,8 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { RUN_STATES } from "../../lib/runner.ts";
 import { applyTemplate, BUILTIN_TEMPLATES } from "../../lib/statusEditor.ts";
 import { DEFAULT_STATUSES, normalizeStatusList } from "../../lib/tasks.ts";
 import { ACTIVE_STATES, defaultStages, nextStage, WORKFLOW_SCHEMAS, type StageMode } from "../../lib/workflow.ts";
+import type { Snapshot } from "@/server/snapshot";
+import { loadWorkflow, openStatusEditor, sedDirty, statusEditorValues } from "@/ui/places/statusEditorValues";
+import type { UiState } from "@/ui/shell/viewModel";
 
 const template = BUILTIN_TEMPLATES.find((t) => t.id === "tpl-workflow")!;
 const list = () => applyTemplate(template.statuses, DEFAULT_STATUSES);
@@ -107,4 +110,108 @@ describe("workflow.save", () => {
 it("counts the first five run states as active", () => {
   expect(ACTIVE_STATES).toEqual(["awaiting_start", "queued", "running", "awaiting_input", "awaiting_approval"]);
   expect(RUN_STATES.slice(5)).toEqual(["succeeded", "failed", "canceled"]);
+});
+
+// The status editor's workflow part (ui/places/statusEditorValues.ts).
+describe("status editor: workflow", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const stage = (statusId: string, patch: object = {}) => ({ statusId, mode: "manual", instruction: "", approveBefore: false, approveAfter: false, model: null, limits: {}, ...patch });
+  const project = { instruction: "Be brief", model: "opus", dailyRunLimit: 7, shell: false, network: "open", repoUrl: null };
+
+  function editor({ aiRunner = null as object | null, saved = {} as Record<string, object | null> } = {}) {
+    const snapshot = {
+      workspace: { statuses: null },
+      spaces: [{ id: "s", name: "Space", statuses: null }],
+      folders: [],
+      projects: ["a", "b"].map((id) => ({ id, spaceId: "s", folderId: null, name: id, statuses: null, workflow: saved[id] ? { enabled: true, stages: {} } : null })),
+      wsSettings: { statusTemplates: [] },
+      tasks: {},
+      aiRunner,
+    } as unknown as Snapshot;
+    let ui = { sed: null } as unknown as UiState;
+    const sent: { url: string; body: Record<string, unknown> }[] = [];
+    const mutate = vi.fn();
+    const act = { workspaceSlug: "w", getUi: () => ui, setUi: (patch: Partial<UiState>) => void (ui = { ...ui, ...patch }), mutate };
+    vi.stubGlobal("fetch", async (url: string, init?: { body?: string }) => {
+      if (init?.body) {
+        sent.push({ url, body: JSON.parse(init.body) });
+        return Response.json({ result: {} });
+      }
+      return Response.json({ workflow: saved[url.split("/").at(-2)!] ?? null });
+    });
+    const v = () => {
+      const vals = statusEditorValues(snapshot, ui, act);
+      if (!vals.open) throw new Error("closed");
+      return vals;
+    };
+    const open = async (id = "a") => {
+      act.setUi({ sed: openStatusEditor(snapshot, { type: "project", id }) });
+      await loadWorkflow(act, id);
+    };
+    return { v, open, sent, mutate, ui: () => ui, act, snapshot };
+  }
+
+  const row = (vals: ReturnType<ReturnType<typeof editor>["v"]>, name: string) => vals.groups.flatMap((g) => g.rows).find((r) => r.name === name)!;
+
+  it("is not dirty after loading, and is after a change to a stage that is taken back", async () => {
+    const e = editor();
+    await e.open();
+    expect(sedDirty(e.ui().sed)).toBe(false);
+    e.v().wf!.toggle();
+    expect(sedDirty(e.ui().sed)).toBe(true);
+    e.v().wf!.toggle();
+    // Off again, and it inherits as before.
+    expect(e.ui().sed!.custom).toBe(false);
+    expect(sedDirty(e.ui().sed)).toBe(false);
+  });
+
+  it("sends statuses.set for a project whose workflow stays off", async () => {
+    const e = editor();
+    await e.open();
+    await e.v().save();
+    expect(e.mutate).toHaveBeenCalledOnce();
+    expect(e.mutate.mock.calls[0][0].name).toBe("statuses.set");
+    expect(e.sent).toEqual([]);
+    expect(e.ui().sed).toBeNull();
+  });
+
+  it("sends workflow.save when the workflow is on, or was on when opened", async () => {
+    for (const enabled of [true, false]) {
+      const e = editor({ saved: enabled ? {} : { a: { enabled: true, project, stages: [] } } });
+      await e.open();
+      e.v().wf!.toggle();
+      expect(await e.v().save()).toBe(true);
+      expect(e.sent.map((x) => x.url)[0]).toBe("/api/w/w/m/workflow.save");
+      expect(e.sent[0].body).toMatchObject({ projectId: "a", enabled, project: { shell: false, repoUrl: null } });
+      expect(WORKFLOW_SCHEMAS["workflow.save"].safeParse(e.sent[0].body).success).toBe(true);
+      expect(e.mutate).not.toHaveBeenCalled();
+    }
+  });
+
+  it("with AI disabled, the Workflow template and a copy make AI stages manual and keep their instruction", async () => {
+    const source = { enabled: true, project, stages: [stage("progress", { mode: "ai", instruction: "Write it", approveAfter: true, limits: { turns: 9 } })] };
+    for (const aiRunner of [null, { state: "ok", until: null, usage: [] }]) {
+      const mode = aiRunner ? "ai" : "manual";
+      const e = editor({ aiRunner, saved: { b: source } });
+      await e.open();
+      e.v().wf!.toggle();
+      expect(e.v().wf!.aiOff).toBe(!aiRunner);
+      e.v().wf!.useTemplate!();
+      expect(row(e.v(), "Plan").stage!.value).toMatchObject({ mode, approveAfter: true });
+      expect(row(e.v(), "Plan").stage!.value.instruction).toContain("Restate the goal");
+      await e.v().wf!.sources[0].pick();
+      expect(row(e.v(), "In Progress").stage!.value).toMatchObject({ mode, instruction: "Write it", approveAfter: true, limits: { turns: 9 } });
+      expect(e.v().wf!.project).toMatchObject({ instruction: "Be brief", dailyRunLimit: 7 });
+    }
+  });
+
+  it("keeps the dialog open with a message when the save is refused", async () => {
+    const e = editor();
+    await e.open();
+    e.v().wf!.toggle();
+    vi.stubGlobal("fetch", async () => Response.json({ error: "runner_off" }, { status: 409 }));
+    expect(await e.v().save()).toBe(false);
+    expect(e.v().wf!.error).toContain("AI runner");
+  });
 });

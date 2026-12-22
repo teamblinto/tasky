@@ -8,6 +8,7 @@ import { Fragment, type MouseEvent } from "react";
 import { IconCheck4, IconChevronDown4, IconClose13, IconClose3, IconLock, IconPlus2, IconPlus6, IconStatuseditordialog, IconTrashsection } from "@/ui/icons";
 import { InfoTip } from "@/ui/InfoTip";
 import { SortableList } from "@/ui/SortableList";
+import { ProjectSettings, StageLine, WorkflowControls } from "./StageSettings";
 import type { SedVals } from "./statusEditorValues";
 
 export function StatusEditorDialog({ v: e }: { v: { sed: SedVals; stop: (event: MouseEvent) => void } }) {
@@ -38,7 +39,7 @@ export function StatusEditorDialog({ v: e }: { v: { sed: SedVals; stop: (event: 
                 <IconClose3 />
               </button>
             </div>
-            <div className="zt-scroll [flex:0_1_auto] min-h-0 overflow-y-auto flex max-[767px]:flex-col">
+            <div className="zt-scroll [flex:0_1_auto] min-h-0 overflow-y-auto flex max-[767px]:flex-col" inert={e.sed.wf?.saving}>
               <div className="[width:290px] max-[767px]:w-full shrink-0 box-border [padding:20px_24px] flex flex-col [gap:20px]">
                 {e.sed.canInherit && (
                   <fieldset className="m-0 min-w-0 [border:0] [padding:0] flex flex-col [gap:12px]">
@@ -46,9 +47,22 @@ export function StatusEditorDialog({ v: e }: { v: { sed: SedVals; stop: (event: 
                       Status type <InfoTip text={`Inherit: it uses the ${e.sed.parentName}'s statuses and follows their changes. Custom: it keeps its own list.`} />
                     </legend>
                     <label className="flex items-center [gap:10px] cursor-pointer [font-size:14px] [color:#111827]">
-                      <input type="radio" name="zt-status-type" className="m-0 h-[16px] w-[16px] [accent-color:#0091FF]" checked={e.sed.inherit} onChange={e.sed.useInherited} />
+                      <input
+                        type="radio"
+                        name="zt-status-type"
+                        className="m-0 h-[16px] w-[16px] [accent-color:#0091FF]"
+                        checked={e.sed.inherit}
+                        onChange={e.sed.useInherited}
+                        disabled={e.sed.wf?.on}
+                        aria-describedby={e.sed.wf?.on ? "zt-inherit-off" : undefined}
+                      />
                       Inherit from {e.sed.parentName}
                     </label>
+                    {e.sed.wf?.on && (
+                      <span id="zt-inherit-off" className="[font-size:12px] [color:#6B7280] [margin:-8px_0_0_26px]">
+                        A workflow needs its own statuses
+                      </span>
+                    )}
                     <label className="flex items-center [gap:10px] cursor-pointer [font-size:14px] [color:#111827]">
                       <input type="radio" name="zt-status-type" className="m-0 h-[16px] w-[16px] [accent-color:#0091FF]" checked={!e.sed.inherit} onChange={e.sed.useCustom} />
                       Use custom statuses
@@ -117,6 +131,7 @@ export function StatusEditorDialog({ v: e }: { v: { sed: SedVals; stop: (event: 
                   to change this list.
                 </p>
               )}
+              {e.sed.wf && <WorkflowControls wf={e.sed.wf} />}
               {(e.sed.groups || []).map((g) => (
                 <Fragment key={g.id}>
                   <div className="flex flex-col [gap:6px]" role="group" aria-label={g.label}>
@@ -126,7 +141,8 @@ export function StatusEditorDialog({ v: e }: { v: { sed: SedVals; stop: (event: 
                     </div>
                     <SortableList className="flex flex-col [gap:6px]" onReorder={g.reorder} disabled={g.sortOff}>
                       {(g.rows || []).map((t) => (
-                        <div key={t.id} data-sort-id={t.sortId} className="flex items-center [gap:8px] [margin-left:-6px] [padding:2px_0_2px_0] [border-radius:8px]">
+                        <div key={t.id} data-sort-id={t.sortId} className="[margin-left:-6px] [padding:2px_0_2px_0] [border-radius:8px]">
+                        <div className="flex items-center [gap:8px]">
                           {t.canMove ? (
                             <button
                               className="zt-grip2 [width:18px] [height:36px] shrink-0 flex items-center justify-center [padding:0] [border:0] [border-radius:6px] [background:transparent] [color:#9CA3AF] cursor-grab"
@@ -188,6 +204,8 @@ export function StatusEditorDialog({ v: e }: { v: { sed: SedVals; stop: (event: 
                           ) : (
                             <span className="[width:32px] [height:32px] shrink-0" />
                           )}
+                        </div>
+                        {t.stage && <StageLine key={e.sed.wf!.gen} stage={t.stage} name={t.name} aiOff={e.sed.wf!.aiOff} />}
                         </div>
                       ))}
                     </SortableList>
@@ -258,8 +276,14 @@ export function StatusEditorDialog({ v: e }: { v: { sed: SedVals; stop: (event: 
                   </div>
                 </Fragment>
               ))}
+              {e.sed.wf?.load === "ready" && e.sed.wf.on && <ProjectSettings key={e.sed.wf.gen} wf={e.sed.wf} />}
               </div>
             </div>
+            {!!e.sed.wf?.error && (
+              <p className="m-0 shrink-0 [padding:10px_24px] [border-top:1px_solid_#EEF0F3] [font-size:13px] [color:#DC2626]" role="alert">
+                {e.sed.wf.error}
+              </p>
+            )}
             {!!e.sed.movedNote && (
               <p className="m-0 shrink-0 [padding:10px_24px] [border-top:1px_solid_#EEF0F3] [background:#FFFBEB] [font-size:13px] [color:#92400E]" role="status">
                 {e.sed.movedNote}
@@ -299,7 +323,7 @@ export function StatusEditorDialog({ v: e }: { v: { sed: SedVals; stop: (event: 
                   )}
                 </div>
               ) : (
-                <button className="zt-btn [height:36px] [padding:0_14px] [border:1px_solid_#E5E7EB] [border-radius:8px] [background:#FFFFFF] font-sans [font-size:13px] font-medium [color:#374151] whitespace-nowrap [margin-right:auto] enabled:cursor-pointer disabled:opacity-50" type="button" onClick={e.sed.openTplName} disabled={e.sed.inherit || e.sed.saveOff}>
+                <button className="zt-btn [height:36px] [padding:0_14px] [border:1px_solid_#E5E7EB] [border-radius:8px] [background:#FFFFFF] font-sans [font-size:13px] font-medium [color:#374151] whitespace-nowrap [margin-right:auto] enabled:cursor-pointer disabled:opacity-50" type="button" onClick={e.sed.openTplName} disabled={e.sed.openTplOff}>
                   Save as template
                 </button>
               )}

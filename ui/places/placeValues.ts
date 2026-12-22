@@ -11,7 +11,7 @@ import type { ShellRoute } from "@/lib/routes";
 import type { Mutation } from "@/lib/store";
 import type { Snapshot } from "@/server/snapshot";
 import type { UiState } from "@/ui/shell/viewModel";
-import { openStatusEditor, statusEditorValues } from "./statusEditorValues";
+import { loadWorkflow, openStatusEditor, statusEditorValues } from "./statusEditorValues";
 
 export type SpKind = "sp" | "fd" | "pj";
 /** The open ⋯ / + menu (the prototype's `menu.type === "spmenu"`). `pn`: the folder's or project's id. */
@@ -413,6 +413,7 @@ export function placeValues(s: Snapshot, ui: UiState, act: PlaceActs) {
         if (limited) return close();
         const place = isSp ? { type: "space" as const, id: wt.sid } : isFd ? { type: "folder" as const, id: wt.pn! } : { type: "project" as const, id: wt.pn! };
         act.setUi({ menu: null, sed: openStatusEditor(s, place) });
+        if (place.type === "project") void loadWorkflow(act, place.id);
       },
       askDel: () => act.setUi({ menu: { ...wt, confirm: true } }),
       cancel: close,

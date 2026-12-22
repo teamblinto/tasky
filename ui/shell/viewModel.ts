@@ -13,6 +13,7 @@ import type { ProjectShare, SpMenu, SpRen, Spx } from "@/ui/places/placeValues";
 import type { RepeatDraft } from "@/lib/repeat";
 import type { Status, StatusGroup } from "@/lib/tasks";
 import type { StatusPlace } from "@/lib/statusEditor";
+import type { WorkflowProject, WorkflowStage } from "@/lib/workflow";
 import { inboxCount, type InboxTab } from "@/lib/inbox";
 import type { TimeMenu, TimeUi } from "@/ui/time/timeValues";
 import type { TimeViewsUi } from "@/lib/selectors/timeViews";
@@ -162,8 +163,29 @@ export type SedState = {
   nc: string;
   /** The colour popover: the row (index) or "new", and where it shows. */
   cp: { ix: number | "new"; left: number; top: number } | null;
-  /** `custom` and the list as it opened (JSON): the unsaved-changes check compares with it. */
+  /** `custom`, the list and the workflow as it opened (JSON): the unsaved-changes check compares with it. */
   base: string;
+  /** A project's AI workflow (ui/places/StageSettings.tsx); null for a space, folder or the workspace. */
+  wf: SedWorkflow | null;
+};
+
+export type SedWorkflow = {
+  load: "loading" | "ready" | "error";
+  enabled: boolean;
+  /** It was on when opened, so turning it off is saved with `workflow.save` too. */
+  wasOn: boolean;
+  project: WorkflowProject;
+  /** By status id; a status without one is manual. */
+  stages: Record<string, WorkflowStage>;
+  /** The status whose stage fields are open. */
+  open: string | null;
+  /** Turning it on took the list off "Inherit"; turning it off again puts that back. */
+  wasInherited: boolean;
+  copyOpen: boolean;
+  /** Bumped when a copy or the template replaces the values, to remount the fields. */
+  gen: number;
+  saving: boolean;
+  error: string;
 };
 
 /** Dashboard drag state (Priority List and My Tasks card, TMB:891-1110). */
