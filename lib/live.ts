@@ -12,6 +12,7 @@
 // `run` events (the id is the run's) refetch nothing: they go to `run` at once,
 // busy or not, so an open run panel keeps updating while someone types.
 // Nothing publishes `run` yet: browsers learn it one release before the server.
+// A full snapshot carries no details, so the app reads those it holds again with it.
 // While a drag or a focused field is active the refetch waits, then runs
 // when it ends. No DOM here: WorkspaceApp passes `busy` and `refetch`.
 
@@ -20,6 +21,25 @@ export type Refetch = "places" | "snapshot" | "inbox" | { tasks: string[] } | { 
 
 /** Event types whose data is in the places part of the snapshot. */
 const PLACE_TYPES = new Set(["space", "folder", "project", "favorite"]);
+
+/**
+ * Which keyed reads (task details) were asked for, and which answer is the
+ * newest: a detail still being read when its event lands must be read again,
+ * and the older answer must not win.
+ */
+export function latestReads() {
+  const latest = new Map<string, number>();
+  return {
+    keys: () => [...latest.keys()],
+    has: (key: string) => latest.has(key),
+    /** Starts a read; the result says whether it is still the newest for `key`. */
+    start(key: string) {
+      const n = (latest.get(key) ?? 0) + 1;
+      latest.set(key, n);
+      return () => latest.get(key) === n;
+    },
+  };
+}
 
 export function liveQueue(opts: { tab: string; busy: () => boolean; refetch: (what: Refetch) => Promise<void>; run?: (runId: string) => void; delay?: number }) {
   const delay = opts.delay ?? 100;

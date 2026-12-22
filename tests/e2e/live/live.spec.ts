@@ -80,7 +80,14 @@ test.describe("live updates (new app only)", () => {
     const guest = await signedIn(browser, APP_URL, "guest");
     let id = "";
     try {
+      // The second is timed for a browser that is listening: its stream is open (it re-reads
+      // the snapshot then) and the task is read.
+      const listening = Promise.all([
+        guest.page.waitForResponse((r) => r.url().endsWith(`/api/w/${SLUG}/snapshot`)),
+        guest.page.waitForResponse((r) => r.url().endsWith(`/api/w/${SLUG}/tasks/${DEV}`)),
+      ]);
       await guest.page.goto(`${APP_URL}/${SLUG}/tasks/${DEV}`);
+      await listening;
       const panel = guest.page.locator(".zt-task-detail");
       await expect(panel.getByText(/^Attachments/)).toHaveText("Attachments");
       // The upload route, from the owner's page: the raw bytes and its tab id.

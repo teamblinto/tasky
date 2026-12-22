@@ -143,3 +143,21 @@ describe("Store", () => {
     expect(store.hasFailed()).toBe(false);
   });
 });
+
+describe("Store.reread", () => {
+  it("reads again when a change committed during the read", async () => {
+    const t = manualTransport();
+    const store = new Store<S, object>({ names: { a: "old" } }, {}, t.send);
+    const reads: ((name: string) => void)[] = [];
+    const done = store.reread(() => new Promise((resolve) => reads.push((name) => resolve(() => ({ names: { a: name } })))));
+    const saved = store.mutate(rename("a", "new"));
+    t.calls[0].resolve({ ok: true, result: null });
+    await saved;
+    reads[0]("old");
+    await tick();
+    expect(store.getView().server.names.a).toBe("new");
+    reads[1]("new, from the server");
+    await done;
+    expect(store.getView().server.names.a).toBe("new, from the server");
+  });
+});
