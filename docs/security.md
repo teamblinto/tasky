@@ -554,6 +554,7 @@ Cross-Origin-Opener-Policy: same-origin
 ### 8.10 Backups
 - Managed Postgres daily backups or point-in-time recovery (PITR), with ≥30 days retention. Y.Doc state is in Postgres, so it is covered.
 - Bucket versioning, or a nightly copy.
+- The test stack (deploy.md): a nightly dump (kept 30 days) and file copy to a private R2 bucket at another provider, with a token limited to that bucket. The copy only adds, so files deleted in Tasky (Trash purge, a deleted workspace) stay in the backup. The dump isn't encrypted beyond R2's own at-rest encryption.
 - One restore drill before launch.
 - Trash auto-purge after `TRASH_DAYS` runs as an idempotent job. Today it happens on load, in `DemoStore.js:406`.
 
