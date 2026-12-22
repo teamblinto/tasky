@@ -240,6 +240,40 @@ describe("liveQueue: a refetch that didn't get through", () => {
     expect(calls).toHaveLength(8);
   });
 
+  it("keeps one retry however many reads fail while events keep coming", async () => {
+    const { calls, live } = setup((what) => what);
+    const windows: number[] = [];
+    for (let w = 0; w < 5; w++) {
+      const before = calls.length;
+      // A task event every 7 s for 5 minutes: 43 reads without any retry.
+      for (let i = 0; i < 43; i++) {
+        live.push({ type: "task", id: `t${i % 3}`, op: "upd", tab: null });
+        await vi.advanceTimersByTimeAsync(7_000);
+        expect(vi.getTimerCount()).toBeLessThanOrEqual(1);
+      }
+      windows.push(calls.length - before);
+    }
+    // At most the events' own reads (tasks and details) and as many again, the same in every window.
+    for (const n of windows) expect(n).toBeLessThanOrEqual(172);
+    expect(windows[4]).toBeLessThanOrEqual(windows[0] + 4);
+  });
+
+  it("retries everything left together, once per wait", async () => {
+    const { calls, live } = setup((what, n) => (n <= 6 ? what : undefined));
+    live.push(ev("project"));
+    live.push(ev("comment"));
+    live.push(ev("note"));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(calls).toHaveLength(3);
+    await vi.advanceTimersByTimeAsync(5_100);
+    expect(calls).toHaveLength(6);
+    // The second wait, not the fourth: one step per failed round.
+    await vi.advanceTimersByTimeAsync(10_100);
+    expect(calls).toHaveLength(9);
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(calls).toHaveLength(9);
+  });
+
   it.each<[string, Refetch]>([
     ["the snapshot", "snapshot"],
     ["places", "places"],

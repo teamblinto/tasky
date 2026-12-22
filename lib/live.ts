@@ -12,8 +12,9 @@
 // `run` events (the id is the run's) refetch nothing: they go to `run` at once,
 // busy or not, so an open run panel keeps updating while someone types.
 // A snapshot carries no details: after a (re)connect the app reads the open one again itself.
-// What `refetch` says is left (or all of it, when it throws) is tried again,
-// waiting longer each time, so a failed read doesn't leave the page stale.
+// What `refetch` says is left (or all of it, when it throws) is tried again, so
+// a failed read doesn't leave the page stale: one retry for all of it, waiting
+// longer after each failed round. A read asked for meanwhile takes it along.
 // While a drag or a focused field is active the refetch waits, then runs
 // when it ends. No DOM here: WorkspaceApp passes `busy` and `refetch`.
 
@@ -74,7 +75,8 @@ export function liveQueue(opts: { tab: string; busy: () => boolean; refetch: (wh
   let timer: ReturnType<typeof setTimeout> | null = null;
   // One refetch at a time, so an older answer never lands after a newer one.
   let running: Promise<void> = Promise.resolve();
-  const retries = new Set<ReturnType<typeof setTimeout>>();
+  // One retry at most, for everything left: what failed goes back into the sets above.
+  let again: ReturnType<typeof setTimeout> | null = null;
   let failures = 0;
   let stopped = false;
 
@@ -85,6 +87,9 @@ export function liveQueue(opts: { tab: string; busy: () => boolean; refetch: (wh
       timer = setTimeout(flush, delay);
       return;
     }
+    // A read asked for meanwhile takes along what was waiting to be retried.
+    if (again) clearTimeout(again);
+    again = null;
     const runs: Refetch[] = [
       ...(snapshot ? ["snapshot" as const] : [...(places ? ["places" as const] : []), ...(tasks.size ? [{ tasks: [...tasks] }] : [])]),
       // The snapshot carries no details: they are refetched either way.
@@ -99,32 +104,37 @@ export function liveQueue(opts: { tab: string; busy: () => boolean; refetch: (wh
     tasks = new Set();
     details = new Set();
     notes = new Set();
-    for (const what of runs) {
-      running = running
-        .then(() => opts.refetch(what))
-        .catch(() => what)
-        .then((left) => {
-          if (left) retry(left);
-          else failures = 0;
-        });
-    }
+    running = running.then(async () => {
+      let failed = false;
+      for (const what of runs) {
+        const left = await opts.refetch(what).catch(() => what);
+        if (!left) continue;
+        failed = true;
+        if (!stopped) keep(left);
+      }
+      if (!failed) failures = 0;
+      // A flush already on its way takes what is left; else one retry, after a longer wait each time.
+      else if (!stopped && !timer) {
+        again ??= setTimeout(
+          () => {
+            again = null;
+            timer ??= setTimeout(flush, delay);
+          },
+          RETRY[Math.min(failures++, RETRY.length - 1)],
+        );
+      }
+    });
   };
-  const retry = (left: Refetch) => {
-    if (stopped) return;
-    const again = setTimeout(
-      () => {
-        retries.delete(again);
-        if (typeof left === "string") add(left);
-        else if ("details" in left) left.details.forEach((id) => add("detail", id));
-        else if ("notes" in left) left.notes.forEach((id) => add("note", id));
-        // The details went on their own: they aren't read again with the tasks.
-        else left.tasks.forEach((id) => add("tasks", id));
-      },
-      RETRY[Math.min(failures++, RETRY.length - 1)],
-    );
-    retries.add(again);
+  const keep = (left: Refetch) => {
+    if (left === "snapshot") snapshot = true;
+    else if (left === "places") places = true;
+    else if (left === "inbox") inbox = true;
+    else if ("details" in left) left.details.forEach((id) => details.add(id));
+    else if ("notes" in left) left.notes.forEach((id) => notes.add(id));
+    // The details went on their own: they aren't read again with the tasks.
+    else left.tasks.forEach((id) => tasks.add(id));
   };
-  const add = (what: "places" | "snapshot" | "inbox" | "task" | "tasks" | "detail" | "note", id?: string) => {
+  const add = (what: "places" | "snapshot" | "inbox" | "task" | "detail" | "note", id?: string) => {
     if (what === "snapshot") snapshot = true;
     else if (what === "inbox") inbox = true;
     else if (what === "note") {
@@ -155,8 +165,8 @@ export function liveQueue(opts: { tab: string; busy: () => boolean; refetch: (wh
     resync: () => add("snapshot"),
     stop() {
       stopped = true;
-      retries.forEach(clearTimeout);
-      retries.clear();
+      if (again) clearTimeout(again);
+      again = null;
       if (timer) clearTimeout(timer);
       timer = null;
       snapshot = places = inbox = false;
