@@ -1,8 +1,9 @@
 // When a task's AI run starts and is cancelled, as the task's stage or the
 // project's workflow changes (docs/ai-workflow-implementation-plan.md P1-9).
 //
-// Lock order: the project's workflow, then the task rows in `seq` order, then
-// the runs in their tasks' order. Whatever may start a run holds the workflow
+// Lock order: the place rows a change writes (space, folder, project), the
+// workspace, the projects' workflows, the task rows in `seq` order, then the
+// runs in their tasks' order. Whatever may start a run holds the workflow
 // first (`holdWorkflow`), and whatever takes a stage away locks it
 // (`lockWorkflows`), so neither misses what the other is about to commit.
 import { and, asc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
@@ -36,8 +37,14 @@ export async function holdWorkflow(tx: Tx, workspaceId: string, projectId: strin
     .for("key share");
 }
 
-/** Waits for whoever holds these projects' workflows, and keeps others out until commit. Call it before locking tasks. */
-export async function lockWorkflows(tx: Tx, projectIds: string[]): Promise<void> {
+/** Keeps the workspace from being deleted until commit. Deleting it waits for runs, so whoever takes a run needs this first. */
+export async function holdWorkspace(tx: Tx, workspaceId: string): Promise<void> {
+  await tx.select({ id: schema.workspaces.id }).from(schema.workspaces).where(eq(schema.workspaces.id, workspaceId)).for("key share");
+}
+
+/** Waits for whoever holds these projects' workflows, and keeps others out until commit. Call it after writing place rows and before locking tasks. */
+export async function lockWorkflows(tx: Tx, workspaceId: string, projectIds: string[]): Promise<void> {
+  await holdWorkspace(tx, workspaceId);
   await tx.select({ id: p.projectId }).from(p).where(inArray(p.projectId, projectIds)).orderBy(asc(p.projectId)).for("update");
 }
 

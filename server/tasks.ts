@@ -37,7 +37,7 @@ import {
 import type { AppEvent, Route } from "./events.ts";
 import { defineMutation, type Emit, type Tx } from "./mutation.ts";
 import { canPlace, canTask, HttpError, isProjectMember, loadAccessData, type MemberCtx, type PlaceData, type Role, type TaskAction } from "./policy.ts";
-import { cancelRuns, holdWorkflow, lockWorkflows, runsAfterStatus } from "./runState.ts";
+import { cancelRuns, holdWorkflow, holdWorkspace, lockWorkflows, runsAfterStatus } from "./runState.ts";
 import { loadTasks, TASK_COLUMNS } from "./snapshot.ts";
 import { notifier, type Notify } from "./notify.ts";
 import { loadTaskDetail } from "./taskDetail.ts";
@@ -420,7 +420,6 @@ const taskMove = defineMutation({
     const list = projectStatuses(w.places, input.projectId);
     const now = new Date();
     const lines: Line[] = [];
-    const moved: { before: Task; after: Task }[] = [];
     const moving = await loadTasks(tx, ctx.workspaceId, [root.projectId], ids);
     // A status the new project lacks becomes To Do, and that notifies as any change does (TM:1335-1360).
     const notify = await notifier(tx, ctx, w.data, emit);
@@ -439,10 +438,12 @@ const taskMove = defineMutation({
       lines.push(...activityFor(before, after, { repeated: false, parentLive: false, at: now }));
       await notifyTaskChange(notify, w, before, after);
       emit(ev("task", before.id, "upd"), atProjects(root.projectId, input.projectId));
-      moved.push({ before, after });
     }
     await record(tx, ctx, lines);
-    for (const m of moved) await runsAfterStatus(tx, emit, { workspaceId: ctx.workspaceId, ...m, by: ctx, start: true });
+    // Its subtasks' runs too; only the task itself can start one.
+    await cancelRuns(tx, emit, inArray(schema.aiRuns.taskId, ids));
+    const after = { ...root, projectId: input.projectId, parent: "", status: statusForPlacement(root.status, list) };
+    await runsAfterStatus(tx, emit, { workspaceId: ctx.workspaceId, before: null, after, by: ctx, start: true });
     return { tasks: await rowsOf(tx, ctx, w, ids), removed: [] };
   },
 });
@@ -453,6 +454,7 @@ const taskSetParent = defineMutation({
   scope: "workspace",
   schema: TASK_SCHEMAS["task.setParent"],
   run: async ({ ctx, input, tx, emit }): Promise<TaskResult> => {
+    await holdWorkspace(tx, ctx.workspaceId);
     const w = await loadWorld(tx, ctx);
     const t = await loadTask(tx, ctx, w, input.id, { lock: true });
     const parent = input.parent ? await loadTask(tx, ctx, w, input.parent) : undefined;
@@ -576,7 +578,7 @@ export async function applyStatuses(
       return { id: p.id, list, ids, gone: statusGone(p.id, ids) };
     });
   if (projects.length) {
-    await lockWorkflows(tx, projects.map((p) => p.id));
+    await lockWorkflows(tx, ctx.workspaceId, projects.map((p) => p.id));
     await lockTasks(tx, or(...projects.map((p) => p.gone))!);
   }
   for (const p of projects) {

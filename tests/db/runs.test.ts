@@ -14,6 +14,7 @@ import { createId } from "@/lib/ids";
 import { DEFAULT_STATUSES } from "@/lib/tasks";
 import { ACTIVE_STATES } from "@/lib/workflow";
 import type { Routed } from "@/server/events";
+import type { Tx } from "@/server/mutation";
 
 const hasDb = !!process.env.DATABASE_URL;
 if (!hasDb && process.env.REQUIRE_DB === "1") throw new Error("REQUIRE_DB=1 but DATABASE_URL is not set");
@@ -302,16 +303,17 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
     });
 
     const repeat = (mode: string, when: string) => ({ every: 1, unit: "week", mode, when, ends: "never", done: 0 });
-    it.each(["copy", "reopen"])("17: completing a repeating task (%s) cancels and starts nothing", async (mode) => {
+    it.each(["copy", "reopen"])("17a: completing a repeating task (%s) cancels and starts nothing", async (mode) => {
       await working(PLAN, { due: "2026-12-01", repeat: repeat(mode, "done") });
       await setStatus(PLAN, "done");
       expect((await allRuns()).map((r) => [r.taskId, r.state])).toEqual([[PLAN, "canceled"]]);
     });
 
-    it.each(["copy", "reopen"])("17: the repeats job (%s) cancels and starts nothing", async (mode) => {
-      await working(PLAN, { due: "2026-12-01", repeat: repeat(mode, "schedule") });
+    it.each(["copy", "reopen"])("17b: the repeats job (%s) keeps the run, as the task stays in its stage; the copy has none", async (mode) => {
+      const id = await working(PLAN, { due: "2026-12-01", repeat: repeat(mode, "schedule") });
       expect(await runRepeats(WS, "2026-12-10", new Date("2026-12-10T10:00:00Z"))).toEqual({ repeated: 1 });
-      expect((await allRuns()).map((r) => [r.taskId, r.state])).toEqual([[PLAN, "canceled"]]);
+      expect((await task(PLAN)).status).toBe("progress");
+      expect((await allRuns()).map((r) => [r.id, r.state])).toEqual([[id, "running"]]);
     });
 
     it("18: turning the workflow off cancels", async () => {
@@ -370,10 +372,12 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
         expect(rows[0].n).toBe(n);
       }, { timeout: 10_000 });
     /** Starts `first` then `second` while `held` is locked, so they really overlap, `first` in front. */
-    async function overlap(held: string, first: () => ReturnType<typeof call>, second: () => ReturnType<typeof call>) {
+    const overlap = (held: string, first: () => ReturnType<typeof call>, second: () => ReturnType<typeof call>) =>
+      behind((tx) => tx.select({ id: schema.tasks.id }).from(schema.tasks).where(eq(schema.tasks.id, held)).for("no key update"), first, second);
+    async function behind(hold: (tx: Tx) => Promise<unknown>, first: () => ReturnType<typeof call>, second: () => ReturnType<typeof call>) {
       const both: ReturnType<typeof call>[] = [];
       await db().transaction(async (tx) => {
-        await tx.select({ id: schema.tasks.id }).from(schema.tasks).where(eq(schema.tasks.id, held)).for("no key update");
+        await hold(tx);
         both.push(first());
         await waiting(1);
         both.push(second());
@@ -457,6 +461,42 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
       expect(await overlap(PLAN, () => call(OWNER, "task.move", { id: PLAN, projectId: STORE }), () => call(OWNER, "project.delete", { id: WEBSITE }))).toEqual([200, 200]);
       expect((await task(PLAN)).deletedAt).toBeNull();
       expect(await active()).toMatchObject([{ taskId: PLAN, projectId: STORE }]);
+    });
+
+    // `first` waits for the workflow, `second` behind it: taking the place rows and the workflow in another order is a deadlock (a 500).
+    it.each<[string, unknown, string, () => unknown]>([
+      ["project.delete", { id: WEBSITE }, "workflow.save", () => saveBody()],
+      ["project.delete", { id: WEBSITE }, "statuses.set", () => ({ placeType: "project", placeId: WEBSITE, statuses: DEFAULT_STATUSES })],
+      ["space.delete", { id: NOOR }, "statuses.set", () => ({ placeType: "folder", placeId: CLIENT_SITES, statuses: DEFAULT_STATUSES })],
+    ])("%s %j and %s: both commit", async (first, body, second, other) => {
+      const hold = (tx: Tx) => tx.select({ id: schema.projectWorkflows.projectId }).from(schema.projectWorkflows).for("update");
+      expect(await behind(hold, () => call(OWNER, first, body), () => call(OWNER, second, other()))).toEqual([200, 200]);
+    });
+
+    it("a folder deleted while its space is: both commit", async () => {
+      // Held at the folder's project, so each has written what it writes before that.
+      const hold = (tx: Tx) => tx.select({ id: schema.projects.id }).from(schema.projects).where(eq(schema.projects.id, WEBSITE)).for("no key update");
+      expect(await behind(hold, () => call(OWNER, "folder.delete", { id: CLIENT_SITES }), () => call(OWNER, "space.delete", { id: NOOR }))).toEqual([200, 200]);
+    });
+
+    /** task.setParent as an AI app calls it: its audit row goes in last, in the same transaction. */
+    const setParentByAi = async () => {
+      const member = (await membershipFor(OWNER, SLUG))!;
+      await executeMutation(MUTATIONS["task.setParent"], { user: { id: OWNER, email: "", name: "", image: null }, member, headers: new Headers() }, { id: PLAN, parent: DEV }, async (tx) => {
+        await tx.insert(schema.auditLog).values({ id: createId(), workspaceId: WS, actorId: OWNER, via: "mcp", action: "mcp.convert", targetType: "task.setParent", targetId: PLAN });
+      });
+      return { status: 200, body: {} };
+    };
+    it.each<[string, () => ReturnType<typeof call>]>([
+      ["statuses.set", () => call(OWNER, "statuses.set", { placeType: "project", placeId: WEBSITE, statuses: without("progress") })],
+      ["task.setParent by an AI app", setParentByAi],
+    ])("%s cancelling a run while the workspace is deleted: both commit", async (_what, change) => {
+      const runId = await working(PLAN, { assigneeId: null, pmId: null });
+      await db().insert(schema.aiRunRequests).values({ id: createId(), runId, workspaceId: WS, kind: "input" });
+      // Held at the run's request: the change has the run by then, and its audit row still needs the workspace.
+      const hold = (tx: Tx) => tx.select({ id: schema.aiRunRequests.id }).from(schema.aiRunRequests).for("update");
+      expect(await behind(hold, change, () => call(OWNER, "workspace.delete", { confirm: SLUG }))).toEqual([200, 200]);
+      expect(await active()).toEqual([]);
     });
 
     it.each([

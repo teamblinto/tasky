@@ -73,7 +73,7 @@ async function keepInheritedAccess(tx: Tx, ctx: MemberCtx, left: { type: "space"
  */
 async function remapStatuses(tx: Tx, ctx: MemberCtx, emit: Emit, projectIds: string[]) {
   if (!projectIds.length) return;
-  await lockWorkflows(tx, projectIds);
+  await lockWorkflows(tx, ctx.workspaceId, projectIds);
   const [ws] = await tx.select({ statuses: schema.workspaces.statuses }).from(schema.workspaces).where(eq(schema.workspaces.id, ctx.workspaceId));
   const rows = await tx
     .select({ id: schema.projects.id, p: schema.projects.statuses, f: schema.folders.statuses, s: schema.spaces.statuses })
@@ -101,8 +101,8 @@ async function remapStatuses(tx: Tx, ctx: MemberCtx, emit: Emit, projectIds: str
  */
 async function deleteProjects(tx: Tx, ctx: MemberCtx, emit: Emit, projectIds: string[], batch: string, now: Date) {
   if (!projectIds.length) return { tasks: 0, notes: 0 };
-  await lockWorkflows(tx, projectIds);
   await tx.update(schema.projects).set({ deletedAt: now, deletedBatch: batch }).where(inArray(schema.projects.id, projectIds));
+  await lockWorkflows(tx, ctx.workspaceId, projectIds);
 
   const [me] = await tx
     .select({ order: schema.memberships.priorityOrder })
@@ -229,10 +229,11 @@ const spaceDelete = defineMutation({
     const now = new Date();
     const projectIds = data.projects.filter((p) => p.spaceId === input.id).map((p) => p.id);
     const folderIds = data.folders.filter((f) => f.spaceId === input.id).map((f) => f.id);
-    const gone = await deleteProjects(tx, ctx, emit, projectIds, batch, now);
+    // The space, its folders, then their projects (server/runState.ts, lock order).
+    const [space] = await tx.update(schema.spaces).set({ deletedAt: now, deletedBatch: batch }).where(eq(schema.spaces.id, input.id)).returning({ name: schema.spaces.name });
     if (folderIds.length) await tx.update(schema.folders).set({ deletedAt: now, deletedBatch: batch }).where(inArray(schema.folders.id, folderIds));
     await dropFolderFavorites(tx, ctx, folderIds);
-    const [space] = await tx.update(schema.spaces).set({ deletedAt: now, deletedBatch: batch }).where(eq(schema.spaces.id, input.id)).returning({ name: schema.spaces.name });
+    const gone = await deleteProjects(tx, ctx, emit, projectIds, batch, now);
     await audit(tx, ctx, "space.delete", "space", input.id, { name: space?.name, batch, projects: projectIds, folders: folderIds, ...gone });
     emit(ev("space", input.id, "del"), at("space", input.id));
     for (const id of projectIds) emit(ev("project", id, "del"), at("project", id));
@@ -305,6 +306,7 @@ const folderDelete = defineMutation({
     const data = await allow(tx, ctx, "delete", { type: "folder", id: input.id });
     const batch = createId();
     const now = new Date();
+    const [folder] = await tx.update(schema.folders).set({ deletedAt: now, deletedBatch: batch }).where(eq(schema.folders.id, input.id)).returning({ name: schema.folders.name });
     // Its projects move up to the space and keep the folder's share lists (folders.js:177-205).
     const moving = data.projects.filter((p) => p.folderId === input.id);
     for (const p of moving) await keepInheritedAccess(tx, ctx, [{ type: "folder", id: input.id }], { type: "project", id: p.id });
@@ -318,7 +320,6 @@ const folderDelete = defineMutation({
             moving.map((p) => p.id),
           ),
         );
-    const [folder] = await tx.update(schema.folders).set({ deletedAt: now, deletedBatch: batch }).where(eq(schema.folders.id, input.id)).returning({ name: schema.folders.name });
     await remapStatuses(
       tx,
       ctx,
