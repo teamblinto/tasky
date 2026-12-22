@@ -914,7 +914,7 @@ type EventsReply = { cancel: boolean };
 type FinishBody = { usage?: UsageReport; sessionId?: string } & (
   | { outcome: "completed"; summary: string; files: string[] }     // summary ≤ 20 000, files: ids from the files endpoint
   | { outcome: "needs_input"; summary: string; questions: string[] }   // 1-10, each ≤ 2 000
-  | { outcome: "failed"; code: FailCode; message: string; retryable: boolean }
+  | { outcome: "failed"; code: FailCode; message: string; retryable: boolean }   // message ≤ 2 000
   | { outcome: "waiting"; resumesAt: string }
   | { outcome: "paused" } | { outcome: "canceled" });
 type FailCode = "turn_limit" | "time_limit" | "size_limit" | "memory" | "stalled" | "start_failed" | "login" | "network" | "claude_error" | "bad_result" | "runner_lost";
@@ -932,6 +932,22 @@ type TaskForRun = {
 // GET  /api/runner/runs/:id/files?id=<fileId>   → the bytes
 // POST /api/runner/runs/:id/files?id=<fileId>&name=<name>, content-length and raw body → 201 { id }
 ```
+
+**Sizes** (`lib/runner.ts`)
+
+| Field | Most | Over it |
+|---|---|---|
+| Event `text`, finish `summary` | 20 000 characters | Cut |
+| Tool `detail`, finish `message`, each question | 2 000 characters | Cut |
+| File event `name` and `reason` | 500 characters | Cut |
+| Tool `label` | 200 characters | Cut |
+| `sessionId` (also in `usage` and `remote`), `toolId` | 200 characters, printable ASCII, not empty | 400 |
+| `remote.url` | 2 000 characters, https | 400 |
+| `version`, a window's name, folder ids, `fileId`, ids in `files` | 64 characters, printable ASCII, not empty | 400 |
+| Lists: usage windows 20, folders 1000, events 64, `files` 50, questions 1-10 | As given | 400 |
+| Bodies: claim 256 KiB, events and finish 1 MiB | As given | 400 |
+
+A text that is too long never makes a call fail, because a refused finish loses the result and the run is done and paid for again. Tasky cuts it to its first characters, and drops NUL and broken surrogate pairs, which Postgres refuses. The runner still cuts texts itself, so that it chooses what stays (of an error output the end) and the body stays small. Before a call it also brings everything marked 400 within its limit: it splits events over more calls, sends the first 50 files and the first 10 questions, and leaves out a `remote.url` or optional session id that doesn't fit. A `needs_input` without a question is sent as `failed` with `bad_result`.
 
 **Repeated calls**
 
@@ -995,7 +1011,7 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 
 - `lib/runner.ts`: the types of 6.2 as strict zod schemas (`claimBody`, `eventsBody`, `finishBody`) and inferred types.
 - `claimRun(body: ClaimBody, now?: Date): Promise<ClaimReply>` in `server/runs.ts`:
-  1. Upsert `ai_runner_status`. State: `login` if `!login.ok`; `limit` if any window is at 85% or more and its reset is in the future; else `ok`. `paused_until` is that window's reset time. If the state changed, publish `settings upd` to each workspace with a workflow that is on. One function, `setRunnerState(state)`, does this for the claim and for the job below.
+  1. Upsert `ai_runner_status`. State: `login` if `!login.ok`; `limit` if any window is at 85% or more and its reset is in the future; else `ok`. `paused_until` is that window's reset time. If the state changed, publish `settings upd` to each workspace with a workflow that is on. One function, `setRunnerState(next)`, does this for the claim and for the job below. `next` gets the saved row, because the state can depend on it (`usage: null` keeps the last value).
   2. If `want` is 0 or the state isn't `ok`, return no run.
   3. Pick a candidate in the style of `claim()` in `server/pushSend.ts`:
 
@@ -1008,15 +1024,17 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
      where r.state = 'queued' and r.next_at <= now()
        and not exists (select 1 from ai_runs o where o.task_id = r.task_id and o.id <> r.id and o.lease_until > now())
      order by array_position(array['Urgent','High','Medium','Normal','Low'], t.priority) nulls last, r.created_at
-     limit 1 for no key update of r skip locked
+     limit 1 for no key update of r skip locked for key share of p skip locked
      ```
+
+     Holding `p` too keeps the settings as they are until commit, and stops a claim from putting a run off by a limit that `workflowSave` is raising. The claim never waits for a lock, so taking `p` with `r` can't deadlock.
 
   4. If `started_at` is null, count the project's runs with `started_at` since midnight in `workspaces.timezone`. At the limit, set `wait_reason = 'daily_limit'` and `next_at` to the next midnight there, and pick again. Two claims at the same moment may pass the limit by one. That is accepted; add a `shortcut:` comment.
   5. S5. `config` comes from the current settings (stage values over project values over `DEFAULT_LIMITS` and `DEFAULT_MODEL`). `lease_token` is 32 random bytes in base64url.
-  6. `next` comes from the run's newest decided request: `changes` gives its text, `answered` gives question and answer. Otherwise it is `resume` with "Continue from where you left off." if there is a session, or `start` with an empty text. Once a later attempt has saved events after that request's `decided_at`, use `resume`, so an answer isn't sent twice.
+  6. `next` comes from the run's newest decided request: `changes` gives its text, `answered` gives the questions (`payload.questions`, a list of strings) and the answer. Otherwise it is `resume` with "Continue from where you left off." if there is a session, or `start` with an empty text. Once a later attempt has saved events after that request's `decided_at`, use `resume`, so an answer isn't sent twice.
 - `remove`: from `folders`, the ids whose task is gone, or was deleted or completed more than 30 days ago and has no active run.
 - `workflowSave` sets `next_at = now()` and clears `wait_reason` for the project's runs that wait for the daily limit.
-- Jobs in `JOBS`, neither daily: `run-requeue` (S8, S9, and clears expired leases of finished runs) and `runner-status` (state `offline` when `last_seen` is over 2 minutes old). `run-requeue` does nothing until `process.uptime() >= 90` (C9). Take the uptime as a parameter, so a test can set it.
+- Jobs in `JOBS`, neither daily: `run-requeue` (S8, S9, and clears expired leases of finished runs; locks with `skip locked`) and `runner-status` (state `offline` when `last_seen` is over 2 minutes old). `run-requeue` does nothing until `process.uptime() >= 90` (C9). Take the uptime as a parameter, so a test can set it.
 - `JOBS` run per workspace, but `runner-status` concerns one global row. The first workspace's turn changes it and `setRunnerState` tells **all** workspaces. The other turns then find nothing to change.
 
 **T3 Code to reuse:** none. The queue follows `server/pushSend.ts`.
@@ -1072,6 +1090,7 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 - `starterMayContinue(roles, data, run): boolean`: `isProjectMember(...)` and the role isn't `guest`. False gives S12.
 - `completed` and `needs_input` add one comment on the task: `author_id` null, `run_id` set, HTML from `cleanHtml(markdownToHtml(summary))` (`lib/richText.ts`), because Claude writes Markdown, plus the questions as a list. It sends `comment new`, and no "commented" notification, because the approval note covers it.
 - `files` must be ids of files with this `run_id`. Others are dropped.
+- The `input` request of `needs_input` has the payload `{ questions: string[] }`. The claim (P2-2) reads it to send the questions along with the answer.
 - `failed` with code `login` never uses an attempt (S6). The 5-minute wait prevents a tight loop when Claude rejects the login but `claude auth status` still says it is fine.
 - `runsAfterStatus` needs a role for `by`: pass the starter's role from `loadWorld`.
 
@@ -1486,6 +1505,8 @@ README, "Updating the Agent SDK": change the version on a branch, CI green, run 
 **T3 Code to reuse:** none.
 **Tests:** the script is the test. Check that it can fail: turn the guard off and expect item 1 to fail or to be caught by the settings only, and the output to say which.
 **Done when:** all items pass and the output is added to `docs/ai-workflow-phase0-results.md`.
+
+**Deferred to the final review of Phase 2:** `workflow.save` doesn't refuse a save based on an older `updated_at`, so the last of two saves wins silently. The workflow read doesn't return `updated_at` yet.
 
 ### P2-20: Turn it on and accept Phase 2 (S)
 

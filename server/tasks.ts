@@ -59,6 +59,22 @@ export function todayIn(timeZone: string, now = new Date()): string {
   }
 }
 
+/** When `date` starts in `timeZone`: 01:00 where its clocks go forward at midnight. */
+export function dayStart(date: string, timeZone: string): Date {
+  const utc = Date.parse(`${date}T00:00:00Z`);
+  // The zone's clock read as if it were UTC, minus the real time: its offset then.
+  const offset = (at: number) => {
+    const day = new Date(at);
+    return Date.parse(`${todayIn(timeZone, day)}T${timeIn(timeZone, day)}:00Z`) - Math.floor(at / 60_000) * 60_000;
+  };
+  // Twice: the offset at UTC midnight may not be the one at local midnight (a clock change).
+  const start = new Date(utc - offset(utc - offset(utc)));
+  return todayIn(timeZone, start) < date ? new Date(start.getTime() + 3_600_000) : start;
+}
+
+/** "HH:MM" on the clock in `timeZone`. */
+export const timeIn = (timeZone: string, at: Date) => new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(at);
+
 /** What every task write reads: access data, roles, status lists, sprints, settings. */
 export type World = {
   data: PlaceData;

@@ -601,8 +601,9 @@ The plan: [ai-workflow-implementation-plan.md](ai-workflow-implementation-plan.m
 - **One switch.** Without a hash in `RUNNER_TOKEN_HASH`, no run is created and the runner's routes answer 404.
 - **The runner's own credential.** The routes under `/api/runner/` accept `Authorization: Bearer tskr_…` (32 random bytes) and nothing else: no session cookie and no API token (`requireRunner`, `server/runnerAuth.ts`). The token is accepted nowhere else.
 - **Stored as hashes.** Tasky keeps one or two SHA-256 hashes and compares them in constant time. Two let the token change without a gap.
-- **Limits.** 600 calls a minute.
-- **Logs.** `tskr_` tokens are redacted like other tokens (§8.12).
+- **Limits.** 600 calls a minute. Bodies are checked by strict schemas (`lib/runner.ts`).
+- **One run at a time per lease.** A claimed run gets a random token for that run, valid for 60 seconds at a time (`server/runs.ts`). The next claim replaces it.
+- **Logs.** `tskr_` tokens are redacted like other tokens (§8.12). The claim's answer holds the lease and the project's instructions, so only the run's id is logged, and of an error only its name and code.
 
 ---
 

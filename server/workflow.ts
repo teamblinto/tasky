@@ -1,7 +1,7 @@
 // A project's AI workflow: the one save of its status list, project settings
 // and stages (owners and managers), and the read behind the workflow route.
 // docs/ai-workflow-implementation-plan.md.
-import { and, eq, notInArray } from "drizzle-orm";
+import { and, eq, inArray, notInArray } from "drizzle-orm";
 import * as schema from "../db/schema.ts";
 import { createId } from "../lib/ids.ts";
 import { validStatusList } from "../lib/taskMutations.ts";
@@ -25,7 +25,7 @@ export async function loadWorkflow(db: Pick<Tx, "select">, projectId: string): P
   };
 }
 
-/** Saves the whole workflow of one project. Emits: project upd, and task upd for each task reset or whose run is cancelled. */
+/** Saves the whole workflow of one project. Emits: project upd, and task upd for each task reset or whose run is cancelled or no longer waits for the daily limit. */
 const workflowSave = defineMutation({
   name: "workflow.save",
   scope: "workspace",
@@ -76,6 +76,17 @@ const workflowSave = defineMutation({
     // The runs of stages that aren't AI any more: nobody would continue them.
     const ai = stages.filter((s) => enabled && s.mode === "ai").map((s) => s.statusId);
     await cancelRuns(tx, emit, and(eq(schema.aiRuns.projectId, projectId), notInArray(schema.aiRuns.statusId, ai)));
+    // The daily limit may have been raised: runs waiting for tomorrow are looked at again.
+    const r = schema.aiRuns;
+    const waiting = tx
+      .select({ id: r.id })
+      .from(r)
+      .innerJoin(schema.tasks, eq(schema.tasks.id, r.taskId))
+      .where(and(eq(r.projectId, projectId), eq(r.state, "queued"), eq(r.waitReason, "daily_limit")))
+      .orderBy(schema.tasks.seq)
+      .for("no key update", { of: r });
+    const released = await tx.update(r).set({ nextAt: new Date(), waitReason: null }).where(inArray(r.id, waiting)).returning({ taskId: r.taskId });
+    for (const { taskId } of released) emit({ type: "task", id: taskId, op: "upd" }, { places: [place] });
     emit({ type: "project", id: projectId, op: "upd" }, { places: [place] });
     return {};
   },
