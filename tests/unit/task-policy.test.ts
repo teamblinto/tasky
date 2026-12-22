@@ -7,7 +7,7 @@
 // owner, manager, member, guest, a manager taken off a project, a removed
 // user. The DB-backed refusals are in tests/db/tasks.test.ts.
 import { describe, expect, it } from "vitest";
-import { canComment, canTask, isProjectMember, notificationRecipient, type Actor, type CommentAction, type PlaceData, type Role, type TaskAction } from "@/server/policy";
+import { canComment, canRun, canTask, isProjectMember, notificationRecipient, type Actor, type CommentAction, type PlaceData, type Role, type TaskAction } from "@/server/policy";
 
 // s1: folder f1 (p1, p2) and p3. s2: p4. The guest has p1; "mgoff" lost p2.
 const data: PlaceData = {
@@ -140,4 +140,21 @@ describe("SEC-18: who may be notified about a task (F10, §6.7)", () => {
   ] as const)("%s about a task in %s → %s", (who, project, expected) => {
     expect(notificationRecipient(roles[who], who, project, data)).toBe(expected);
   });
+});
+
+// AI run rows (security.md §5, docs/ai-workflow-implementation-plan.md §6.3):
+// state and result for whoever can open the project, the rest not for guests.
+describe("SEC-1: AI run actions × personas", () => {
+  const STAFF_ON_P2: Persona[] = ["owner", "manager", "member"];
+  const rows = (["events", "start", "cancel", "decide"] as const).flatMap((action) => [
+    [action, "p1", STAFF_NOT_GUEST],
+    [action, "p2", STAFF_ON_P2],
+    [action, "gone", []],
+  ] as const);
+  const all = [["view", "p1", ALL], ["view", "p2", STAFF_ON_P2], ["view", "p3", STAFF_NOT_GUEST], ["view", "gone", []], ...rows] as const;
+  for (const [action, project, allowed] of all) {
+    it.each(PERSONAS.map((p) => [p, (allowed as readonly Persona[]).includes(p)] as const))(`${action} in ${project}: %s → %s`, (persona, expected) => {
+      expect(canRun(actorOf(persona), action, project, data)).toBe(expected);
+    });
+  }
 });

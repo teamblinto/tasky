@@ -2,7 +2,7 @@
 // them, which stage comes next, and the default stages of the "Workflow"
 // status template. Pure; docs/ai-workflow-implementation-plan.md.
 import { z } from "zod";
-import { RUN_STATES, type RunState, type UsageWindow } from "./runner.ts";
+import { RUN_STATES, type RunEvent, type RunState, type UsageReport, type UsageWindow } from "./runner.ts";
 import { statusSchema } from "./taskMutations.ts";
 import type { Status } from "./tasks.ts";
 
@@ -21,6 +21,39 @@ export type Workflow = { enabled: boolean; project: WorkflowProject; stages: Wor
 export const ACTIVE_STATES: readonly RunState[] = RUN_STATES.slice(0, 5);
 /** `until`: when a waiting run is tried again, set with `wait`. */
 export type TaskRun = { id: string; state: RunState; wait: "usage_limit" | "daily_limit" | "retry" | null; until: string | null };
+
+/** `total`: what the run used. `last`: the last report, which holds a session's totals. */
+export type RunUsage = { total: Omit<UsageReport, "sessionId">; last: UsageReport | null };
+export const NO_USAGE: RunUsage = { total: { usd: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, last: null };
+/** How often changes can be asked for in one run. */
+export const MAX_CHANGES = 5;
+
+/** GET /api/w/:ws/runs/:id */
+export type RunView = {
+  id: string;
+  taskId: string;
+  /** The stage's name. */
+  stage: string;
+  state: RunState;
+  wait: TaskRun["wait"];
+  until: string | null;
+  startedBy: string;
+  createdAt: number;
+  startedAt: number | null;
+  finishedAt: number | null;
+  attempt: number;
+  result: { summary: string; files: { id: string; name: string }[] } | null;
+  error: { code: string; message: string } | null;
+  /** The one that waits for a person. */
+  request: { id: string; kind: "start" | "result" | "input" | "tool"; questions: string[]; changesLeft: number } | null;
+  // Left out for guests. `model` and `instruction` (the stage's) are missing until the first claim too.
+  usage?: RunUsage["total"];
+  model?: string;
+  instruction?: string;
+  remote?: { state: string; url: string | null };
+};
+/** GET /api/w/:ws/runs/:id/events. `more`: ask again after the last one. */
+export type RunEventsPage = { events: (RunEvent & { at: number })[]; more: boolean };
 
 /** The runner as the snapshot reports it; `until` is when a usage limit lifts. */
 export type AiRunner = { state: "ok" | "offline" | "login" | "limit"; until: string | null; usage: UsageWindow[] };
@@ -94,4 +127,20 @@ export function nextStage(list: readonly { id: string }[], modes: Record<string,
   const at = list.findIndex((s) => s.id === from);
   if (at < 0 || from === "done" || modes[from] === "off_path") return null;
   return list.slice(at + 1).find((s) => modes[s.id] !== "off_path")?.id ?? null;
+}
+
+/**
+ * Adds a report to a run's usage: the difference to the last one of the same
+ * session, all of it for a new session. A session's totals only grow, so a
+ * lower number is an old report: it counts as zero and `last` keeps the higher.
+ */
+export function addUsage(prev: RunUsage, r: UsageReport): RunUsage {
+  const same = prev.last?.sessionId === r.sessionId ? prev.last : null;
+  const total = { ...prev.total };
+  const last = { ...r };
+  for (const key of ["usd", "input", "output", "cacheRead", "cacheWrite"] as const) {
+    last[key] = Math.max(r[key], same?.[key] ?? 0);
+    total[key] += last[key] - (same?.[key] ?? 0);
+  }
+  return { total, last };
 }

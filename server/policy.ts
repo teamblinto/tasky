@@ -259,6 +259,17 @@ export function canTask(actor: Actor, action: TaskAction, projectId: string, dat
   return true;
 }
 
+export type RunAction = "view" | "events" | "start" | "cancel" | "decide";
+
+/**
+ * Whether `actor` may do `action` to an AI run of a task in `projectId`, the
+ * task's current project: state and result ("view") like the task itself, all
+ * else not for guests.
+ */
+export function canRun(actor: Actor, action: RunAction, projectId: string, data: PlaceData): boolean {
+  return canTask(actor, "view", projectId, data) && (action === "view" || actor?.role !== "guest");
+}
+
 /**
  * Whether `userId` (with workspace role `role`, or none) can be a task's
  * assignee or manager in the project: an active member who can open it

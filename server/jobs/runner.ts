@@ -10,7 +10,7 @@ import { getDb, getPool } from "../../db/client.ts";
 import * as schema from "../../db/schema.ts";
 import { logLine } from "../log.ts";
 import { todayIn } from "../tasks.ts";
-import { runAuthCleanup, runDocSizeLog, runInboxCap, runTrashPurge } from "./daily.ts";
+import { runAuthCleanup, runDocSizeLog, runEventsPurge, runInboxCap, runTrashPurge } from "./daily.ts";
 import { runDueReminders } from "./due.ts";
 import { runRepeats } from "./repeats.ts";
 import { markRunnerOffline, requeueRuns } from "../runs.ts";
@@ -38,6 +38,7 @@ export const JOBS: Job[] = [
   // After `repeats`, which may have moved a missed task on.
   { name: "due-reminders", daily: true, fromHour: 8, run: (ws, today) => runDueReminders(ws, today) },
   { name: "trash-purge", daily: true, run: (ws, _today, now) => runTrashPurge(ws, now) },
+  { name: "run-events-purge", daily: true, run: (ws, _today, now) => runEventsPurge(ws, now) },
   { name: "inbox-cap", daily: true, run: (ws) => runInboxCap(ws) },
   { name: "doc-size-log", daily: true, run: (ws) => runDocSizeLog(ws) },
   { name: "auth-cleanup", daily: true, global: true, run: (_ws, _today, now) => runAuthCleanup(now) },

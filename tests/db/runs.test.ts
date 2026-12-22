@@ -1,7 +1,7 @@
 // When a task's AI run starts and stops (server/runState.ts), against real
 // Postgres: every path that changes a task's status, project or parent
-// (docs/ai-workflow-implementation-plan.md P1-9), two changes at once, and the
-// `run-sweep` job.
+// (docs/ai-workflow-implementation-plan.md P1-9), two changes at once, who may
+// read a run and its events, and the `run-sweep` job.
 import { readFileSync } from "node:fs";
 import { makeSignature } from "better-auth/crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -36,6 +36,8 @@ const { JOBS, runJob } = await import("@/server/jobs/runner");
 const { runRepeats } = await import("@/server/jobs/repeats");
 const mutationRoute = await import("@/app/api/w/[ws]/m/[name]/route");
 const accountRoute = await import("@/app/api/m/[name]/route");
+const runRoute = await import("@/app/api/w/[ws]/runs/[id]/route");
+const runEventsRoute = await import("@/app/api/w/[ws]/runs/[id]/events/route");
 
 const db = () => getDb();
 const SLUG = "noor-studio";
@@ -169,6 +171,8 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
       await setStatus(PLAN, "todo");
       expect(await active()).toEqual([]);
       expect(updated()).toContain(PLAN);
+      // An open run panel hears of it too.
+      expect(events).toContainEqual({ event: { type: "run", id, op: "upd" }, to: { places: [{ type: "project", id: WEBSITE }] } });
     });
 
     it("leaves finished runs as they are", async () => {
@@ -506,6 +510,145 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
     ])("a move into an AI stage, then %s: no run is left", async (name, body) => {
       expect(await overlap(PLAN, update(PLAN, "progress"), () => call(OWNER, name, body))).toEqual([200, 200]);
       expect(await active()).toEqual([]);
+    });
+  });
+
+  describe("reading a run", () => {
+    const url = "https://claude.ai/code/session_1";
+    const usage = { total: { usd: 1.5, input: 1, output: 2, cacheRead: 3, cacheWrite: 4 }, last: null };
+    const config = { stage: { id: "progress", name: "Build" }, projectInstruction: "For the whole project", stageInstruction: "Do the work", model: "opus" };
+    async function get(who: string, id: string) {
+      const res = await runRoute.GET(new Request(`${ORIGIN}/api/w/${SLUG}/runs/${id}`, { headers: { cookie: cookies[who] ?? "" } }), { params: Promise.resolve({ ws: SLUG, id }) });
+      return { status: res.status, cache: res.headers.get("cache-control"), body: (await res.json()) as Record<string, unknown> };
+    }
+    async function feed(who: string, id: string, query = "") {
+      const res = await runEventsRoute.GET(new Request(`${ORIGIN}/api/w/${SLUG}/runs/${id}/events${query}`, { headers: { cookie: cookies[who] ?? "" } }), { params: Promise.resolve({ ws: SLUG, id }) });
+      return { status: res.status, cache: res.headers.get("cache-control"), body: (await res.json()) as { events: { seq: number }[]; more: boolean; error?: string } };
+    }
+    const addEvents = (runId: string, count: number, from = 1) =>
+      db().insert(schema.aiRunEvents).values(Array.from({ length: count }, (_, i) => ({ runId, seq: from + i, kind: "message", payload: { text: `Line ${from + i}` } })));
+    const request = (runId: string, over: Partial<typeof schema.aiRunRequests.$inferInsert> = {}) => ({ id: createId(), runId, workspaceId: WS, kind: "result", ...over });
+    /** A run with every field filled in. */
+    async function full(over: Partial<typeof schema.aiRuns.$inferInsert> = {}) {
+      const [createdAt, startedAt, finishedAt] = [1000, 2000, 3000].map((n) => new Date(n));
+      const id = await addRun(PLAN, { statusId: "progress", state: "awaiting_approval", config, usage, remoteState: "connected", remoteUrl: url, sessionId: "private-session", remoteSessionId: "private-remote", leaseToken: "private-lease", attempt: 2, createdAt, startedAt, finishedAt, ...over });
+      const file = (over2: Partial<typeof schema.files.$inferInsert>) => ({ id: createId(), workspaceId: WS, key: createId(), name: "plan.md", size: 1, mime: "text/plain", ownerType: "task" as const, ownerId: PLAN, runId: id, ...over2 });
+      const files = [file({ name: "b.md" }), file({ name: "a.md" }), file({ name: "gone.md", deletedAt: new Date() }), file({ name: "other.md", runId: null })];
+      await db().insert(schema.files).values(files);
+      await db().update(schema.aiRuns).set({ result: { summary: "All done", files: files.map((f) => f.id) }, error: { code: "network", message: "Lost", retryable: true } }).where(eq(schema.aiRuns.id, id));
+      const pending = request(id);
+      await db().insert(schema.aiRunRequests).values([request(id, { state: "changes" }), request(id, { state: "changes" }), request(id, { kind: "input", state: "answered" }), pending]);
+      const forAll = {
+        id, taskId: PLAN, stage: "Build", state: "awaiting_approval", wait: null, until: null, startedBy: OWNER,
+        createdAt: 1000, startedAt: 2000, finishedAt: 3000, attempt: 2,
+        result: { summary: "All done", files: [{ id: files[0].id, name: "b.md" }, { id: files[1].id, name: "a.md" }] },
+        error: { code: "network", message: "Lost" },
+        request: { id: pending.id, kind: "result", questions: [], changesLeft: 3 },
+      };
+      return { id, forAll };
+    }
+    const takeOff = (userId: string, placeId: string) => db().insert(schema.placeAccess).values({ workspaceId: WS, placeType: "project", placeId, userId, kind: "revoke" });
+
+    it("gives a member the whole run", async () => {
+      const { id, forAll } = await full();
+      const res = await get(MEMBER, id);
+      expect([res.status, res.cache]).toEqual([200, "private, no-store"]);
+      expect(res.body).toEqual({ run: { ...forAll, usage: usage.total, model: "opus", instruction: "Do the work", remote: { state: "connected", url } } });
+    });
+
+    it("gives a guest of the project the rest: state, result, files and the request", async () => {
+      const { id, forAll } = await full();
+      const res = await get(GUEST, id);
+      expect([res.status, res.cache]).toEqual([200, "private, no-store"]);
+      expect(res.body).toEqual({ run: forAll });
+    });
+
+    it.each(["usage", "model", "instruction", "remote"])("leaves %s out for a guest", async (field) => {
+      const { id } = await full();
+      expect((await get(MEMBER, id)).body.run).toHaveProperty(field);
+      expect((await get(GUEST, id)).body.run).not.toHaveProperty(field);
+    });
+
+    it("shows a guest why and until when a run waits", async () => {
+      const nextAt = new Date(Date.now() + 60_000);
+      const id = await addRun(PLAN, { state: "queued", waitReason: "usage_limit", nextAt });
+      expect((await get(GUEST, id)).body.run).toMatchObject({ wait: "usage_limit", until: nextAt.toISOString() });
+    });
+
+    it("reads a run nobody claimed yet, with the stage's name in the project", async () => {
+      await db().update(schema.projects).set({ statuses: DEFAULT_STATUSES }).where(eq(schema.projects.id, WEBSITE));
+      const id = await addRun(PLAN, { state: "awaiting_start", startedBy: null });
+      const asked = request(id, { kind: "input", payload: { questions: ["Which one?"] } });
+      await db().insert(schema.aiRunRequests).values(asked);
+      expect((await get(MEMBER, id)).body.run).toEqual({
+        id, taskId: PLAN, stage: "In Progress", state: "awaiting_start", wait: null, until: null, startedBy: "", createdAt: expect.any(Number), startedAt: null, finishedAt: null, attempt: 0,
+        result: null, error: null, request: { id: asked.id, kind: "input", questions: ["Which one?"], changesLeft: 5 },
+        usage: { usd: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, remote: { state: "off", url: null },
+      });
+    });
+
+    it("gives members the events after a number, 500 at a time", async () => {
+      const id = await addRun(PLAN);
+      await addEvents(id, 501);
+      const first = await feed(MEMBER, id);
+      expect([first.status, first.cache, first.body.more, first.body.events.length]).toEqual([200, "private, no-store", true, 500]);
+      expect(first.body.events[0]).toEqual({ seq: 1, kind: "message", payload: { text: "Line 1" }, at: expect.any(Number) });
+      const rest = await feed(MEMBER, id, "?after=500");
+      expect([rest.body.more, rest.body.events.map((e) => e.seq)]).toEqual([false, [501]]);
+      expect((await feed(MEMBER, id, "?after=1")).body).toMatchObject({ more: false, events: { length: 500 } });
+      expect((await feed(MEMBER, id, "?after=501")).body).toEqual({ events: [], more: false });
+      for (const after of ["-1", "1.5", "x", "2147483648", "1e3"]) expect((await feed(MEMBER, id, `?after=${after}`)).status, after).toBe(400);
+    });
+
+    it("gives a guest no events", async () => {
+      const id = await addRun(PLAN);
+      await addEvents(id, 1);
+      expect(await feed(GUEST, id)).toMatchObject({ status: 404, body: { error: "not_found" } });
+    });
+
+    it("answers 404 without access to the project, for a deleted task and for an id that isn't a run", async () => {
+      const id = await addRun(PLAN);
+      const both = async (who: string, run: string) => [(await get(who, run)).status, (await feed(who, run)).status];
+      expect(await both(MEMBER, id)).toEqual([200, 200]);
+      await takeOff(MEMBER, WEBSITE);
+      expect(await both(MEMBER, id)).toEqual([404, 404]);
+      expect(await both(OWNER, id)).toEqual([200, 200]);
+      const store = await task(PLAN);
+      await db().update(schema.tasks).set({ projectId: STORE }).where(eq(schema.tasks.id, PLAN));
+      expect(await both(GUEST, id)).toEqual([404, 404]);
+      await db().update(schema.tasks).set({ projectId: store.projectId, deletedAt: new Date() }).where(eq(schema.tasks.id, PLAN));
+      expect(await both(OWNER, id)).toEqual([404, 404]);
+      for (const other of [createId(), "a\0b"]) expect(await both(OWNER, other)).toEqual([404, 404]);
+      expect(await both("nobody", id)).toEqual([401, 401]);
+    });
+
+    it("answers 404 for a run of another workspace", async () => {
+      const id = await addRun(PLAN);
+      const other = "runs-test-ws";
+      await db().insert(schema.workspaces).values({ id: other, slug: other, name: other, ownerId: OWNER });
+      try {
+        await db().insert(schema.memberships).values({ workspaceId: other, userId: OWNER, email: "o@example.com", role: "owner", status: "active" } as typeof schema.memberships.$inferInsert);
+        const headers = { cookie: cookies[OWNER] };
+        const params = { params: Promise.resolve({ ws: other, id }) };
+        expect((await runRoute.GET(new Request(`${ORIGIN}/api/w/${other}/runs/${id}`, { headers }), params)).status).toBe(404);
+        expect((await runEventsRoute.GET(new Request(`${ORIGIN}/api/w/${other}/runs/${id}/events`, { headers }), params)).status).toBe(404);
+      } finally {
+        await db().delete(schema.workspaces).where(eq(schema.workspaces.id, other));
+      }
+    });
+
+    it("follows the task to another project: its members can read the run, the old one's can't", async () => {
+      const MANAGER = "demo-amina";
+      cookies[MANAGER] = await cookieFor(MANAGER);
+      await takeOff(MEMBER, STORE);
+      await takeOff(MANAGER, WEBSITE);
+      const id = await working(PLAN);
+      await addEvents(id, 1);
+      const seen = async () => [(await get(MEMBER, id)).status, (await feed(MEMBER, id)).status, (await get(MANAGER, id)).status, (await feed(MANAGER, id)).status, (await get(GUEST, id)).status];
+      expect(await seen()).toEqual([200, 200, 404, 404, 200]);
+      await ok(OWNER, "task.move", { id: PLAN, projectId: STORE });
+      expect(await run(id)).toMatchObject({ projectId: WEBSITE, state: "canceled" });
+      expect(await seen()).toEqual([404, 404, 200, 200, 404]);
     });
   });
 

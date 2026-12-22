@@ -63,6 +63,26 @@ export async function runTrashPurge(workspaceId: string, now: Date): Promise<Rec
   return { ...counts, files: objects };
 }
 
+const EVENT_DAYS = 30;
+
+/**
+ * `run-events-purge`: what AI runs did more than 30 days ago. The runs stay,
+ * with their results. SKIP LOCKED: a task being purged at the same moment
+ * takes its runs' events along.
+ */
+export async function runEventsPurge(workspaceId: string, now: Date): Promise<Record<string, number>> {
+  const e = schema.aiRunEvents;
+  const cutoff = new Date(now.getTime() - EVENT_DAYS * DAY);
+  const res = await getDb().execute(sql`
+    delete from ${e} using (
+      select e.run_id, e.seq from ai_run_events e join ai_runs r on r.id = e.run_id
+      where r.workspace_id = ${workspaceId} and e.created_at < ${cutoff.toISOString()}::timestamptz
+      for update of e skip locked
+    ) old
+    where ${e.runId} = old.run_id and ${e.seq} = old.seq`);
+  return { events: res.rowCount ?? 0 };
+}
+
 /** `inbox-cap` (DemoStore.js:162-170, A §3.10): each person keeps their newest 200 and every unread one. */
 export async function runInboxCap(workspaceId: string): Promise<Record<string, number>> {
   const res = await getDb().execute(sql`

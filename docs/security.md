@@ -185,6 +185,8 @@ The task's project is resolved **by `project_id` only** (F11). Comments, reactio
 | Members directory | all + emails | all + emails | all + emails | people sharing a project, **no emails** | `TMB:8890-8921` (UI only, F2) |
 | Spaces/folders: create, rename, delete, statuses | ✓ | ✓ (not where taken off) | — | — | `P:444-460` |
 | Project: AI workflow, read and save (`workflow.save`; session only, no API tokens; others get 403 on save, 404 on read) | ✓ | proj | — | — | `server/workflow.ts` |
+| AI run: read its state, result, files and pending request | proj | proj | proj | proj | `canRun`; by the task's current project, 404 otherwise. Session only, no API tokens |
+| AI run: read its events, usage, model, instruction and Claude app link | proj | proj | proj | — | `canRun`; guests get 404 on the events, and the run without the other fields |
 | AI run: start by putting a task in an AI stage | proj | proj | proj | proj, but it waits for a member's approval | `server/runState.ts`. Also waits when the stage needs approval first. Nothing starts without `RUNNER_TOKEN_HASH` |
 | AI run: cancel by moving or deleting its task | proj | proj | proj | proj | follows "edit task"; changing the workflow or the places cancels too |
 | Space/folder/project share lists | ✓ | ✓ except managers and owner | — | — | `TM:842-855`, `P:402-436` |
@@ -601,9 +603,10 @@ The plan: [ai-workflow-implementation-plan.md](ai-workflow-implementation-plan.m
 - **One switch.** Without a hash in `RUNNER_TOKEN_HASH`, no run is created and the runner's routes answer 404.
 - **The runner's own credential.** The routes under `/api/runner/` accept `Authorization: Bearer tskr_…` (32 random bytes) and nothing else: no session cookie and no API token (`requireRunner`, `server/runnerAuth.ts`). The token is accepted nowhere else.
 - **Stored as hashes.** Tasky keeps one or two SHA-256 hashes and compares them in constant time. Two let the token change without a gap.
-- **Limits.** 600 calls a minute. Bodies are checked by strict schemas (`lib/runner.ts`).
-- **One run at a time per lease.** A claimed run gets a random token for that run, valid for 60 seconds at a time (`server/runs.ts`). The next claim replaces it.
-- **Logs.** `tskr_` tokens are redacted like other tokens (§8.12). The claim's answer holds the lease and the project's instructions, so only the run's id is logged, and of an error only its name and code.
+- **Limits.** 600 calls a minute. Bodies are checked by strict schemas (`lib/runner.ts`), and reading stops at 256 KiB for a claim and 1 MiB for events.
+- **One run at a time per lease.** A claimed run gets a random token for that run, valid for 60 seconds at a time (`server/runs.ts`). The next claim replaces it. Calls about a run send it as `x-lease-token`; any other value gets 409 and changes nothing.
+- **What a run did** may quote the task and its files. It is kept for 30 days, read only by members and above of the task's current project, and never sent in a live event. The link to the Claude app is saved only when it is on `https://claude.ai/`.
+- **Logs.** `tskr_` tokens are redacted like other tokens (§8.12). The claim's answer holds the lease and the project's instructions, so only the run's id is logged, and of an error only its name and code. Event texts and the lease are never logged either.
 
 ---
 

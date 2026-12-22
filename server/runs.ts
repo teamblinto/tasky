@@ -1,25 +1,31 @@
 // What the AI runner does with runs (docs/ai-workflow-implementation-plan.md
-// P2-2): it claims the next one under a lease, and a run whose lease ran out
-// comes back to the queue. Also what Tasky knows about the runner itself.
+// P2-2, P2-3): it claims the next one under a lease, saves what the run does,
+// and a run whose lease ran out comes back to the queue. Also what Tasky knows
+// about the runner itself, and what people read of a run.
 //
 // Lock order: server/runState.ts. A claim takes a workflow and a run, and the
 // `run-requeue` job a run, all with SKIP LOCKED: neither ever waits for a lock
-// another change holds, so neither can be part of a deadlock.
+// another change holds, so neither can be part of a deadlock. Saving events
+// waits for the run while it holds nothing, and takes nothing after it.
 import { randomBytes } from "node:crypto";
-import { and, desc, eq, exists, gte, inArray, isNotNull, isNull, lt, lte, max, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, lte, max, or, sql } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
-import type { ClaimBody, ClaimReply, RunConfig, RunJob, UsageWindow } from "../lib/runner.ts";
-import { ACTIVE_STATES, DEFAULT_LIMITS, DEFAULT_MODEL, type AiRunner } from "../lib/workflow.ts";
-import { publish } from "./events.ts";
+import { isValidId } from "../lib/ids.ts";
+import type { ClaimBody, ClaimReply, EventsBody, EventsReply, RunConfig, RunEvent, RunJob, RunState, UsageWindow } from "../lib/runner.ts";
+import { ACTIVE_STATES, addUsage, DEFAULT_LIMITS, DEFAULT_MODEL, MAX_CHANGES, NO_USAGE, type AiRunner, type RunEventsPage, type RunUsage, type RunView, type TaskRun } from "../lib/workflow.ts";
+import { publish, type Routed } from "./events.ts";
 import type { Tx } from "./mutation.ts";
-import { dayStart, todayIn } from "./tasks.ts";
+import { canRun, HttpError, loadAccessData, type MemberCtx } from "./policy.ts";
+import { actorOf, dayStart, todayIn } from "./tasks.ts";
 
 const r = schema.aiRuns;
 const t = schema.tasks;
 const p = schema.projectWorkflows;
 const g = schema.workflowStages;
 const s = schema.aiRunnerStatus;
+const e = schema.aiRunEvents;
+const q = schema.aiRunRequests;
 
 const DAY = 86_400_000;
 const LEASE_MS = 60_000;
@@ -127,8 +133,7 @@ async function takeRun(tx: Tx, now: Date): Promise<{ workspaceId: string; projec
   }
 
   const config: RunConfig = (run.config as RunConfig | null) ?? {
-    // A project with a workflow has a status list of its own.
-    stage: { id: run.statusId, name: ((statuses ?? []) as { id: string; name: string }[]).find((x) => x.id === run.statusId)?.name ?? run.statusId },
+    stage: { id: run.statusId, name: stageName(statuses, run.statusId) },
     projectInstruction: workflow.instruction,
     stageInstruction: stage.instruction,
     model: stage.model ?? workflow.model ?? DEFAULT_MODEL,
@@ -143,7 +148,7 @@ async function takeRun(tx: Tx, now: Date): Promise<{ workspaceId: string; projec
     .update(r)
     .set({ state: "running", attempt, leaseToken: lease, leaseUntil: new Date(now.getTime() + LEASE_MS), startedAt: run.startedAt ?? now, config, waitReason: null })
     .where(eq(r.id, run.id));
-  const [{ seq }] = await tx.select({ seq: max(schema.aiRunEvents.seq) }).from(schema.aiRunEvents).where(eq(schema.aiRunEvents.runId, run.id));
+  const [{ seq }] = await tx.select({ seq: max(e.seq) }).from(e).where(eq(e.runId, run.id));
   const job: RunJob = {
     id: run.id,
     lease,
@@ -159,10 +164,11 @@ async function takeRun(tx: Tx, now: Date): Promise<{ workspaceId: string; projec
   return { ...took, job };
 }
 
+/** A stage's name in its project's list: a project with a workflow has one of its own. */
+const stageName = (statuses: unknown, id: string) => ((statuses ?? []) as { id: string; name: string }[]).find((x) => x.id === id)?.name ?? id;
+
 /** What Claude is told first: a person's decision it hasn't had yet, else to go on or to start. */
 async function nextMessage(tx: Tx, run: typeof r.$inferSelect): Promise<RunJob["next"]> {
-  const q = schema.aiRunRequests;
-  const e = schema.aiRunEvents;
   const [last] = await tx
     .select({
       state: q.state,
@@ -194,6 +200,152 @@ async function unusedFolders(ids: string[], now: Date): Promise<string[]> {
   const kept = await db.select({ id: t.id }).from(t).where(and(inArray(t.id, ids), or(sql`${over} is not true`, active)));
   const keep = new Set(kept.map((x) => x.id));
   return ids.filter((id) => !keep.has(id));
+}
+
+/**
+ * Takes a run until commit for the runner that calls with `lease`, and renews
+ * the lease. A run that was only requeued goes back to it (S8b, `tookBack`:
+ * the card changes, so tell it). A lease that has ended stays ended. Throws
+ * 404 for no such run, 409 when the lease isn't the run's current one.
+ * Whoever needs the task's row too locks it first.
+ */
+export async function holdLease(tx: Tx, runId: string, lease: string): Promise<{ run: typeof r.$inferSelect; tookBack: boolean }> {
+  const [run] = await tx.select().from(r).where(eq(r.id, runId)).for("no key update");
+  if (!run) throw new HttpError(404, "not_found");
+  if (run.leaseToken !== lease) throw new HttpError(409, "lease_lost");
+  const tookBack = run.state === "queued";
+  if (!tookBack && !(run.leaseUntil && (run.state === "running" || run.state === "canceled"))) return { run, tookBack };
+  const set = { leaseUntil: new Date(Date.now() + LEASE_MS), ...(tookBack ? { state: "running", waitReason: null } : {}) };
+  await tx.update(r).set(set).where(eq(r.id, runId));
+  return { run: { ...run, ...set }, tookBack };
+}
+
+/** The link to the session in the Claude app, or null for any other address. */
+function claudeUrl(url: string | undefined): string | null {
+  const href = url ? new URL(url).href : "";
+  return href.startsWith("https://claude.ai/") ? href : null;
+}
+
+/** The run's usage; the column starts as {}, and a retry's with `last` only. */
+const usageOf = (run: { usage: unknown }): RunUsage => ({ ...NO_USAGE, ...(run.usage as Partial<RunUsage>) });
+
+/**
+ * Saves what a run did since the last call, each event once, and renews its
+ * lease. Says whether the runner must stop.
+ * Emits, to the project the task is in now: run upd for something new, task
+ * upd when the card changes.
+ */
+export async function saveEvents(runId: string, lease: string, body: EventsBody): Promise<EventsReply> {
+  const { run, projectId, forRun, forTask } = await getDb().transaction(async (tx) => {
+    const { run, tookBack } = await holdLease(tx, runId, lease);
+    const added = body.events.length
+      ? await tx.insert(e).values(body.events.map(({ seq, kind, payload }) => ({ runId, seq, kind, payload }))).onConflictDoNothing().returning({ seq: e.seq })
+      : [];
+    const { remote } = body;
+    const set = {
+      ...(body.sessionId ? { sessionId: body.sessionId } : {}),
+      // What the runner leaves out stays: a session can still be read once it is off.
+      ...(remote ? { remoteState: remote.state, remoteSessionId: remote.sessionId ?? run.remoteSessionId, remoteUrl: claudeUrl(remote.url) ?? run.remoteUrl } : {}),
+      ...(body.usage ? { usage: addUsage(usageOf(run), body.usage) } : {}),
+    };
+    if (Object.keys(set).length) await tx.update(r).set(set).where(eq(r.id, runId));
+    const now = { ...run, ...set };
+    const connection = now.remoteState !== run.remoteState;
+    const [task] = await tx.select({ projectId: t.projectId }).from(t).where(eq(t.id, run.taskId));
+    return {
+      run,
+      projectId: task.projectId,
+      forRun: tookBack || added.length > 0 || connection || now.remoteSessionId !== run.remoteSessionId || now.remoteUrl !== run.remoteUrl,
+      forTask: tookBack || connection,
+    };
+  });
+  const to = { places: [{ type: "project" as const, id: projectId }] };
+  const events: Routed[] = [];
+  if (forRun) events.push({ event: { type: "run", id: runId, op: "upd" }, to });
+  if (forTask) events.push({ event: { type: "task", id: run.taskId, op: "upd" }, to });
+  if (events.length) publish(run.workspaceId, events, null);
+  return { cancel: run.state === "canceled" };
+}
+
+/** The run, if `ctx` may do `action` to it: by the project its task is in now, never for a deleted task. */
+async function openRun(ctx: MemberCtx, runId: string, action: "view" | "events") {
+  if (!isValidId(runId)) return null;
+  const db = getDb();
+  const [row] = await db
+    .select({ run: r, projectId: t.projectId })
+    .from(r)
+    .innerJoin(t, eq(t.id, r.taskId))
+    .where(and(eq(r.id, runId), eq(r.workspaceId, ctx.workspaceId), isNull(t.deletedAt)));
+  return row && canRun(actorOf(ctx), action, row.projectId, await loadAccessData(ctx.workspaceId, db)) ? row.run : null;
+}
+
+/** One run for the run panel, or null when `ctx` can't read it. */
+export async function loadRun(ctx: MemberCtx, runId: string): Promise<RunView | null> {
+  const run = await openRun(ctx, runId, "view");
+  if (!run) return null;
+  const db = getDb();
+  const config = run.config as RunConfig | null;
+  const result = run.result as { summary: string; files: string[] } | null;
+  const error = run.error as { code: string; message: string } | null;
+  const wait = run.state === "queued" ? (run.waitReason as TaskRun["wait"]) : null;
+  // The stage is one of the project the run started in.
+  const [project] = await db.select({ statuses: schema.projects.statuses }).from(schema.projects).where(eq(schema.projects.id, run.projectId));
+  const [request] = await db.select({ id: q.id, kind: q.kind, payload: q.payload }).from(q).where(and(eq(q.runId, run.id), eq(q.state, "pending")));
+  const changes = await db.$count(q, and(eq(q.runId, run.id), eq(q.state, "changes")));
+  const files = result?.files.length
+    ? await db
+        .select({ id: schema.files.id, name: schema.files.name })
+        .from(schema.files)
+        .where(and(inArray(schema.files.id, result.files), eq(schema.files.runId, run.id), isNull(schema.files.deletedAt)))
+    : [];
+  return {
+    id: run.id,
+    taskId: run.taskId,
+    stage: config?.stage.name ?? stageName(project?.statuses, run.statusId),
+    state: run.state as RunState,
+    wait,
+    until: wait && run.nextAt.toISOString(),
+    startedBy: run.startedBy ?? "",
+    createdAt: run.createdAt.getTime(),
+    startedAt: run.startedAt?.getTime() ?? null,
+    finishedAt: run.finishedAt?.getTime() ?? null,
+    attempt: run.attempt,
+    result: result && { summary: result.summary, files: result.files.flatMap((id) => files.find((f) => f.id === id) ?? []) },
+    error: error && { code: error.code, message: error.message },
+    request: request
+      ? {
+          id: request.id,
+          kind: request.kind as NonNullable<RunView["request"]>["kind"],
+          questions: (request.payload as { questions?: string[] }).questions ?? [],
+          changesLeft: Math.max(0, MAX_CHANGES - changes),
+        }
+      : null,
+    ...(ctx.role === "guest"
+      ? {}
+      : {
+          usage: usageOf(run).total,
+          ...(config ? { model: config.model, instruction: config.stageInstruction } : {}),
+          remote: { state: run.remoteState, url: run.remoteUrl },
+        }),
+  };
+}
+
+const EVENTS_PAGE = 500;
+
+/** What a run did after event `after`, in order, or null when `ctx` can't read it. */
+export async function loadRunEvents(ctx: MemberCtx, runId: string, after: number): Promise<RunEventsPage | null> {
+  const run = await openRun(ctx, runId, "events");
+  if (!run) return null;
+  const rows = await getDb()
+    .select()
+    .from(e)
+    .where(and(eq(e.runId, run.id), gt(e.seq, after)))
+    .orderBy(asc(e.seq))
+    .limit(EVENTS_PAGE + 1);
+  return {
+    events: rows.slice(0, EVENTS_PAGE).map(({ seq, kind, payload, createdAt }) => ({ ...({ seq, kind, payload } as RunEvent), at: createdAt.getTime() })),
+    more: rows.length > EVENTS_PAGE,
+  };
 }
 
 /**

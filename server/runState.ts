@@ -55,7 +55,7 @@ export async function lockWorkflows(tx: Tx, workspaceId: string, projectIds: str
 /**
  * Cancels the active runs that match `where` (it may name the run's task too)
  * and their pending requests. The lease stays: the runner still has to stop
- * its process. Emits: task upd. Returns the cancelled runs.
+ * its process. Emits: task upd and run upd. Returns the cancelled runs.
  */
 export async function cancelRuns(tx: Tx, emit: Emit, where: SQL | undefined): Promise<{ id: string; taskId: string }[]> {
   const runs = await tx
@@ -69,7 +69,11 @@ export async function cancelRuns(tx: Tx, emit: Emit, where: SQL | undefined): Pr
   const ids = runs.map((x) => x.id);
   await tx.update(r).set({ state: "canceled", finishedAt: new Date() }).where(inArray(r.id, ids));
   await tx.update(schema.aiRunRequests).set({ state: "canceled" }).where(and(inArray(schema.aiRunRequests.runId, ids), eq(schema.aiRunRequests.state, "pending")));
-  for (const x of runs) emit({ type: "task", id: x.taskId, op: "upd" }, { places: [{ type: "project", id: x.projectId }] });
+  for (const x of runs) {
+    const to = { places: [{ type: "project" as const, id: x.projectId }] };
+    emit({ type: "task", id: x.taskId, op: "upd" }, to);
+    emit({ type: "run", id: x.id, op: "upd" }, to);
+  }
   return runs.map(({ id, taskId }) => ({ id, taskId }));
 }
 
