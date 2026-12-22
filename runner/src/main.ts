@@ -53,7 +53,31 @@ export async function serve(o: { tasky: Tasky; maxRuns: number; execute: Execute
   await Promise.allSettled(running);
 }
 
+/** The signal that aborts on SIGTERM or SIGINT. The process is ended 45 s later. */
+export function stopOnSignals(proc: Pick<NodeJS.EventEmitter, "on">, exit: (code: number) => void, log: (line: string) => void): AbortSignal {
+  const stop = new AbortController();
+  // `on`, not `once`: a second signal must not kill it halfway through a pause.
+  for (const signal of ["SIGTERM", "SIGINT"] as const) {
+    proc.on(signal, () => {
+      if (stop.signal.aborted) return;
+      log(`${signal}: stopping`);
+      stop.abort();
+      setTimeout(() => exit(0), HARD_STOP).unref();
+    });
+  }
+  return stop.signal;
+}
+
+/** An error nobody caught. Node would print it whole, and its message may quote a task, an address or the token. */
+function crashed(error: unknown): void {
+  console.error(`crashed: ${error instanceof Error ? error.name : "Error"}`);
+  process.exit(1);
+}
+
 async function main(): Promise<void> {
+  process.on("uncaughtException", crashed);
+  process.on("unhandledRejection", crashed);
+
   let config: Config;
   try {
     config = loadConfig(process.env);
@@ -62,16 +86,7 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const stop = new AbortController();
-  // `on`, not `once`: a second signal must not kill it halfway through a pause.
-  for (const signal of ["SIGTERM", "SIGINT"] as const) {
-    process.on(signal, () => {
-      if (stop.signal.aborted) return;
-      console.log(`${signal}: stopping`);
-      stop.abort();
-      setTimeout(() => process.exit(0), HARD_STOP).unref();
-    });
-  }
+  const stop = stopOnSignals(process, process.exit, console.log);
 
   // One line when calls start to fail, not one a try.
   let failing = "";
@@ -94,7 +109,7 @@ async function main(): Promise<void> {
     tasky: { ...tasky, claim: (body, signal) => tasky.claim(body, signal).then(answered) },
     maxRuns: config.maxRuns,
     execute,
-    stop: stop.signal,
+    stop,
     log: (line) => console.log(line),
   });
   process.exit(0);

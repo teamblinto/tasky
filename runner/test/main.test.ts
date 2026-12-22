@@ -1,8 +1,9 @@
 import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { claimBody, type ClaimBody, type ClaimReply, type RunJob } from "../../lib/runner.ts";
-import { serve, type Execute } from "../src/main.ts";
+import { serve, stopOnSignals, type Execute } from "../src/main.ts";
 import { BadToken, type Tasky } from "../src/tasky.ts";
 import { fakeTasky } from "./fake-tasky.ts";
 
@@ -105,10 +106,41 @@ describe("serve", () => {
   });
 });
 
+describe("stopOnSignals", () => {
+  const setup = () => {
+    vi.useFakeTimers();
+    const proc = new EventEmitter();
+    const exit = vi.fn();
+    const lines: string[] = [];
+    return { proc, exit, lines, stop: stopOnSignals(proc, exit, (line) => lines.push(line)) };
+  };
+
+  it.each(["SIGTERM", "SIGINT"])("stops on %s and ends the process 45 s later, whatever is still going", async (signal) => {
+    const t = setup();
+    t.proc.emit(signal);
+    expect(t.stop.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(44_999);
+    expect(t.exit).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(t.exit.mock.calls).toEqual([[0]]);
+  });
+
+  it("is not hurried or put off by a second signal", async () => {
+    const t = setup();
+    t.proc.emit("SIGTERM");
+    await vi.advanceTimersByTimeAsync(30_000);
+    t.proc.emit("SIGTERM");
+    t.proc.emit("SIGINT");
+    expect(t.exit).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect([t.exit.mock.calls.length, t.lines]).toEqual([1, ["SIGTERM: stopping"]]);
+  });
+});
+
 describe("the program", () => {
   const TOKEN = `tskr_${"b".repeat(43)}`;
-  function program(env: Record<string, string>) {
-    const child = spawn(process.execPath, [path.join(import.meta.dirname, "../src/main.ts")], { env: { PATH: process.env.PATH, ...env } });
+  function program(env: Record<string, string>, args: string[] = []) {
+    const child = spawn(process.execPath, [...args, path.join(import.meta.dirname, "../src/main.ts")], { env: { PATH: process.env.PATH, ...env } });
     let output = "";
     child.stdout.on("data", (d) => (output += d));
     child.stderr.on("data", (d) => (output += d));
@@ -121,6 +153,25 @@ describe("the program", () => {
     expect(await p.exit).toBe(1);
     expect(p.output()).toContain("ANTHROPIC_API_KEY");
     expect(p.output()).not.toContain(TOKEN);
+  });
+
+  it.each([
+    ["a thrown error", 'throw new TypeError(secret)', "TypeError"],
+    ["a rejected promise", 'Promise.reject(new RangeError(secret))', "RangeError"],
+    ["something that is no error", 'Promise.reject(secret)', "Error"],
+  ])("exits 1 on %s, naming it without its message", async (_, crash, name) => {
+    const t = await fakeTasky(() => ({ json: idle }));
+    // Loaded before the program: it fails once the program runs.
+    const preload = `const secret = "${TOKEN} https://user:hunter2@tasky.example"; setTimeout(() => { ${crash} }, 500);`;
+    const p = program({ TASKY_URL: t.url, RUNNER_TOKEN: TOKEN }, ["--import", `data:text/javascript,${encodeURIComponent(preload)}`]);
+    try {
+      expect(await p.exit).toBe(1);
+      expect(p.output()).toContain(`crashed: ${name}`);
+      expect(p.output()).not.toMatch(/tskr_|hunter2/);
+    } finally {
+      p.child.kill("SIGKILL");
+      await t.close();
+    }
   });
 
   it.each([
