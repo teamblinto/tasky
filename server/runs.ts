@@ -11,7 +11,9 @@
 // waits for the run while it holds nothing, and takes nothing after it.
 // Finishing, and what people do, takes the whole order: workspace, workflow,
 // task, run, then its requests and the notifications about them. Saving a
-// run's file takes workspace, task, run.
+// run's file takes workspace, task, run. A claim's note about the runner's
+// login is a transaction of its own that holds nothing else: it takes only the
+// workspace, through the notification's foreign key.
 import { randomBytes } from "node:crypto";
 import { and, asc, desc, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, lte, max, ne, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
@@ -20,14 +22,16 @@ import * as schema from "../db/schema.ts";
 import { createId, isValidId } from "../lib/ids.ts";
 import { isRichTextEmpty, markdownToHtml, richTextToPlain } from "../lib/richText.ts";
 import type { ClaimBody, ClaimReply, EventsBody, EventsReply, FinishBody, FinishReply, RunConfig, RunEvent, RunJob, RunState, TaskForRun, UsageWindow } from "../lib/runner.ts";
+import { formatDate } from "../lib/dateFormat.ts";
 import { personalOf } from "../lib/settings.ts";
 import { AI_NAME } from "../lib/taskDetail.ts";
 import { ACTIVE_STATES, addUsage, DEFAULT_LIMITS, DEFAULT_MODEL, MAX_CHANGES, nextStage, NO_USAGE, WORKFLOW_SCHEMAS, type AiRunner, type Decision, type RunEventsPage, type RunResult, type RunUsage, type RunView, type StageMode, type TaskRun } from "../lib/workflow.ts";
 import { projectStatuses, taskFromRow, withOutOfSprint, type Task } from "../lib/tasks.ts";
 import { cleanHtml } from "./comments.ts";
 import { publish, type Routed } from "./events.ts";
+import { logLine } from "./log.ts";
 import { defineMutation, type Emit, type Tx } from "./mutation.ts";
-import { readRequestNotes } from "./notify.ts";
+import { notifyRunner, readRequestNotes } from "./notify.ts";
 import { canRun, HttpError, loadAccessData, type MemberCtx, type RunAction } from "./policy.ts";
 import { requireRunner } from "./runnerAuth.ts";
 import { runnerConfigured } from "./runnerConfig.ts";
@@ -93,6 +97,72 @@ async function setRunnerState(next: (old: RunnerStatus | undefined) => StatusCha
   return set;
 }
 
+/** How long before the login ends its owners are told. */
+const LOGIN_NOTICE_MS = 7 * DAY;
+/** While there is something to say and the login stays the same, how often the owners are looked up again. */
+const NOTE_EVERY_MS = 60 * 60_000;
+const NOTE_RETRY_MS = 60_000;
+/** The login last looked at. Kept in memory: after a restart it is looked at again, and the dedupe keys keep that quiet. */
+let noted: { login: string; next: number } | null = null;
+/** For tests: what a restart of the app does. */
+export const resetLoginNotes = () => void (noted = null);
+
+/**
+ * Tells the owner of each workspace with a workflow that is on when the
+ * runner's login is lost, or ends within 7 days: when that changes, else once
+ * an hour, for a new day, owner or first workflow. Never fails the claim.
+ * Emits: inbox new to each owner who got a note.
+ */
+async function tellAboutLogin({ ok, endsAt }: ClaimBody["login"], now: Date): Promise<void> {
+  const left = endsAt ? Date.parse(endsAt) - now.getTime() : null;
+  // An end that passed says nothing: the runner reports a login that works.
+  if (ok && !(left !== null && left > 0 && left <= LOGIN_NOTICE_MS)) {
+    noted = null;
+    return;
+  }
+  // What the notes depend on: the day the login ends, and nothing about it once it is lost.
+  const login = ok ? new Date(endsAt!).toISOString().slice(0, 10) : "lost";
+  if (noted?.login === login && now.getTime() < noted.next) return;
+  // Before the work, so claims beside this one don't do it too.
+  const mine = (noted = { login, next: now.getTime() + NOTE_EVERY_MS });
+  const failedWith = (error: unknown) => {
+    mine.next = now.getTime() + NOTE_RETRY_MS;
+    logLine({ level: "error", msg: "runner note failed", error: (error as Error)?.name ?? "Error", code: (error as { cause?: { code?: string } })?.cause?.code ?? null });
+  };
+  try {
+    const w = schema.workspaces;
+    const m = schema.memberships;
+    const on = getDb()
+      .select({ id: p.projectId })
+      .from(p)
+      .innerJoin(schema.projects, and(eq(schema.projects.id, p.projectId), isNull(schema.projects.deletedAt)))
+      .where(and(eq(p.workspaceId, w.id), eq(p.enabled, true)));
+    const owners = await getDb()
+      .select({ workspaceId: w.id, ownerId: w.ownerId, timezone: w.timezone, profile: m.profile })
+      .from(w)
+      .innerJoin(m, and(eq(m.workspaceId, w.id), eq(m.userId, w.ownerId), eq(m.status, "active")))
+      .where(and(isNull(w.deletedAt), exists(on)));
+    for (const { workspaceId, ownerId, timezone, profile } of owners) {
+      try {
+        const today = todayIn(timezone, now);
+        const last = ok ? todayIn(timezone, new Date(endsAt!)) : null;
+        const text = last
+          ? `Claude's sign-in on the runner ends on ${formatDate(last, personalOf(profile), { today })}. Sign in again before then.`
+          : "Claude needs to be signed in again on the runner. Runs are waiting.";
+        const key = last ? `runner-login:${workspaceId}:${last}` : `runner-login-lost:${workspaceId}:${today}`;
+        const events: Routed[] = [];
+        await getDb().transaction((tx) => notifyRunner(tx, workspaceId, ownerId, text, key, (event, to) => void events.push({ event, to })));
+        if (events.length) publish(workspaceId, events, null);
+      } catch (error) {
+        // One workspace's trouble isn't the others'.
+        failedWith(error);
+      }
+    }
+  } catch (error) {
+    failedWith(error);
+  }
+}
+
 /** The runner's call for work: saves its report, and gives it the next run unless it can't take one. */
 export async function claimRun(body: ClaimBody, now = new Date()): Promise<ClaimReply> {
   const status = (await setRunnerState((old) => {
@@ -101,6 +171,8 @@ export async function claimRun(body: ClaimBody, now = new Date()): Promise<Claim
     const state = !body.login.ok ? "login" : resets.length ? "limit" : "ok";
     return { state, pausedUntil: state === "limit" ? new Date(Math.max(...resets)) : null, usage, lastSeen: now, version: body.version, login: body.login };
   }))!;
+  // Before a run is taken: nothing is held while this waits.
+  await tellAboutLogin(body.login, now);
   return {
     run: body.want > 0 && status.state === "ok" ? await nextRun(now) : null,
     pausedUntil: status.pausedUntil?.toISOString() ?? null,

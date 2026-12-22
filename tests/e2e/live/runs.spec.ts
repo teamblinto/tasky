@@ -4,9 +4,11 @@
 // approve after, In Progress doesn't), which is deleted at the end; that
 // cancels what is still running. View choices are put back.
 import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import pg from "pg";
 import { fakeRunner } from "../support/runner";
 
 const SLUG = "noor-studio";
+const WS = "noorstudio";
 const WEBSITE = "r4x8b3nf6a";
 const GUEST = "demo-ibrahim";
 
@@ -19,6 +21,12 @@ const STATUSES = [
   { id: "done", name: "Complete", color: "#22C55E", group: "closed", builtin: true, locked: true },
 ];
 const AI: Record<string, { approveAfter: boolean }> = { e2eplan: { approveAfter: true }, progress: { approveAfter: false }, review: { approveAfter: true } };
+
+function database() {
+  const url = process.env.E2E_DATABASE_URL || process.env.DATABASE_URL;
+  if (!url) throw new Error("set E2E_DATABASE_URL for the run panel E2E");
+  return new pg.Client({ connectionString: url });
+}
 
 async function mutate(page: Page, name: string, body: unknown) {
   const status = await page.evaluate(
@@ -612,4 +620,42 @@ test("a change that would cancel Claude's work asks first, also from Convert to 
   // A subtask has no panel.
   await expect(panel).toHaveCount(0);
   await expect.poll(async () => (await read(task.id)).parent).toBe(parent.id);
+});
+
+test("the owner is told in the Inbox when the runner's sign-in is lost", async ({ browser }, testInfo) => {
+  const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+  const { page, useWorkflow, runner } = await setup(browser, APP_URL);
+  await useWorkflow();
+  const note = "Claude needs to be signed in again on the runner. Runs are waiting.";
+  // At most one a day, and an earlier test or run may have made today's: straight
+  // from the database, since a deleted one still counts as sent.
+  const db = database();
+  await db.connect();
+  const forget = () => db.query("delete from notifications where workspace_id = $1 and kind = 'runner'", [WS]);
+  cleanups.push(async () => {
+    await forget();
+    await db.end();
+  });
+  await forget();
+  // A change of what the runner says is what makes Tasky look.
+  await runner.health(true);
+  cleanups.push(() => runner.health(true));
+  await runner.health(false);
+
+  await page.goto(`${APP_URL}/${SLUG}/inbox`);
+  const row = page.locator(".zt-inbox-note", { hasText: note });
+  await expect(row).toBeVisible();
+  await expect(row).toContainText("Tasky AI");
+  for (const [name, width, height] of [
+    ["runner-note-desktop.png", 1440, 900],
+    ["runner-note-phone.png", 390, 844],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    // All of the text, inside the row and the screen.
+    const message = row.getByText(note);
+    await expect(message).toBeInViewport({ ratio: 1 });
+    expect(await message.evaluate((el) => el.scrollWidth - el.clientWidth), name).toBeLessThanOrEqual(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), name).toBeLessThanOrEqual(width);
+    await page.screenshot({ path: testInfo.outputPath(name) });
+  }
 });
