@@ -1369,6 +1369,7 @@ Later messages: `answer` sends "Answers to your questions:" and the text, `chang
 **Changes**
 
 - `executeRun(job: RunJob, deps: RunDeps): Promise<void>`: prepare the folder (P2-14), start the session with a prompt stream that stays open until the result, turn messages into events, **stop the scope, and only then finish**. A `finally` stops the scope on every other way out. Tasky may start the next stage right after the finish, in the same folder.
+- Send a run's events in order, one `sendEvents` call at a time, and call `finish` only after the last one is answered. The client doesn't do this: events still on their way after a finish can be refused with 409 and lost.
 - Never start a job while a process of the same task still runs here. Wait for it to stop first. This also covers a cancelled run whose lease ran out while Tasky was deploying.
 - Send no event, not even a `note`, before Claude has accepted the first message (6.2). Until then only empty batches keep the lease.
 - Events: collect for 1 second or up to 64 events or 1 MiB. Send an empty batch after 5 seconds of silence. If 256 are waiting, stop reading from Claude until some are sent, and pause the timer for `stalled`. P2-15 replaces this rule with the file.

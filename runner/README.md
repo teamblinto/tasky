@@ -2,7 +2,7 @@
 
 A program that carries out Tasky's AI runs with Claude, on a server of its own. Tasky's image does not include it.
 
-It is not complete: today it checks its settings and reports to Tasky, and it claims no run.
+It is not complete: today it checks its settings and reports to Tasky, and it claims no run. Don't start it against a live Tasky yet: Tasky would show it as fine, though it takes no run.
 
 ## Requirements
 
@@ -31,6 +31,10 @@ It refuses to start when one of these is set, also to nothing:
 
 - `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY`: runs use the user's own Claude login only.
 - `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`, `DISABLE_GROWTHBOOK`: they break Remote Control.
+
+## Updating the Claude Agent SDK
+
+Dependabot leaves `@anthropic-ai/claude-agent-sdk` alone: its version is changed by hand. Set the exact version in `package.json`, check the peer versions it asks for, run `pnpm install`, then the tests, the type check and `pnpm audit --prod`. Before it goes to a server, try a run with it, Remote Control included.
 
 ## Test
 
