@@ -26,7 +26,7 @@ import { actorOf, loadTask, loadWorld, type World } from "./tasks.ts";
 const atProject = (projectId: string) => ({ places: [{ type: "project" as const, id: projectId }] });
 
 /** Comment HTML as stored: Markdown or HTML in, the allow-listed HTML out ("" when nothing visible is left). */
-const cleanHtml = (html: string) => {
+export const cleanHtml = (html: string) => {
   const out = sanitizeRichHtml(toRichHtml(html));
   return isRichTextEmpty(out) ? "" : out;
 };

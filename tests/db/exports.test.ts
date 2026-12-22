@@ -105,6 +105,21 @@ describe.skipIf(!hasDb)("Phase 15: export", () => {
       expect(await audits("export.download")).toHaveLength(1);
     });
 
+    it("names Claude for a comment an AI run wrote, and nobody for a former member's", async () => {
+      const [task] = await db().select().from(schema.tasks).where(and(eq(schema.tasks.projectId, WEBSITE), isNull(schema.tasks.deletedAt))).limit(1);
+      await db().insert(schema.aiRuns).values({ id: "csv-run", workspaceId: WS, projectId: WEBSITE, taskId: task.id, statusId: "progress", state: "succeeded", startedBy: OWNER });
+      const row = { workspaceId: WS, taskId: task.id };
+      await db().insert(schema.comments).values([
+        { ...row, id: "csv-1", html: "<p>The plan</p>", runId: "csv-run" },
+        { ...row, id: "csv-2", html: "<p>An old remark</p>" },
+        { ...row, id: "csv-3", html: "<p>A remark</p>", authorId: OWNER },
+      ]);
+      const { rows } = await buildExport((await membershipFor(OWNER, SLUG))!, [WEBSITE], ["comments"]);
+      const by = (text: string) => rows.comments.find((c) => c.text === text)?.person;
+      expect([by("The plan"), by("An old remark")]).toEqual(["Claude", ""]);
+      expect(by("A remark")).toMatch(/Omar/);
+    });
+
     it("drops projects the caller can't open; nothing left is a 403", async () => {
       const managerProjects = await projectsOf(MANAGER);
       const hidden = (await db().select({ id: schema.projects.id }).from(schema.projects).where(eq(schema.projects.workspaceId, WS))).map((p) => p.id).filter((id) => !managerProjects.includes(id));

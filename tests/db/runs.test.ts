@@ -1,7 +1,9 @@
 // When a task's AI run starts and stops (server/runState.ts), against real
 // Postgres: every path that changes a task's status, project or parent
 // (docs/ai-workflow-implementation-plan.md P1-9), two changes at once, who may
-// read a run and its events, and the `run-sweep` job.
+// read a run and its events, how a run ends and moves its task on (P2-4), and
+// the `run-sweep` job.
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { makeSignature } from "better-auth/crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -11,6 +13,8 @@ import * as schema from "@/db/schema";
 import { deleteWorkspace, insertRows } from "@/db/seed/db";
 import { SEED_WORKSPACE_ID as WS, seedToRows, type SeedFile } from "@/db/seed/mapping";
 import { createId } from "@/lib/ids";
+import type { FinishBody, UsageReport } from "@/lib/runner";
+import { BUILTIN_TEMPLATES } from "@/lib/statusEditor";
 import { DEFAULT_STATUSES } from "@/lib/tasks";
 import { ACTIVE_STATES } from "@/lib/workflow";
 import type { Routed } from "@/server/events";
@@ -34,10 +38,14 @@ const { executeMutation } = await import("@/server/mutation");
 const { membershipFor } = await import("@/server/policy");
 const { JOBS, runJob } = await import("@/server/jobs/runner");
 const { runRepeats } = await import("@/server/jobs/repeats");
+const { resetTokenLimits } = await import("@/server/apiTokens");
+const { claimRun, finishRun, requeueRuns, saveEvents } = await import("@/server/runs");
+const { sweepRuns } = await import("@/server/runState");
 const mutationRoute = await import("@/app/api/w/[ws]/m/[name]/route");
 const accountRoute = await import("@/app/api/m/[name]/route");
 const runRoute = await import("@/app/api/w/[ws]/runs/[id]/route");
 const runEventsRoute = await import("@/app/api/w/[ws]/runs/[id]/events/route");
+const finishRoute = await import("@/app/api/runner/runs/[id]/finish/route");
 
 const db = () => getDb();
 const SLUG = "noor-studio";
@@ -136,6 +144,13 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
     setPublisher(undefined);
     await closePool();
   });
+
+  /** Until `n` requests wait for a lock. */
+  const waiting = (n: number) =>
+    vi.waitFor(async () => {
+      const { rows } = await db().execute<{ n: number }>(sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`);
+      expect(rows[0].n).toBe(n);
+    }, { timeout: 10_000 });
 
   describe("every path", () => {
     it("1: a task created in an AI stage starts; in a manual one it doesn't", async () => {
@@ -369,12 +384,6 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
   });
 
   describe("two changes at once", () => {
-    /** Until `n` requests wait for a lock. */
-    const waiting = (n: number) =>
-      vi.waitFor(async () => {
-        const { rows } = await db().execute<{ n: number }>(sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`);
-        expect(rows[0].n).toBe(n);
-      }, { timeout: 10_000 });
     /** Starts `first` then `second` while `held` is locked, so they really overlap, `first` in front. */
     const overlap = (held: string, first: () => ReturnType<typeof call>, second: () => ReturnType<typeof call>) =>
       behind((tx) => tx.select({ id: schema.tasks.id }).from(schema.tasks).where(eq(schema.tasks.id, held)).for("no key update"), first, second);
@@ -655,6 +664,581 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
       const moved = (await get(MANAGER, id)).body.run;
       expect(moved).toMatchObject({ stage: "Build", model: "opus" });
       expect(moved).not.toHaveProperty("instruction");
+    });
+  });
+
+  describe("finishing a run", () => {
+    // To Do, Plan, In Progress, In Review, Blocked, Complete.
+    const LIST = BUILTIN_TEMPLATES.find((x) => x.name === "Workflow")!.statuses;
+    const PLANNING = LIST[1].id;
+    const MIN = 60_000;
+    type Stage = Partial<typeof schema.workflowStages.$inferInsert>;
+    const patchStage = (statusId: string, set: Stage) => db().update(schema.workflowStages).set(set).where(and(eq(schema.workflowStages.projectId, WEBSITE), eq(schema.workflowStages.statusId, statusId)));
+    beforeEach(async () => {
+      await db().update(schema.projects).set({ statuses: LIST }).where(eq(schema.projects.id, WEBSITE));
+      await db().delete(schema.workflowStages);
+      const mode = (id: string) => (id === "blocked" ? "off_path" : id === "todo" || id === "done" ? "manual" : "ai");
+      await db().insert(schema.workflowStages).values(LIST.map((s) => ({ projectId: WEBSITE, workspaceId: WS, statusId: s.id, mode: mode(s.id) })));
+    });
+
+    /** The task in a stage, with a run there that the runner has. */
+    async function leased(over: Partial<typeof schema.aiRuns.$inferInsert> = {}, { approveAfter = false, ...set }: Partial<typeof schema.tasks.$inferInsert> & { approveAfter?: boolean } = {}, taskId = PLAN) {
+      const statusId = over.statusId ?? PLANNING;
+      await db().update(schema.tasks).set({ status: statusId, ...set }).where(eq(schema.tasks.id, taskId));
+      const config = { stage: { id: statusId, name: "Stage" }, approveAfter };
+      return addRun(taskId, { statusId, startedBy: MEMBER, attempt: 1, leaseToken: "lease", leaseUntil: new Date(Date.now() + 10_000), startedAt: new Date(), config, ...over });
+    }
+    /** What a run is after S8. */
+    const requeued = { state: "queued", leaseUntil: null, waitReason: "retry", nextAt: new Date(0) };
+    const completed = (over: object = {}): FinishBody => ({ outcome: "completed", summary: "Secret **plan**", files: [], ...over });
+    const asks: FinishBody = { outcome: "needs_input", summary: "Secret work", questions: ["Which `colour`?", "How\nmany?"] };
+    const broke = (over: object = {}): FinishBody => ({ outcome: "failed", code: "network", message: "Secret error", retryable: true, ...over }) as FinishBody;
+    const usage: UsageReport = { sessionId: "s1", usd: 1, input: 10, output: 20, cacheRead: 30, cacheWrite: 40 };
+    const refused = (id: string, lease: string, body: FinishBody) => finishRun(id, lease, body).then((r) => r.state, (e: { status?: number; code?: string }) => [e.status, e.code]);
+    const LOST = [409, "lease_lost"];
+    const comments = (taskId = PLAN) => db().select().from(schema.comments).where(and(eq(schema.comments.taskId, taskId), sql`${schema.comments.runId} is not null`));
+    const history = (taskId = PLAN) => db().select().from(schema.activity).where(and(eq(schema.activity.taskId, taskId), sql`${schema.activity.runId} is not null`));
+    const byAi = () => db().select().from(schema.auditLog).where(and(eq(schema.auditLog.workspaceId, WS), eq(schema.auditLog.via, "ai")));
+    const requests = (runId: string) => db().select().from(schema.aiRunRequests).where(eq(schema.aiRunRequests.runId, runId));
+    const told = () => [...new Set(events.map((e) => `${e.event.type} ${e.event.id} ${e.event.op}`))].sort();
+    /** Everything a finish may write, to show that a repeat writes nothing. */
+    const everything = async (id: string) => ({ run: await run(id), task: await task(PLAN), runs: await runs(PLAN), comments: await comments(), history: await history(), audit: await byAi(), requests: await requests(id) });
+    const claim = async () => (await claimRun({ version: "1", want: 1, login: { ok: true, endsAt: null }, usage: null })).run;
+    /** In how many seconds the run is tried again. */
+    const dueIn = async (id: string) => Math.round(((await run(id)).nextAt.getTime() - Date.now()) / 1000);
+
+    describe("S13 and what comes next", () => {
+      it("saves the result, comments as Claude, and starts the next stage for the same person", async () => {
+        const id = await leased();
+        expect(await finishRun(id, "lease", completed({ usage, sessionId: "s1" }))).toEqual({ state: "succeeded" });
+        expect(await run(id)).toMatchObject({
+          state: "succeeded", finishedAt: expect.any(Date), leaseUntil: null, leaseToken: "lease", error: null, sessionId: "s1",
+          result: { summary: "Secret **plan**", files: [] }, usage: { total: { usd: 1, input: 10 }, last: usage },
+        });
+        expect(await comments()).toMatchObject([{ authorId: null, runId: id, workspaceId: WS, replyTo: null, html: "<p>Secret <strong>plan</strong></p>", text: expect.stringContaining("Secret plan") }]);
+        expect((await task(PLAN)).status).toBe("progress");
+        expect(await history()).toMatchObject([{ type: "status", from: PLANNING, to: "progress", actorId: null, runId: id }]);
+        expect(await byAi()).toMatchObject([{ actorId: null, action: "run.advance", targetType: "task", targetId: PLAN, details: { runId: id, from: PLANNING, to: "progress" } }]);
+        expect(await active(PLAN)).toMatchObject([{ statusId: "progress", state: "queued", startedBy: MEMBER, attempt: 0, sessionId: null }]);
+        expect(await requests(id)).toEqual([]);
+        expect(told()).toEqual([`comment ${PLAN} new`, `run ${id} upd`, `task ${PLAN} upd`]);
+        for (const e of events) expect(e.to).toEqual({ places: [{ type: "project", id: WEBSITE }] });
+        expect(JSON.stringify(events)).not.toContain("Secret");
+      });
+
+      it("skips Blocked: In Review goes to Complete, which starts nothing", async () => {
+        const id = await leased({ statusId: "review" });
+        expect(await finishRun(id, "lease", completed())).toEqual({ state: "succeeded" });
+        expect(await task(PLAN)).toMatchObject({ status: "done", completedAt: expect.any(String) });
+        expect(await runs(PLAN)).toEqual([["review", "succeeded"]]);
+      });
+
+      it.each(["copy", "reopen"])("runs the repeat rule on Complete (%s), as Claude, and starts nothing", async (mode) => {
+        await patchStage("todo", { mode: "ai" });
+        const id = await leased({ statusId: "review" }, { due: "2026-12-01", repeat: { every: 1, unit: "week", mode, when: "done", ends: "never", done: 0 } });
+        const before = await db().$count(schema.tasks);
+        await finishRun(id, "lease", completed());
+        expect(await db().$count(schema.tasks)).toBe(before + (mode === "copy" ? 1 : 0));
+        expect(await allRuns()).toHaveLength(1);
+        const lines = await db().select().from(schema.activity).where(eq(schema.activity.runId, id));
+        expect(lines.map((l) => l.type)).toEqual(expect.arrayContaining(["status", "repeat"]));
+        expect(lines.every((l) => l.actorId === null)).toBe(true);
+      });
+
+      it("waits for approval where the next stage asks for it before, and stops at a manual one", async () => {
+        await patchStage("progress", { approveBefore: true });
+        await finishRun(await leased(), "lease", completed());
+        const [next] = await active(PLAN);
+        expect(next).toMatchObject({ statusId: "progress", state: "awaiting_start", startedBy: MEMBER });
+        expect(await requests(next.id)).toMatchObject([{ kind: "start", state: "pending" }]);
+        await db().delete(schema.aiRuns);
+        await patchStage("progress", { mode: "manual" });
+        await finishRun(await leased(), "lease", completed());
+        expect((await task(PLAN)).status).toBe("progress");
+        expect(await active(PLAN)).toEqual([]);
+      });
+
+      it("leaves a task alone that someone moved meanwhile, backwards or on, but keeps the result", async () => {
+        for (const status of ["todo", "review"]) {
+          const id = await leased();
+          await db().update(schema.tasks).set({ status }).where(eq(schema.tasks.id, PLAN));
+          expect(await finishRun(id, "lease", completed())).toEqual({ state: "succeeded" });
+          expect((await run(id)).result).not.toBeNull();
+          expect((await task(PLAN)).status).toBe(status);
+        }
+        expect(await active(PLAN)).toEqual([]);
+        expect(await byAi()).toEqual([]);
+        expect(await history()).toEqual([]);
+        expect(await comments()).toHaveLength(2);
+      });
+
+      it("keeps only the files this run made, in order, once", async () => {
+        const id = await leased();
+        const other = await addRun(DEV, { state: "succeeded" });
+        const file = (over: Partial<typeof schema.files.$inferInsert>) => ({ id: createId(), workspaceId: WS, key: createId(), name: "plan.md", size: 1, mime: "text/plain", ownerType: "task" as const, ownerId: PLAN, runId: id, ...over });
+        const [a, b, gone, theirs, persons] = [file({}), file({}), file({ deletedAt: new Date() }), file({ runId: other }), file({ runId: null, uploadedBy: OWNER })];
+        await db().insert(schema.files).values([a, b, gone, theirs, persons]);
+        await finishRun(id, "lease", completed({ files: [b.id, theirs.id, a.id, gone.id, b.id, persons.id, "nope"] }));
+        expect((await run(id)).result).toMatchObject({ files: [b.id, a.id] });
+      });
+
+      it("writes no comment without anything to say", async () => {
+        await finishRun(await leased(), "lease", completed({ summary: " \n" }));
+        expect(await comments()).toEqual([]);
+        expect((await task(PLAN)).status).toBe("progress");
+      });
+    });
+
+    describe("S12: a person decides first", () => {
+      const waits = async (id: string) => {
+        expect(await finishRun(id, "lease", completed())).toEqual({ state: "awaiting_approval" });
+        expect(await run(id)).toMatchObject({ state: "awaiting_approval", result: { summary: "Secret **plan**", files: [] }, leaseUntil: null, leaseToken: "lease" });
+        expect(await requests(id)).toMatchObject([{ kind: "result", state: "pending", workspaceId: WS }]);
+        expect(await comments()).toMatchObject([{ authorId: null, runId: id }]);
+        expect((await task(PLAN)).status).toBe(PLANNING);
+        expect(await runs(PLAN)).toEqual([[PLANNING, "awaiting_approval"]]);
+        expect(told()).toEqual([`comment ${PLAN} new`, `run ${id} upd`, `task ${PLAN} upd`]);
+      };
+      it("with approval after the stage", async () => waits(await leased({}, { approveAfter: true })));
+      const member = (set: Partial<typeof schema.memberships.$inferInsert>) => db().update(schema.memberships).set(set).where(and(eq(schema.memberships.workspaceId, WS), eq(schema.memberships.userId, MEMBER)));
+      it.each<[string, () => Promise<unknown>]>([
+        ["was removed", () => db().delete(schema.memberships).where(and(eq(schema.memberships.workspaceId, WS), eq(schema.memberships.userId, MEMBER)))],
+        ["is a guest now", () => member({ role: "guest" })],
+        ["can't open the project any more", () => db().insert(schema.placeAccess).values({ workspaceId: WS, placeType: "project", placeId: WEBSITE, userId: MEMBER, kind: "revoke" })],
+        ["has no account any more", () => db().update(schema.aiRuns).set({ startedBy: null })],
+      ])("when the starter %s", async (_what, change) => {
+        const id = await leased();
+        await change();
+        await waits(id);
+      });
+      it("when the starter is a guest the project is shared with", async () => waits(await leased({ startedBy: GUEST })));
+    });
+
+    it("S10: asks, in a comment and in the request the answer goes to", async () => {
+      const id = await leased();
+      expect(await finishRun(id, "lease", { ...asks, usage })).toEqual({ state: "awaiting_input" });
+      expect(await run(id)).toMatchObject({ state: "awaiting_input", result: null, finishedAt: null, leaseUntil: null, leaseToken: "lease", usage: { total: { usd: 1 } } });
+      expect(await requests(id)).toMatchObject([{ kind: "input", state: "pending", payload: { questions: ["Which `colour`?", "How\nmany?"] } }]);
+      expect(await comments()).toMatchObject([{ authorId: null, runId: id, html: "<p>Secret work</p><ol><li>Which <code>colour</code>?</li><li>How many?</li></ol>" }]);
+      expect((await task(PLAN)).status).toBe(PLANNING);
+      expect(told()).toEqual([`comment ${PLAN} new`, `run ${id} upd`, `task ${PLAN} upd`]);
+    });
+
+    it("S10: shows the questions also after a code block that never ends", async () => {
+      await finishRun(await leased(), "lease", { outcome: "needs_input", summary: "```\ncode", questions: ["Go on?"] });
+      expect((await comments())[0].html).toBe("<pre>code</pre><ol><li>Go on?</li></ol>");
+    });
+
+    it("S10: leaves blank questions out, and asks something when nothing else was said", async () => {
+      const blank = ["", " \n", "\u200b", "```\n```"];
+      const ask = async (summary: string, questions: string[]) => {
+        await db().delete(schema.comments).where(eq(schema.comments.taskId, PLAN));
+        await db().delete(schema.aiRuns);
+        const id = await leased();
+        expect(await finishRun(id, "lease", { outcome: "needs_input", summary, questions })).toEqual({ state: "awaiting_input" });
+        return [(await requests(id))[0].payload, (await comments()).map((c) => c.html)];
+      };
+      expect(await ask("Look", [blank[0], "Which?", ...blank, "When?"])).toEqual([{ questions: ["Which?", "When?"] }, ["<p>Look</p><ol><li>Which?</li><li>When?</li></ol>"]]);
+      expect(await ask("Look", blank)).toEqual([{ questions: [] }, ["<p>Look</p>"]]);
+      expect(await ask(" ", blank)).toEqual([{ questions: ["Claude needs more information."] }, ["<ol><li>Claude needs more information.</li></ol>"]]);
+    });
+
+    it("stores a summary without its control characters", async () => {
+      await finishRun(await leased(), "lease", completed({ summary: "`code`" + " \u00010\u0001".repeat(20) }));
+      expect((await comments())[0].html).toBe(`<p><code>code</code>${" 0".repeat(20)}</p>`);
+    });
+
+    it("keeps nothing of Claude's text that a browser would run", async () => {
+      const bad = [
+        "<script>alert(1)</script>", "<img src=x onerror=alert(1)>", '<a href="javascript:alert(1)">a</a>', "[b](javascript:alert(1))", "[c](JaVaScRiPt:alert(1))", "[d](data:text/html,x)",
+        '[e](https://ok.test/"onmouseover="alert(1))', "![f](https://evil.test/pixel.png)", '<p onclick="alert(1)">g</p>', "[good](https://ok.test/)",
+      ];
+      // A summary of only the bad lines, one mixed with Markdown, and the questions.
+      await finishRun(await leased({}, { approveAfter: true }), "lease", completed({ summary: bad.join("\n") }));
+      await db().update(schema.aiRuns).set({ state: "succeeded" });
+      await finishRun(await leased(), "lease", { outcome: "needs_input", summary: `# Title\n\n- ${bad.join("\n- ")}`, questions: bad });
+      const made = await comments();
+      expect(made).toHaveLength(2);
+      for (const { html } of made) {
+        const tags = html.match(/<[^>]*>/g) ?? [];
+        expect(tags.filter((x) => /^<(script|img|iframe|style)/i.test(x))).toEqual([]);
+        for (const x of tags) {
+          expect(x).not.toMatch(/\son\w+\s*=/i);
+          expect(x).not.toMatch(/javascript:|data:/i);
+        }
+        expect(html).toContain('<a href="https://ok.test/" target="_blank" rel="noopener noreferrer">good</a>');
+        expect(html).toContain("&lt;script&gt;");
+      }
+    });
+
+    describe("S6, S7, S9: not done", () => {
+      it.each<[string, FinishBody, number, string | null]>([
+        ["waiting", { outcome: "waiting", resumesAt: new Date(Date.now() + 90 * MIN).toISOString() }, 90 * 60, "usage_limit"],
+        ["paused", { outcome: "paused" }, 0, null],
+        ["a login that failed", broke({ code: "login" }), 300, null],
+        ["a login that failed for good, by the runner's word", broke({ code: "login", retryable: false }), 300, null],
+      ])("S6: %s queues again and costs no attempt, however many there were", async (_what, body, seconds, wait) => {
+        const id = await leased({ attempt: 3 });
+        expect(await finishRun(id, "lease", { ...body, usage, sessionId: "s1" })).toEqual({ state: "queued" });
+        expect(await run(id)).toMatchObject({ state: "queued", attempt: 2, waitReason: wait, leaseToken: null, leaseUntil: null, error: null, finishedAt: null, sessionId: "s1", usage: { total: { usd: 1 } } });
+        expect(Math.abs((await dueIn(id)) - seconds)).toBeLessThan(30);
+        expect(await comments()).toEqual([]);
+        expect(told()).toEqual([`run ${id} upd`, `task ${PLAN} upd`]);
+        expect(await refused(id, "lease", body)).toEqual(LOST);
+      });
+
+      it.each([-90 * MIN, 0, MIN / 2])("S6: a limit that lifts in %i ms is waited for at least a minute", async (ms) => {
+        const id = await leased();
+        expect(await finishRun(id, "lease", { outcome: "waiting", resumesAt: new Date(Date.now() + ms).toISOString() })).toEqual({ state: "queued" });
+        expect(Math.abs((await dueIn(id)) - 60)).toBeLessThan(15);
+        expect(await claim()).toBeNull();
+      });
+
+      it.each([[1, 60], [2, 120]])("S7: attempt %i that may be repeated is, after %i seconds", async (attempt, seconds) => {
+        const id = await leased({ attempt });
+        expect(await finishRun(id, "lease", broke())).toEqual({ state: "queued" });
+        expect(await run(id)).toMatchObject({ state: "queued", attempt, waitReason: "retry", leaseToken: null, leaseUntil: null, error: null, finishedAt: null });
+        expect(Math.abs((await dueIn(id)) - seconds)).toBeLessThan(15);
+        expect(told()).toEqual([`run ${id} upd`, `task ${PLAN} upd`]);
+        expect(await refused(id, "lease", broke())).toEqual(LOST);
+      });
+
+      it.each([["the third attempt", 3, true], ["an error that would come back", 1, false]])("S9: %s fails the run", async (_what, attempt, retryable) => {
+        const id = await leased({ attempt });
+        expect(await finishRun(id, "lease", { ...broke({ retryable }), usage })).toEqual({ state: "failed" });
+        expect(await run(id)).toMatchObject({ state: "failed", attempt, error: { code: "network", message: "Secret error", retryable }, finishedAt: expect.any(Date), leaseUntil: null, leaseToken: "lease", usage: { total: { usd: 1 } } });
+        expect((await task(PLAN)).status).toBe(PLANNING);
+        expect(await comments()).toEqual([]);
+        expect(told()).toEqual([`run ${id} upd`, `task ${PLAN} upd`]);
+      });
+    });
+
+    describe("once", () => {
+      it.each<[string, FinishBody, string, boolean]>([
+        ["S9", broke({ retryable: false }), "failed", false],
+        ["S10", asks, "awaiting_input", false],
+        ["S12", completed(), "awaiting_approval", true],
+        ["S13", completed(), "succeeded", false],
+      ])("%s: a second finish gets the same answer and changes nothing", async (_what, body, state, approveAfter) => {
+        const id = await leased({}, { approveAfter });
+        expect(await finishRun(id, "lease", { ...body, usage })).toEqual({ state });
+        const after = await everything(id);
+        events.length = 0;
+        for (const again of [{ ...body, usage }, completed({ summary: "Other", usage: { ...usage, sessionId: "s2" } }), broke(), { outcome: "canceled" } as FinishBody]) expect(await finishRun(id, "lease", again)).toEqual({ state });
+        expect(await everything(id)).toEqual(after);
+        expect(events).toEqual([]);
+      });
+
+      it("refuses another lease and an unknown run, and saves nothing", async () => {
+        const id = await leased();
+        const before = await everything(id);
+        for (const lease of ["", "other"]) expect(await refused(id, lease, completed())).toEqual(LOST);
+        expect(await refused(createId(), "lease", completed())).toEqual([404, "not_found"]);
+        expect(await everything(id)).toEqual(before);
+        expect(events).toEqual([]);
+      });
+
+      it("S8b: takes the finish of a run that was only requeued, once", async () => {
+        const id = await leased({ leaseUntil: new Date(0) });
+        await requeueRuns(WS, new Date(), 90);
+        expect(await run(id)).toMatchObject({ state: "queued", waitReason: "retry" });
+        for (let i = 0; i < 2; i++) expect(await finishRun(id, "lease", completed())).toEqual({ state: "succeeded" });
+        expect(await run(id)).toMatchObject({ attempt: 1, waitReason: null, leaseUntil: null });
+        expect(await comments()).toHaveLength(1);
+        expect(await runs(PLAN)).toEqual([[PLANNING, "succeeded"], ["progress", "queued"]]);
+      });
+
+      it("S8b: a paused or failed finish of a requeued run counts as usual", async () => {
+        const id = await leased(requeued);
+        expect(await finishRun(id, "lease", broke())).toEqual({ state: "queued" });
+        expect(await run(id)).toMatchObject({ attempt: 1, waitReason: "retry", leaseToken: null });
+      });
+
+      it("S8b: refuses it once the run was claimed again", async () => {
+        const id = await leased(requeued);
+        expect((await claim())?.id).toBe(id);
+        expect(await refused(id, "lease", completed())).toEqual(LOST);
+        expect(await run(id)).toMatchObject({ state: "running", attempt: 2 });
+        expect(await comments()).toEqual([]);
+      });
+
+      it("ends the lease of a run that was cancelled meanwhile, and keeps its usage but not its result", async () => {
+        const id = await leased();
+        await setStatus(PLAN, "todo");
+        for (let i = 0; i < 2; i++) expect(await finishRun(id, "lease", completed({ usage }))).toEqual({ state: "canceled" });
+        expect(await run(id)).toMatchObject({ state: "canceled", leaseUntil: null, leaseToken: "lease", result: null, error: null, usage: { total: { usd: 1 } } });
+        expect(await comments()).toEqual([]);
+        expect((await task(PLAN)).status).toBe("todo");
+      });
+
+      it("changes nothing of a run that was given up at its third lost lease", async () => {
+        const id = await leased({ attempt: 3, leaseUntil: new Date(0) });
+        await requeueRuns(WS, new Date(), 90);
+        const before = await everything(id);
+        expect(await finishRun(id, "lease", completed())).toEqual({ state: "failed" });
+        expect(await everything(id)).toEqual(before);
+      });
+
+      it("ends a run the runner stopped although nobody cancelled it", async () => {
+        const id = await leased();
+        expect(await finishRun(id, "lease", { outcome: "canceled" })).toEqual({ state: "canceled" });
+        expect(await run(id)).toMatchObject({ state: "canceled", finishedAt: expect.any(Date), leaseUntil: null, leaseToken: "lease", error: { code: "claude_error", message: "The runner stopped this run.", retryable: true } });
+        expect(told()).toEqual([`run ${id} upd`, `task ${PLAN} upd`]);
+      });
+    });
+
+    describe("beside other changes", () => {
+      /** Holds a lock while `first` runs into it and `second` waits too, then lets both go on. */
+      async function inTurn<A, B>(hold: (tx: Tx) => Promise<unknown>, first: () => Promise<A>, second: () => Promise<B>, waits = true): Promise<[A, B]> {
+        let a: Promise<A> | undefined;
+        let b: Promise<B> | undefined;
+        await db().transaction(async (tx) => {
+          await hold(tx);
+          a = first();
+          await waiting(1);
+          b = second();
+          if (waits) await waiting(2);
+          else await b;
+        });
+        return Promise.all([a!, b!]);
+      }
+      /** A finish stops here with everything written but the next run; so does a change that writes an audit row. */
+      const atAudit = (tx: Tx) => tx.execute(sql`lock table audit_log in share mode`);
+      /** A change that cancels the run stops here, with all its other locks. */
+      const atRun = (tx: Tx) => tx.select({ id: schema.aiRuns.id }).from(schema.aiRuns).for("no key update");
+
+      it.each<[string, FinishBody, string, number]>([
+        ["S13", completed(), "succeeded", 1],
+        ["S10", asks, "awaiting_input", 1],
+      ])("%s: two finishes at the same moment give one result", async (_what, body, state, said) => {
+        const id = await leased();
+        const finish = () => finishRun(id, "lease", { ...body, usage });
+        expect(await inTurn(atRun, finish, finish)).toEqual([{ state }, { state }]);
+        expect(await comments()).toHaveLength(said);
+        expect((await run(id)).usage).toMatchObject({ total: { usd: 1 } });
+        const advanced = state === "succeeded" ? 1 : 0;
+        expect([(await history()).length, (await byAi()).length, (await allRuns()).length - 1, (await requests(id)).length]).toEqual([advanced, advanced, advanced, 1 - advanced]);
+      });
+
+      it("S7: of two at the same moment the second is refused", async () => {
+        const id = await leased();
+        const finish = () => refused(id, "lease", broke());
+        expect(await inTurn(atRun, finish, finish)).toEqual(["queued", LOST]);
+        expect((await run(id)).attempt).toBe(1);
+      });
+
+      it("S8b: a claim passes over the run while its old runner finishes it", async () => {
+        const id = await leased(requeued);
+        const [reply, job] = await inTurn(atAudit, () => finishRun(id, "lease", completed()), claim, false);
+        expect([reply, job]).toEqual([{ state: "succeeded" }, null]);
+        expect(await claim()).toMatchObject({ taskId: PLAN, attempt: 1, config: { stage: { id: "progress" } } });
+      });
+
+      it("S8b: the finish waits for a claim that has the run, then is refused", async () => {
+        const id = await leased(requeued);
+        const [job, reply] = await inTurn((tx) => tx.execute(sql`lock table ai_run_events in access exclusive mode`), claim, () => refused(id, "lease", completed()));
+        expect([job?.id, reply]).toEqual([id, LOST]);
+        expect(await comments()).toEqual([]);
+      });
+
+      it("both jobs leave a run that is being finished", async () => {
+        const id = await leased({ leaseUntil: new Date(0) });
+        await inTurn(atAudit, () => finishRun(id, "lease", completed()), () => requeueRuns(WS, new Date(), 90), false);
+        expect(await runs(PLAN)).toEqual([[PLANNING, "succeeded"], ["progress", "queued"]]);
+        await db().delete(schema.aiRuns);
+        // It doesn't fit its task any more, so the sweep wants it too.
+        const stale = await leased();
+        await db().update(schema.tasks).set({ status: "todo" }).where(eq(schema.tasks.id, PLAN));
+        expect(await inTurn(atRun, () => finishRun(stale, "lease", completed()), () => sweepRuns(WS))).toEqual([{ state: "succeeded" }, { canceled: 0 }]);
+      });
+
+      // Every kind of change that takes the run or its stage away, as the owner.
+      const stages = (over: Record<string, string> = {}) => LIST.map((s) => ({ statusId: s.id, mode: over[s.id] ?? (s.id === "blocked" ? "off_path" : s.id === "todo" || s.id === "done" ? "manual" : "ai"), instruction: "", approveBefore: false, approveAfter: false, model: null, limits: {} }));
+      const changes: [string, string, () => unknown][] = [
+        ["a person moving the task on", "task.update", () => ({ id: PLAN, patch: { status: "review" } })],
+        ["a person completing it", "task.update", () => ({ id: PLAN, patch: { status: "done" } })],
+        ["a move to another project", "task.move", () => ({ id: PLAN, projectId: STORE })],
+        ["it becoming a subtask", "task.setParent", () => ({ id: PLAN, parent: DEV })],
+        ["its deletion", "task.delete", () => ({ id: PLAN })],
+        ["a workflow save that makes the stages manual", "workflow.save", () => saveBody({ statuses: LIST, stages: stages({ [PLANNING]: "manual", progress: "manual" }) })],
+        ["the workflow turned off", "workflow.save", () => saveBody({ enabled: false, statuses: LIST, stages: stages() })],
+        ["the statuses leaving the list", "statuses.set", () => ({ placeType: "project", placeId: WEBSITE, statuses: LIST.filter((s) => s.id !== PLANNING && s.id !== "progress") })],
+        ["the project's deletion", "project.delete", () => ({ id: WEBSITE })],
+        ["the workspace's deletion", "workspace.delete", () => ({ confirm: SLUG })],
+      ];
+      it.each(changes)("%s waits for the finish, then cancels the next run", async (_what, name, body) => {
+        const id = await leased();
+        const [reply, res] = await inTurn(atAudit, () => finishRun(id, "lease", completed()), () => call(OWNER, name, body()));
+        expect([reply, res.status]).toEqual([{ state: "succeeded" }, 200]);
+        expect((await runs(PLAN)).slice(0, 2)).toEqual([[PLANNING, "succeeded"], ["progress", "canceled"]]);
+        expect((await active()).map((r) => r.statusId)).toEqual(body && (body() as { patch?: { status: string } }).patch?.status === "review" ? ["review"] : []);
+        expect(await comments()).toHaveLength(1);
+      });
+
+      it.each(changes)("the finish waits for %s, then says the run is cancelled", async (_what, name, body) => {
+        const id = await leased();
+        const [res, reply] = await inTurn(atRun, () => call(OWNER, name, body()), () => finishRun(id, "lease", completed({ usage })));
+        expect([res.status, reply]).toEqual([200, { state: "canceled" }]);
+        expect(await run(id)).toMatchObject({ state: "canceled", leaseUntil: null, result: null, usage: { total: { usd: 1 } } });
+        expect(await comments()).toEqual([]);
+        expect(await byAi()).toEqual([]);
+        // Only a person's move on starts the next one.
+        expect((await active()).map((r) => [r.statusId, r.startedBy])).toEqual((body() as { patch?: { status: string } }).patch?.status === "review" ? [["review", OWNER]] : []);
+      });
+
+      it("the workspace's deletion waits for a finish that has the run but wrote nothing yet", async () => {
+        const id = await leased();
+        // Stopped where it reads who may continue. Its comment and audit row still need the workspace.
+        const reading = (tx: Tx) => tx.execute(sql`lock table sprints in access exclusive mode`);
+        const [reply, res] = await inTurn(reading, () => finishRun(id, "lease", completed()), () => call(OWNER, "workspace.delete", { confirm: SLUG }));
+        expect([reply, res.status]).toEqual([{ state: "succeeded" }, 200]);
+        expect(await active()).toEqual([]);
+      });
+
+      it("advances in the project the task turns out to be in once it has the task", async () => {
+        const id = await leased();
+        await workflow(STORE, { [PLANNING]: "ai", progress: "ai" });
+        await db().insert(schema.workflowStages).values({ projectId: STORE, workspaceId: WS, statusId: PLANNING, mode: "ai" });
+        await db().update(schema.projects).set({ statuses: LIST }).where(eq(schema.projects.id, STORE));
+        let finishing: ReturnType<typeof finishRun> | undefined;
+        await db().transaction(async (tx) => {
+          // By hand: task.move would cancel the run.
+          await tx.update(schema.tasks).set({ projectId: STORE }).where(eq(schema.tasks.id, PLAN));
+          await tx.update(schema.aiRuns).set({ projectId: STORE }).where(eq(schema.aiRuns.id, id));
+          finishing = finishRun(id, "lease", completed());
+          await waiting(1);
+        });
+        expect(await finishing).toEqual({ state: "succeeded" });
+        expect(await active(PLAN)).toMatchObject([{ projectId: STORE, statusId: "progress", state: "queued" }]);
+        for (const e of events) expect(e.to).toEqual({ places: [{ type: "project", id: STORE }] });
+      });
+
+      it("goes again after a deadlock with a sprint change, and saves once", async () => {
+        const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+        await db().update(schema.sprints).set({ status: "planned" }).where(eq(schema.sprints.workspaceId, WS));
+        const sprint = createId();
+        await db().insert(schema.sprints).values({ id: sprint, workspaceId: WS, name: "Now", status: "active", start: day(-7), end: day(7) });
+        const id = await leased({}, { sprintId: null, outOfSprint: null, start: day(0), due: day(1) });
+        let finishing: ReturnType<typeof finishRun> | undefined;
+        await db().transaction(async (tx) => {
+          // The finish looks for the deadlock first, so it is the one that is ended.
+          await tx.execute(sql`set local deadlock_timeout = '20s'`);
+          await tx.select().from(schema.sprints).where(eq(schema.sprints.id, sprint)).for("update");
+          finishing = finishRun(id, "lease", completed({ usage }));
+          finishing.catch(() => undefined);
+          await waiting(1);
+          await tx.update(schema.tasks).set({ name: "In the sprint change" }).where(eq(schema.tasks.id, PLAN));
+        });
+        expect(await finishing).toEqual({ state: "succeeded" });
+        expect(await task(PLAN)).toMatchObject({ name: "In the sprint change", status: "progress", outOfSprint: sprint });
+        expect([(await comments()).length, (await history()).length, (await active(PLAN)).length]).toEqual([1, 1, 1]);
+        expect(events.filter((e) => e.event.type === "comment")).toHaveLength(1);
+      }, 15_000);
+
+      it("gives up after three tries, with nothing saved", async () => {
+        const id = await leased();
+        const before = await everything(id);
+        // Fails as a deadlock does, and counts how often (a sequence keeps its count).
+        await db().execute(sql`create sequence runs_test_tries`);
+        await db().execute(sql`create function runs_test_fail() returns trigger language plpgsql as $$ begin perform nextval('runs_test_tries'); raise exception 'test' using errcode = '40P01'; end $$`);
+        await db().execute(sql`create trigger runs_test_fail before insert on comments for each row execute function runs_test_fail()`);
+        try {
+          await expect(finishRun(id, "lease", completed())).rejects.toMatchObject({ cause: { code: "40P01" } });
+          expect((await db().execute<{ n: number }>(sql`select last_value::int as n from runs_test_tries`)).rows[0].n).toBe(3);
+        } finally {
+          await db().execute(sql`drop trigger runs_test_fail on comments`);
+          await db().execute(sql`drop function runs_test_fail()`);
+          await db().execute(sql`drop sequence runs_test_tries`);
+        }
+        expect(await everything(id)).toEqual(before);
+        expect(events).toEqual([]);
+      });
+
+      it("finishes, batches, claims, task changes, saves and the jobs at once: nothing fails but a lost lease", async () => {
+        const tasks = [PLAN, DEV];
+        for (const id of tasks) await db().update(schema.tasks).set({ parentId: null }).where(eq(schema.tasks.id, id));
+        const fine = (p: Promise<unknown>) => p.catch((e: { code?: string }) => expect(e.code).toBe("lease_lost"));
+        for (let round = 0; round < 6; round++) {
+          const ids: string[] = [];
+          await db().delete(schema.aiRuns);
+          for (const id of tasks) ids.push(await leased(round % 2 ? requeued : {}, {}, id));
+          const before = await db().$count(schema.comments);
+          const all = await Promise.all([
+            ...ids.flatMap((id) => [1, 2].map(() => fine(finishRun(id, "lease", completed())))),
+            ...ids.map((id) => fine(saveEvents(id, "lease", { events: [{ seq: 1, kind: "message", payload: { text: "x" } }] }))),
+            ...tasks.map((id) => call(OWNER, "task.update", { id, patch: { status: round % 3 ? "review" : "todo" } }).then((r) => expect(r.status).toBe(200))),
+            call(OWNER, "workflow.save", saveBody({ statuses: LIST, stages: stages() })).then((r) => expect(r.status).toBe(200)),
+            claim(),
+            sweepRuns(WS),
+            requeueRuns(WS, new Date(Date.now() + 5 * MIN), 90),
+          ]);
+          expect(all.length).toBeGreaterThan(0);
+          for (const id of tasks) expect((await active(id)).length).toBeLessThanOrEqual(1);
+          const done = await db().$count(schema.aiRuns, and(inArray(schema.aiRuns.id, ids), eq(schema.aiRuns.state, "succeeded")));
+          expect((await db().$count(schema.comments)) - before).toBe(done);
+        }
+      });
+    });
+
+    describe("POST /api/runner/runs/:id/finish", () => {
+      const token = `tskr_${"x".repeat(43)}`;
+      beforeEach(() => {
+        process.env.RUNNER_TOKEN_HASH = createHash("sha256").update(token).digest("hex");
+        resetTokenLimits();
+      });
+      const auth = { authorization: `Bearer ${token}`, "x-lease-token": "lease" };
+      const send = async (id: string, body: unknown, headers: Record<string, string> = auth) => {
+        const res = await finishRoute.POST(new Request(`${ORIGIN}/api/runner/runs/${id}/finish`, { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) }), { params: Promise.resolve({ id }) });
+        return { status: res.status, cache: res.headers.get("cache-control"), body: (await res.json()) as unknown };
+      };
+
+      it("answers the runner that holds the lease only", async () => {
+        const id = await leased();
+        expect(await send(id, completed(), { "x-lease-token": "lease" })).toMatchObject({ status: 401, body: { error: "invalid_token" } });
+        expect(await send(id, completed(), { cookie: cookies[OWNER], "x-lease-token": "lease" })).toMatchObject({ status: 401 });
+        for (const headers of [{ authorization: auth.authorization }, { ...auth, "x-lease-token": "other" }]) expect(await send(id, completed(), headers as Record<string, string>)).toMatchObject({ status: 409, body: { error: "lease_lost" } });
+        for (const unknown of [createId(), "a\0b"]) expect(await send(unknown, completed())).toMatchObject({ status: 404, body: { error: "not_found" } });
+        expect(await run(id)).toMatchObject({ state: "running" });
+        expect(await send(id, completed())).toEqual({ status: 200, cache: "private, no-store", body: { state: "succeeded" } });
+        delete process.env.RUNNER_TOKEN_HASH;
+        expect((await send(id, completed())).status).toBe(404);
+      });
+
+      it("answers 400 to a body that doesn't match or is over 1 MiB, and saves nothing of it", async () => {
+        const id = await leased();
+        const sized = (bytes: number) => JSON.stringify(completed({ summary: "" })).replace('""', `"${"x".repeat(bytes - JSON.stringify(completed({ summary: "" })).length)}"`);
+        expect(sized(1024 * 1024)).toHaveLength(1024 * 1024);
+        for (const body of ["{", "null", { outcome: "nope" }, { ...completed(), extra: 1 }, { outcome: "needs_input", summary: "", questions: [] }, sized(1024 * 1024 + 1)]) expect(await send(id, body)).toMatchObject({ status: 400, body: { error: "invalid" } });
+        expect(await run(id)).toMatchObject({ state: "running" });
+        // The cap cuts the text afterwards; NUL is dropped.
+        expect((await send(id, sized(1024 * 1024))).status).toBe(200);
+        expect(((await run(id)).result as { summary: string }).summary).toHaveLength(20_000);
+        await db().delete(schema.aiRuns);
+        const nul = await leased();
+        expect((await send(nul, { ...asks, summary: "a\0b", questions: ["c\0d"] })).status).toBe(200);
+        expect((await requests(nul))[0].payload).toEqual({ questions: ["cd"] });
+      });
+
+      it("logs ids and the state, neither text nor lease, also when it fails", async () => {
+        const lines: string[] = [];
+        for (const level of ["log", "info", "warn", "error"] as const) vi.spyOn(console, level).mockImplementation((...args) => void lines.push(args.map(String).join(" ")));
+        const headers = { ...auth, "x-lease-token": "private-lease" };
+        const id = await leased({ leaseToken: "private-lease" });
+        await db().execute(sql`alter table comments add constraint runs_test_fail check (run_id is null) not valid`);
+        try {
+          expect(await send(id, completed(), headers)).toMatchObject({ status: 500, body: { error: "server_error" } });
+        } finally {
+          await db().execute(sql`alter table comments drop constraint runs_test_fail`);
+        }
+        // Nothing of the failed one stays, so the runner can send it again.
+        expect(await run(id)).toMatchObject({ state: "running", result: null });
+        expect((await send(id, completed(), headers)).status).toBe(200);
+        vi.restoreAllMocks();
+        expect(lines.join("\n")).toContain("23514");
+        expect(lines.join("\n")).toContain('"succeeded"');
+        expect(lines.join("\n")).toContain(id);
+        expect(lines.join("\n")).not.toMatch(/secret|private-lease/i);
+      });
     });
   });
 

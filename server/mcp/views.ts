@@ -7,6 +7,7 @@ import type { TimeEntry } from "../../lib/timeEntries.ts";
 import type { Sprint } from "../../lib/sprints.ts";
 import type { NoteView } from "../../lib/notes.ts";
 import { richTextToPlain } from "../../lib/richText.ts";
+import { AI_NAME, type DetailRun } from "../../lib/taskDetail.ts";
 import { statusesOf } from "./find.ts";
 import type { Workspace } from "./tool.ts";
 
@@ -18,6 +19,8 @@ export function compact<T extends Record<string, unknown>>(o: T): Partial<T> {
 export const iso = (ms: number | null | undefined) => (ms ? new Date(ms).toISOString() : undefined);
 const named = (rows: readonly { id: string; name: string }[], id: string | null | undefined, gone: string) => (id ? { id, name: rows.find((r) => r.id === id)?.name ?? gone } : undefined);
 export const person = (s: Snapshot, id: string | null | undefined) => named(s.people, id, "Former or hidden member");
+/** Who made something: Claude, for whoever started its run, or a person. */
+export const maker = (s: Snapshot, id: string | null | undefined, run?: DetailRun) => (run && !id ? compact({ name: AI_NAME, started_by: person(s, run.startedBy) }) : person(s, id));
 export const project = (s: Snapshot, id: string | null | undefined) => named(s.projects, id, "Unknown project");
 
 export function taskView(ws: Workspace, s: Snapshot, t: Task) {

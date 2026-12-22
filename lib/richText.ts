@@ -91,13 +91,14 @@ export function sanitizeRichHtml(html: unknown): string {
 /** Inline Markdown: `code`, [text](url), bare URLs, **bold**, ~~strike~~, *italic*. */
 function renderInlineMarkdown(text: string): string {
   // Code spans and links are replaced by \u0001n\u0001 placeholders first, so
-  // the emphasis rules can't reach inside them.
+  // the emphasis rules can't reach inside them. That character is removed from
+  // the text itself, so every placeholder is one of ours.
   const held: string[] = [];
   const hold = (html: string) => {
     held.push(html);
     return `\u0001${held.length - 1}\u0001`;
   };
-  let out = String(text).replace(
+  let out = String(text).replace(/\u0001/g, "").replace(
     /`([^`]+)`|\[([^\]]+)\]\(((?:[^\s()]|\([^\s()]*\))+)\)/g,
     (_m, code: string | undefined, label: string, href: string) =>
       code != null

@@ -80,6 +80,12 @@ describe("the runner API's bodies", () => {
     expect(message("x".repeat(1_999) + "😀")).toMatchObject({ message: "x".repeat(1_999) });
   });
 
+  it("removes control characters from a text, except tab and newline", () => {
+    const all = Array.from({ length: 32 }, (_, i) => String.fromCharCode(i)).join("") + "\x7f\x85";
+    expect(finishBody.parse({ outcome: "needs_input", summary: `a${all}b`, questions: [`c${all}d`] })).toMatchObject({ summary: "a\t\nb", questions: ["c\t\nd"] });
+    expect(eventsBody.parse({ events: [{ seq: 1, kind: "message", payload: { text: `a\r\n\tb${all}` } }] }).events[0].payload).toEqual({ text: "a\n\tb\t\n" });
+  });
+
   it.each<[string, object]>([
     ["another outcome's field", { outcome: "paused", summary: "x" }],
     ["no questions", { outcome: "needs_input", summary: "", questions: [] }],

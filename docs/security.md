@@ -603,10 +603,12 @@ The plan: [ai-workflow-implementation-plan.md](ai-workflow-implementation-plan.m
 - **One switch.** Without a hash in `RUNNER_TOKEN_HASH`, no run is created and the runner's routes answer 404.
 - **The runner's own credential.** The routes under `/api/runner/` accept `Authorization: Bearer tskr_…` (32 random bytes) and nothing else: no session cookie and no API token (`requireRunner`, `server/runnerAuth.ts`). The token is accepted nowhere else.
 - **Stored as hashes.** Tasky keeps one or two SHA-256 hashes and compares them in constant time. Two let the token change without a gap.
-- **Limits.** 600 calls a minute. Bodies are checked by strict schemas (`lib/runner.ts`), and reading stops at 256 KiB for a claim and 1 MiB for events.
+- **Limits.** 600 calls a minute. Bodies are checked by strict schemas (`lib/runner.ts`), and reading stops at 256 KiB for a claim and 1 MiB for events and a finish.
 - **One run at a time per lease.** A claimed run gets a random token for that run, valid for 60 seconds at a time (`server/runs.ts`). The next claim replaces it. Calls about a run send it as `x-lease-token`; any other value gets 409 and changes nothing.
 - **What a run did** may quote the task and its files. It is kept for 30 days, read only by members and above of the task's current project, and never sent in a live event. The link to the Claude app is saved only when it is on `https://claude.ai/`.
-- **Logs.** `tskr_` tokens are redacted like other tokens (§8.12). The claim's answer holds the lease and the project's instructions, so only the run's id is logged, and of an error only its name and code. Event texts and the lease are never logged either.
+- **What Claude writes** is untrusted. Its summary and questions become a comment through the same sanitiser as a person's (§6.6). Only files the run itself made can be part of its result.
+- **Whose rights it uses.** A finished run moves its task on only while the person who started it is a member or above who can open the project. Otherwise a person decides. These changes have no actor, a `run_id`, and an audit row with `via = 'ai'`.
+- **Logs.** `tskr_` tokens are redacted like other tokens (§8.12). The claim's answer holds the lease and the project's instructions, so only the run's id is logged, and of an error only its name and code. Event texts, results and the lease are never logged either.
 
 ---
 
