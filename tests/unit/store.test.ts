@@ -1,8 +1,8 @@
 // The client store (R1): optimistic apply, rollback on failure with
 // Retry/Discard, pending changes re-applied over a new snapshot, and the
 // R3 id conflict (409 → regenerate the id, retry once).
-import { describe, expect, it, vi } from "vitest";
-import { Store, type Mutation, type SendResult, type Transport } from "@/lib/store";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { httpTransport, Store, type Mutation, type SendResult, type Transport } from "@/lib/store";
 
 type S = { names: Record<string, string> };
 type Call = { name: string; args: Record<string, unknown>; resolve: (r: SendResult) => void };
@@ -284,6 +284,56 @@ describe("Store: back online", () => {
     await tick();
     expect(done).toBe(true);
   });
+
+  const lost = { ok: false, status: 0, error: "network" } as const;
+  const neverLeft = { ok: false, status: 0, error: "offline" } as const;
+  const create = { name: "task.create", args: { id: "n" }, apply: (x: S) => x };
+
+  it("sends a change made while offline once when back, a create too", async () => {
+    const t = manualTransport();
+    const store = new Store<S, object>({ names: {} }, {}, t.send);
+    const made = store.mutate(create);
+    t.calls[0].resolve(neverLeft);
+    await made;
+    const back = store.reconnected([0]);
+    t.calls[1].resolve({ ok: true, result: null });
+    await back;
+    expect(store.hasUnsaved()).toBe(false);
+  });
+
+  it("does not repeat a create once it has left and no answer came", async () => {
+    let sent = 0;
+    const store = new Store<S, object>({ names: {} }, {}, async () => (sent++ ? lost : neverLeft));
+    await store.mutate(create);
+    await store.reconnected([0, 0]);
+    await store.reconnected([0]);
+    expect(sent).toBe(2);
+    expect(store.hasFailed()).toBe(true);
+  });
+
+  it("sends a partly replaced change before the newer one, so the last pick stays", async () => {
+    const w = world([false, false]);
+    await w.update({ start: "S1", due: "D1" });
+    await w.update({ due: "D2" });
+    await w.store.reconnected([0]);
+    expect(w.server).toMatchObject({ start: "S1", due: "D2" });
+    expect(w.store.hasUnsaved()).toBe(false);
+  });
+
+  it("still counts as unsaved, and stays discarded, while a change is being sent again", async () => {
+    const t = manualTransport();
+    const store = new Store<S, object>({ names: {} }, {}, t.send);
+    const saved = store.mutate({ name: "project.rename", args: { id: "p", name: "A" }, apply: (x) => x });
+    t.calls[0].resolve(lost);
+    await saved;
+    const back = store.reconnected([0]);
+    expect(store.hasFailed()).toBe(true);
+    store.discard();
+    t.calls[1].resolve(lost);
+    await back;
+    expect(t.calls).toHaveLength(2);
+    expect(store.hasUnsaved()).toBe(false);
+  });
 });
 
 describe("Store.reread", () => {
@@ -301,5 +351,18 @@ describe("Store.reread", () => {
     reads[1]("new, from the server");
     await done;
     expect(store.getView().server.names.a).toBe("new, from the server");
+  });
+});
+
+describe("httpTransport", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    [false, "offline"],
+    [true, "network"],
+  ])("with navigator.onLine %s, a request that got no answer is \"%s\"", async (onLine, error) => {
+    vi.stubGlobal("navigator", { onLine });
+    vi.stubGlobal("fetch", async () => Promise.reject(new TypeError("Failed to fetch")));
+    expect(await httpTransport("w", "t")("task.create", {}, "1")).toEqual({ ok: false, status: 0, error });
   });
 });

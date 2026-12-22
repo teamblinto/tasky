@@ -27,14 +27,16 @@ export type Mutation<S> = {
 /**
  * `keys`: what it writes, so an older value is never sent over a newer one.
  * `safe`: it may be sent twice. `unsent`: the last try got no answer (network
- * or gateway). `n`: the order the changes were made in.
+ * or gateway). `left`: some try may have reached the server. `n`: the order
+ * the changes were made in.
  */
-type Pending<S> = Mutation<S> & { clientMutationId: string; n: number; keys: string[]; safe: boolean; unsent?: boolean };
+type Pending<S> = Mutation<S> & { clientMutationId: string; n: number; keys: string[]; safe: boolean; unsent?: boolean; left?: boolean };
 
 /**
  * The changes that set plain values, so sending one twice does no harm, and
  * what each writes. Anything not listed (creates above all: the server may have
- * made it though no answer came) waits for "Retry saving".
+ * made it though no answer came) is sent again only if it never left the
+ * browser; otherwise it waits for "Retry saving".
  */
 function writes(name: string, args: Record<string, unknown>): { keys: string[]; safe: boolean } {
   const id = String(args.id);
@@ -53,8 +55,6 @@ function writes(name: string, args: Record<string, unknown>): { keys: string[]; 
       return { keys: [`task:${id}:links`], safe: true };
     case "priority.set":
       return { keys: ["priority"], safe: true };
-    case "me.prefs":
-      return { keys: Object.keys((args.prefs ?? {}) as object).map((k) => `prefs:${k}`), safe: true };
     case "space.rename":
     case "folder.rename":
     case "project.rename":
@@ -219,6 +219,7 @@ export class Store<S, U> {
     }
     // Rolled back from the view until Retry; Discard drops it.
     entry.unsent = UNSENT.has(res.status);
+    if (res.error !== "offline") entry.left = true;
     if (!entry.dropOnFail && !this.superseded(entry)) this.failed.push(entry);
     this.changed();
     return false;
@@ -226,7 +227,8 @@ export class Store<S, U> {
 
   /** SyncNotice "Retry saving". */
   async retry(): Promise<boolean> {
-    // One being sent again is back in `failed` if it doesn't get through.
+    // One being sent again is back in `failed` if it doesn't get through. A
+    // request that hangs therefore holds the button until the browser ends it.
     while (this.resending) await this.resending;
     const again = this.failed.splice(0);
     this.pending.push(...again);
@@ -246,8 +248,10 @@ export class Store<S, U> {
 
   /** One at a time, oldest first; a round ends at the first that can't be sent. */
   private async resend(delays: readonly number[]): Promise<void> {
-    // Not one that shares only some of its values with a newer change: that would undo those.
-    const due = (m: Pending<S>) => m.safe && m.unsent && !m.keys.some((k) => this.latest.get(k)! > m.n);
+    const again = (m: Pending<S>) => m.unsent && (m.safe || !m.left);
+    const waiting = (n: number) => this.failed.some((f) => f.n === n && again(f));
+    // Not one that shares values with a newer change already sent: that would undo those.
+    const due = (m: Pending<S>) => again(m) && !m.keys.some((k) => this.latest.get(k)! > m.n && !waiting(this.latest.get(k)!));
     for (const ms of delays) {
       if (!this.failed.some(due)) return;
       if (ms) await new Promise((resolve) => setTimeout(resolve, ms));
@@ -265,6 +269,8 @@ export class Store<S, U> {
 
   /** SyncNotice "Discard changes": back to what the server has. */
   discard() {
+    // One being sent again must not come back, and be sent once more.
+    for (const m of this.pending) if (m.unsent !== undefined) m.dropOnFail = true;
     this.failed = [];
     this.changed();
   }
@@ -276,18 +282,25 @@ export class Store<S, U> {
 
   /** Changes the server refused, kept for Retry (leaving a page inside the app loses nothing else: in-flight ones still land). */
   hasFailed(): boolean {
-    return this.failed.length > 0;
+    return this.failed.length > 0 || this.resending !== null;
   }
 }
 
 /** The production transport: POST /api/w/:ws/m/:name (server/mutation.ts). */
 export function httpTransport(workspace: string, tabId: string): Transport {
   return async (name, args) => {
-    const res = await fetch(`/api/w/${encodeURIComponent(workspace)}/m/${encodeURIComponent(name)}`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-tab-id": tabId },
-      body: JSON.stringify(args),
-    });
+    // Offline the browser contacts no server (HTML standard), so such a request never left.
+    const offline = (globalThis.navigator as { onLine?: boolean } | undefined)?.onLine === false;
+    let res: Response;
+    try {
+      res = await fetch(`/api/w/${encodeURIComponent(workspace)}/m/${encodeURIComponent(name)}`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-tab-id": tabId },
+        body: JSON.stringify(args),
+      });
+    } catch {
+      return { ok: false, status: 0, error: offline ? "offline" : "network" };
+    }
     const body = (await res.json().catch(() => ({}))) as { result?: unknown; error?: string };
     return res.ok ? { ok: true, result: body.result ?? null } : { ok: false, status: res.status, error: body.error ?? "error" };
   };
