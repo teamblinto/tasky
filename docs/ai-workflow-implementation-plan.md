@@ -1235,6 +1235,7 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 - `notifyRunner(tx, workspaceId, ownerId, text, dedupeKey, emit)` in `server/notify.ts` inserts `kind: "runner"`, `parts: { pre: text }`, no task, and calls `queuePush`. It ignores the notification switches, because work stops without it.
 - In `claimRun`: if `login.endsAt` is ahead and within 7 days, tell the owner of each workspace with a workflow that is on (in a project that isn't deleted): "Claude's sign-in on the runner ends on 14 Jan. Sign in again before then." The day is the workspace's, written in the owner's date format. Key `runner-login:<workspace id>:<endsAt date>`. If `login.ok` is false, say only: "Claude needs to be signed in again on the runner. Runs are waiting." Key `runner-login-lost:<workspace id>:<today>`. The workspace id is in the key because one person may own two workspaces.
 - Only check when these values changed since the last claim, or once an hour. A note that can't be saved is logged, tried again after a minute, and doesn't fail the claim.
+- A note deleted from Cleared keeps its row, marked and hidden everywhere, and `inbox-cap` leaves runner notes of the last 8 days: the row is what stops a second send.
 
 **T3 Code to reuse:** none.
 **Tests:** DB: 8 days sends nothing, 7 days sends one, a second claim sends no more, login lost sends one a day, workspaces without a workflow get none, and the push has the right text.

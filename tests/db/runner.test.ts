@@ -54,6 +54,7 @@ const filesRoute = await import("@/app/api/runner/runs/[id]/files/route");
 const downloadRoute = await import("@/app/api/files/[id]/route");
 const { fileKey, putObject } = await import("@/server/bucket");
 const { loadTaskDetail } = await import("@/server/taskDetail");
+const { loadInbox } = await import("@/server/inbox");
 
 const runnerToken = () => `tskr_${randomBytes(32).toString("base64url")}`;
 const hex = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -541,6 +542,53 @@ describe.skipIf(!hasDb)("claiming a run", () => {
       await patchWorkflow({ enabled: true });
       await call(at(10_000), { ok: false });
       expect(await notes()).toHaveLength(1);
+    });
+
+    it("keeps a note that was cleared and deleted gone, and sends it only once", async () => {
+      await call(NOW, { ok: false });
+      const member = (await membershipFor(OWNER, "noor-studio"))!;
+      const mine = async () => (await loadInbox(undefined, member)).filter((n) => n.runner);
+      const [{ id }] = await mine();
+      await mutate("inbox.mark", { ids: [id], cleared: true });
+      await mutate("inbox.deleteCleared", {});
+      expect(await mine()).toEqual([]);
+      // Not even by its id.
+      await mutate("inbox.mark", { ids: [id], read: false, cleared: false });
+      expect(await mine()).toEqual([]);
+      const [row] = await db().select().from(schema.notifications).where(eq(schema.notifications.id, id));
+      expect(row.clearedAt).not.toBeNull();
+      events.length = 0;
+      await call(at(HOUR), { ok: false });
+      resetLoginNotes();
+      await call(at(2 * HOUR), { ok: false });
+      expect(told("inbox")).toEqual([]);
+      expect(await mine()).toEqual([]);
+    });
+
+    it("takes a moving end of the login for the same report", async () => {
+      await call(NOW, { ok: false, endsAt: at(DAY).toISOString() });
+      await db().update(schema.workspaces).set({ ownerId: "demo-amina" }).where(eq(schema.workspaces.id, WS));
+      // Lost: the end says nothing.
+      await call(at(5000), { ok: false, endsAt: at(2 * DAY).toISOString() });
+      await call(at(10_000), { ok: false });
+      expect((await notes()).map((n) => n.to)).toEqual([OWNER]);
+      await call(at(15_000), { endsAt: at(DAY).toISOString() });
+      await db().update(schema.workspaces).set({ ownerId: OWNER }).where(eq(schema.workspaces.id, WS));
+      // The same day.
+      await call(at(20_000), { endsAt: at(DAY + 5000).toISOString() });
+      expect((await notes()).map((n) => n.to)).toEqual([OWNER, "demo-amina"]);
+    });
+
+    it("tells nobody of a deleted workspace", async () => {
+      await db().update(schema.workspaces).set({ deletedAt: NOW }).where(eq(schema.workspaces.id, WS));
+      await call(NOW, { ok: false });
+      expect(await notes()).toEqual([]);
+    });
+
+    it("tells no owner whose membership isn't active", async () => {
+      await db().update(schema.memberships).set({ status: "invited" }).where(and(eq(schema.memberships.workspaceId, WS), eq(schema.memberships.userId, OWNER)));
+      await call(NOW, { ok: false });
+      expect(await notes()).toEqual([]);
     });
 
     it("tells a new owner", async () => {

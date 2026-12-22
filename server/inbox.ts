@@ -4,7 +4,11 @@
 // live and the reader can still open its project (a sprint's, while they are a
 // member). Read state lives on the
 // row (read_at, cleared_at); every write touches the caller's rows only.
-import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+//
+// A deleted note about the runner's login keeps its row, marked `parts.gone`:
+// its dedupe key is what stops it from being sent again (server/runs.ts). No
+// read or write here sees a marked row.
+import { and, asc, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { INBOX_SCHEMAS, keepNotes, type InboxNote } from "../lib/inbox.ts";
@@ -16,6 +20,8 @@ type Db = Pick<ReturnType<typeof getDb>, "select">;
 
 // shortcut: reads at most 1000 rows per person, newest first; page it if inboxes ever grow past that.
 const READ_LIMIT = 1000;
+
+const notGone = sql`${schema.notifications.parts}->>'gone' is null`;
 
 /** The caller's Inbox: newest 200 plus every unread one, each re-checked for access now. */
 export async function loadInbox(db: Db = getDb(), ctx: MemberCtx): Promise<InboxNote[]> {
@@ -33,7 +39,7 @@ export async function loadInbox(db: Db = getDb(), ctx: MemberCtx): Promise<Inbox
     })
     .from(schema.notifications)
     .leftJoin(schema.tasks, and(eq(schema.tasks.id, schema.notifications.taskId), isNull(schema.tasks.deletedAt)))
-    .where(and(eq(schema.notifications.workspaceId, ctx.workspaceId), eq(schema.notifications.recipientId, ctx.userId), or(isNotNull(schema.tasks.id), inArray(schema.notifications.kind, ["sprint", "runner"]))))
+    .where(and(eq(schema.notifications.workspaceId, ctx.workspaceId), eq(schema.notifications.recipientId, ctx.userId), notGone, or(isNotNull(schema.tasks.id), inArray(schema.notifications.kind, ["sprint", "runner"]))))
     .orderBy(desc(schema.notifications.createdAt), asc(schema.notifications.seq))
     .limit(READ_LIMIT);
   const data = await loadAccessData(ctx.workspaceId, db);
@@ -63,7 +69,7 @@ export async function loadInbox(db: Db = getDb(), ctx: MemberCtx): Promise<Inbox
   return keepNotes(notes);
 }
 
-const mine = (ctx: MemberCtx) => and(eq(schema.notifications.workspaceId, ctx.workspaceId), eq(schema.notifications.recipientId, ctx.userId));
+const mine = (ctx: MemberCtx) => and(eq(schema.notifications.workspaceId, ctx.workspaceId), eq(schema.notifications.recipientId, ctx.userId), notGone);
 const selfEvent = (ctx: MemberCtx) => [{ type: "inbox" as const, id: ctx.userId, op: "upd" as const }, { userId: ctx.userId }] as const;
 
 /** Read / unread, clear / unclear. Emits: inbox upd to the caller (their other tabs). */
@@ -92,13 +98,16 @@ const inboxMarkAllRead = defineMutation({
   },
 });
 
-/** Delete all cleared, for good (Model:2535-2547). Emits: inbox upd to the caller. */
+/** Delete all cleared, for good (Model:2535-2547); the runner's rows are only marked. Emits: inbox upd to the caller. */
 const inboxDeleteCleared = defineMutation({
   name: "inbox.deleteCleared",
   scope: "workspace",
   schema: INBOX_SCHEMAS["inbox.deleteCleared"],
   run: async ({ ctx, tx, emit }) => {
-    await tx.delete(schema.notifications).where(and(mine(ctx), isNotNull(schema.notifications.clearedAt)));
+    const n = schema.notifications;
+    const cleared = and(mine(ctx), isNotNull(n.clearedAt));
+    await tx.delete(n).where(and(cleared, ne(n.kind, "runner")));
+    await tx.update(n).set({ parts: sql`${n.parts} || '{"gone":"1"}'::jsonb` }).where(cleared);
     emit(...selfEvent(ctx));
   },
 });

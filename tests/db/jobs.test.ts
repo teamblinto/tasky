@@ -380,6 +380,21 @@ describe.skipIf(!hasDb)("Phase 16: scheduled jobs", () => {
     });
   });
 
+  describe("inbox-cap and the runner's notes", () => {
+    // A deleted row is sent again: its dedupe key is what says it was sent.
+    it("keeps those of the last 8 days, however many notes are newer", async () => {
+      await db().delete(schema.notifications).where(and(eq(schema.notifications.workspaceId, WS), eq(schema.notifications.recipientId, MEMBER)));
+      const rows: (typeof schema.notifications.$inferInsert)[] = [];
+      for (let i = 0; i < 200; i++) rows.push({ id: `zn-new-${i}`, workspaceId: WS, recipientId: MEMBER, kind: "task", createdAt: new Date(NOW.getTime() - i * 60_000), readAt: NOW });
+      rows.push({ id: "zn-run-new", workspaceId: WS, recipientId: MEMBER, kind: "runner", createdAt: daysAgo(7), clearedAt: NOW });
+      rows.push({ id: "zn-run-old", workspaceId: WS, recipientId: MEMBER, kind: "runner", createdAt: daysAgo(9), readAt: NOW });
+      await db().insert(schema.notifications).values(rows);
+      await runJob(job("inbox-cap"));
+      const left = (await db().select({ id: schema.notifications.id }).from(schema.notifications).where(and(eq(schema.notifications.workspaceId, WS), eq(schema.notifications.recipientId, MEMBER), eq(schema.notifications.kind, "runner")))).map((r) => r.id);
+      expect(left).toEqual(["zn-run-new"]);
+    });
+  });
+
   describe("doc-size-log and auth cleanup", () => {
     it("logs a doc over 1 MiB by id and size only", async () => {
       const id = nid("zd");

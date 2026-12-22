@@ -120,7 +120,8 @@ async function tellAboutLogin({ ok, endsAt }: ClaimBody["login"], now: Date): Pr
     noted = null;
     return;
   }
-  const login = `${ok} ${endsAt}`;
+  // What the notes depend on: the day the login ends, and nothing about it once it is lost.
+  const login = ok ? new Date(endsAt!).toISOString().slice(0, 10) : "lost";
   if (noted?.login === login && now.getTime() < noted.next) return;
   // Before the work, so claims beside this one don't do it too.
   const mine = (noted = { login, next: now.getTime() + NOTE_EVERY_MS });

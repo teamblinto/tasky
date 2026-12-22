@@ -82,17 +82,24 @@ export async function runEventsPurge(workspaceId: string, now: Date): Promise<Re
   return { events: res.rowCount ?? 0 };
 }
 
-/** `inbox-cap` (DemoStore.js:162-170, A §3.10): each person keeps their newest 200 and every unread one. */
-export async function runInboxCap(workspaceId: string): Promise<Record<string, number>> {
+/**
+ * `inbox-cap` (DemoStore.js:162-170, A §3.10): each person keeps their newest
+ * 200 and every unread one. Also the runner's notes of the last 8 days: a
+ * login that ends in 7 days is looked at again until then, and a removed row
+ * would be sent again (server/runs.ts).
+ */
+export async function runInboxCap(workspaceId: string, now: Date): Promise<Record<string, number>> {
+  const keptSince = new Date(now.getTime() - 8 * DAY).toISOString();
   const res = await getDb().execute(sql`
     delete from notifications n
     using (
-      select recipient_id, id, read_at, cleared_at,
+      select recipient_id, id, kind, created_at, read_at, cleared_at,
              row_number() over (partition by recipient_id order by created_at desc, seq asc) as rn
       from notifications where workspace_id = ${workspaceId}
     ) x
     where n.recipient_id = x.recipient_id and n.id = x.id
-      and x.rn > ${MAX_NOTES} and (x.read_at is not null or x.cleared_at is not null)`);
+      and x.rn > ${MAX_NOTES} and (x.read_at is not null or x.cleared_at is not null)
+      and not (x.kind = 'runner' and x.created_at >= ${keptSince}::timestamptz)`);
   return { removed: res.rowCount ?? 0 };
 }
 
