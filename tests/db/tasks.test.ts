@@ -7,15 +7,15 @@
 // stores (implementation-plan risk 8).
 import { readFileSync } from "node:fs";
 import { makeSignature } from "better-auth/crypto";
-import { and, eq, isNull } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { closePool, getDb } from "@/db/client";
 import * as schema from "@/db/schema";
 import { deleteWorkspace, insertRows } from "@/db/seed/db";
 import { SEED_WORKSPACE_ID, seedToRows, type SeedFile } from "@/db/seed/mapping";
 import { createId } from "@/lib/ids";
 import { TASK_APPLY, type TaskResult } from "@/lib/taskMutations";
-import { DEFAULT_STATUSES, type Task } from "@/lib/tasks";
+import { DEFAULT_STATUSES, taskFromRow, type Task } from "@/lib/tasks";
 import type { Routed } from "@/server/events";
 import type { Snapshot } from "@/server/snapshot";
 
@@ -32,6 +32,8 @@ Object.assign(process.env, {
 
 const { getAuth } = await import("@/server/auth");
 const { setPublisher } = await import("@/server/events");
+const { TASK_COLUMNS } = await import("@/server/snapshot");
+const { loadWorld, writeTaskChange } = await import("@/server/tasks");
 const snapshotRoute = await import("@/app/api/w/[ws]/snapshot/route");
 const tasksRoute = await import("@/app/api/w/[ws]/tasks/route");
 const mutationRoute = await import("@/app/api/w/[ws]/m/[name]/route");
@@ -339,6 +341,167 @@ describe.skipIf(!hasDb)("Phase 5: task mutations", () => {
       // Back to the inherited list.
       expect((await call(MANAGER, "statuses.set", { placeType: "space", placeId: INTERNAL, statuses: null })).status).toBe(200);
       expect((await snap(MANAGER)).spaces.find((s) => s.id === INTERNAL)?.statuses).toBeNull();
+    });
+  });
+
+  // Pinned before the shared writeTaskChange (P1-7): every path that writes a status, and what follows from it, in order.
+  describe("what a status change leaves behind", () => {
+    const lines = async (...ids: string[]) =>
+      (await db().select().from(schema.activity).where(inArray(schema.activity.taskId, ids)).orderBy(schema.activity.seq)).map((l) => [l.taskId, l.type, l.from, l.to, l.subId, l.actorId]);
+    const notes = async () => (await db().select().from(schema.notifications).orderBy(schema.notifications.seq)).map((r) => [r.recipientId, r.taskId, r.actorId, r.parts]);
+    const sent = () => events.map((e) => [e.event.type, e.event.id, e.event.op]);
+    const status = (hl: string) => ({ pre: "changed status to ", hl, post: "" });
+    /** Until `n` requests wait for a lock. */
+    const waiting = (n: number) =>
+      vi.waitFor(async () => {
+        const { rows } = await db().execute<{ n: number }>(sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`);
+        expect(rows[0].n).toBe(n);
+      }, { timeout: 10_000 });
+    beforeEach(async () => {
+      await db().delete(schema.notifications);
+      await db().delete(schema.activity);
+      await db().update(schema.memberships).set({ profile: { notif: { assign: true, status: true, due: true } } }).where(eq(schema.memberships.workspaceId, SEED_WORKSPACE_ID));
+      await db().update(schema.tasks).set({ assigneeId: MEMBER, pmId: MANAGER, due: "2026-12-01", start: null }).where(inArray(schema.tasks.id, [PLAN, LAYOUTS]));
+    });
+
+    it("completing a repeating subtask: history, notes and events, in order", async () => {
+      await db().update(schema.tasks).set({ repeat: { every: 1, unit: "week", mode: "copy", when: "done", ends: "never", done: 0 } }).where(eq(schema.tasks.id, LAYOUTS));
+      const { name, status: was } = await row(LAYOUTS);
+      const copyId = nid();
+      expect((await call(OWNER, "task.update", { id: LAYOUTS, patch: { status: "done" }, copyId })).status).toBe(200);
+      expect(await lines(LAYOUTS, copyId, DEV)).toEqual([
+        [copyId, "created", null, { repeat: true }, null, OWNER],
+        [LAYOUTS, "status", was, "done", null, OWNER],
+        [LAYOUTS, "repeat", null, "", null, OWNER],
+        [DEV, "subdone", null, name, LAYOUTS, OWNER],
+      ]);
+      expect(await notes()).toEqual([
+        [MEMBER, LAYOUTS, OWNER, status("Complete")],
+        [MANAGER, LAYOUTS, OWNER, status("Complete")],
+      ]);
+      expect(sent()).toEqual([["task", copyId, "new"], ["inbox", MEMBER, "new"], ["inbox", MANAGER, "new"], ["task", LAYOUTS, "upd"], ["task", DEV, "upd"]]);
+    });
+
+    it('a "reopen" repeat goes back to To Do; its note says what was asked for', async () => {
+      await db().update(schema.tasks).set({ status: "progress", repeat: { every: 1, unit: "week", mode: "reopen", when: "done", ends: "never", done: 0 } }).where(eq(schema.tasks.id, PLAN));
+      expect((await call(MEMBER, "task.update", { id: PLAN, patch: { status: "done" } })).status).toBe(200);
+      const r = await row(PLAN);
+      expect(r).toMatchObject({ status: "todo", completedAt: null });
+      expect(r.due! > "2026-12-01").toBe(true);
+      expect(r.lastDone).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect((await lines(PLAN)).map((l) => l.slice(1, 4))).toEqual([["status", "progress", "done"], ["repeat", null, ""]]);
+      expect(await notes()).toEqual([[MANAGER, PLAN, MEMBER, status("Complete")]]);
+    });
+
+    it("leaving Complete keeps the completion day; an edit that changes nothing only refetches", async () => {
+      await db().update(schema.tasks).set({ status: "done", completedAt: "2026-11-30" }).where(eq(schema.tasks.id, PLAN));
+      expect((await call(OWNER, "task.update", { id: PLAN, patch: { status: "progress" } })).status).toBe(200);
+      expect(await row(PLAN)).toMatchObject({ status: "progress", completedAt: "2026-11-30" });
+      const [history, inbox] = [await lines(PLAN), await notes()];
+      events.length = 0;
+      expect((await call(OWNER, "task.update", { id: PLAN, patch: { status: "progress" } })).status).toBe(200);
+      expect(await lines(PLAN)).toEqual(history);
+      expect(await notes()).toEqual(inbox);
+      expect(sent()).toEqual([["task", PLAN, "upd"]]);
+    });
+
+    it("a move to a project without the status: history and notes per task, all notes at one time", async () => {
+      await db().update(schema.projects).set({ statuses: DEFAULT_STATUSES.filter((s) => s.id !== "review") }).where(eq(schema.projects.id, STORE));
+      await db().update(schema.tasks).set({ status: "review" }).where(inArray(schema.tasks.id, [DEV, LAYOUTS]));
+      expect((await call(OWNER, "task.move", { id: DEV, projectId: STORE })).status).toBe(200);
+      for (const id of [DEV, LAYOUTS]) {
+        expect((await row(id)).status).toBe("todo");
+        const mine = (await lines(id)).map((l) => l.slice(1, 4));
+        expect(mine).toContainEqual(["status", "review", "todo"]);
+        expect(mine.at(-1)).toEqual(["project", WEBSITE, STORE]);
+      }
+      expect((await notes()).filter((r) => r[1] === LAYOUTS)).toEqual([[MEMBER, LAYOUTS, OWNER, status("To Do")], [MANAGER, LAYOUTS, OWNER, status("To Do")]]);
+      // The Inbox orders by time, then by the order made: one time keeps the tasks in order.
+      expect(new Set((await db().select().from(schema.notifications)).map((r) => +r.createdAt)).size).toBe(1);
+    });
+
+    it("a status removed from the list: notes and events, no history", async () => {
+      await db().update(schema.tasks).set({ status: "review" }).where(eq(schema.tasks.id, PLAN));
+      expect((await call(OWNER, "statuses.set", { placeType: "project", placeId: WEBSITE, statuses: DEFAULT_STATUSES.filter((s) => s.id !== "review") })).status).toBe(200);
+      expect((await row(PLAN)).status).toBe("todo");
+      expect(await lines(PLAN)).toEqual([]);
+      expect((await notes()).filter((r) => r[1] === PLAN)).toEqual([[MEMBER, PLAN, OWNER, status("To Do")], [MANAGER, PLAN, OWNER, status("To Do")]]);
+      expect(sent()).toContainEqual(["task", PLAN, "upd"]);
+    });
+
+    it("a project moved to a place without the status: silent (no history, notes or task events)", async () => {
+      await db().update(schema.tasks).set({ status: "review" }).where(eq(schema.tasks.id, PLAN));
+      await db().update(schema.spaces).set({ statuses: DEFAULT_STATUSES.filter((s) => s.id !== "review") }).where(eq(schema.spaces.id, INTERNAL));
+      expect((await call(OWNER, "project.move", { id: WEBSITE, spaceId: INTERNAL, folderId: null })).status).toBe(200);
+      expect((await row(PLAN)).status).toBe("todo");
+      expect(await lines(PLAN)).toEqual([]);
+      expect(await notes()).toEqual([]);
+      expect(sent().filter((e) => e[0] === "task")).toEqual([]);
+    });
+
+    it("writeTaskChange with no person: no actor, the run on each line, and both the assignee and the manager told", async () => {
+      const runId = createId();
+      await db().insert(schema.aiRuns).values({ id: runId, workspaceId: SEED_WORKSPACE_ID, projectId: WEBSITE, taskId: PLAN, statusId: "progress", state: "running", startedBy: OWNER });
+      await db().update(schema.tasks).set({ status: "progress", repeat: { every: 1, unit: "week", mode: "copy", when: "done", ends: "never", done: 0 } }).where(eq(schema.tasks.id, PLAN));
+      const made = await db().transaction(async (tx) => {
+        const w = await loadWorld(tx, { workspaceId: SEED_WORKSPACE_ID });
+        const before = taskFromRow((await tx.select(TASK_COLUMNS).from(schema.tasks).where(eq(schema.tasks.id, PLAN)))[0]);
+        return writeTaskChange(tx, w, (event, to) => void events.push({ event, to }), before, { ...before, status: "done" }, { workspaceId: SEED_WORKSPACE_ID, userId: "", runId });
+      });
+      expect(made.after).toMatchObject({ id: PLAN, status: "done", repeat: null, completedAt: expect.stringMatching(/^\d{4}-/) });
+      expect(await row(PLAN)).toMatchObject({ status: "done", completedAt: made.after.completedAt });
+      const copy = made.copy!;
+      expect(await row(copy.id)).toMatchObject({ status: "todo", due: copy.due, createdBy: null });
+      const history = await db().select().from(schema.activity).orderBy(schema.activity.seq);
+      expect(history.map((l) => [l.taskId, l.type, l.actorId, l.runId])).toEqual([
+        [copy.id, "created", null, runId],
+        [PLAN, "status", null, runId],
+        [PLAN, "repeat", null, runId],
+      ]);
+      const ai = { ...status("Complete"), ai: "1" };
+      expect(await notes()).toEqual([
+        [MEMBER, PLAN, null, ai],
+        [MANAGER, PLAN, null, ai],
+      ]);
+      expect(sent()).toEqual([["task", copy.id, "new"], ["inbox", MEMBER, "new"], ["inbox", MANAGER, "new"], ["task", PLAN, "upd"]]);
+    });
+
+    it("two updates of one task at once both commit, the second from what the first saved", async () => {
+      const { name } = await row(PLAN);
+      let both: Promise<{ status: number }[]>;
+      // Hold the task until both wait for it, so they really overlap.
+      await db().transaction(async (tx) => {
+        await tx.select({ id: schema.tasks.id }).from(schema.tasks).where(eq(schema.tasks.id, PLAN)).for("no key update");
+        both = Promise.all(["One", "Two"].map((to) => call(OWNER, "task.update", { id: PLAN, patch: { name: to } })));
+        await waiting(2);
+      });
+      expect((await both!).map((r) => r.status)).toEqual([200, 200]);
+      const [a, b] = await lines(PLAN);
+      expect(a.slice(1, 3)).toEqual(["name", name]);
+      expect(b.slice(1, 3)).toEqual(["name", a[3]]);
+      expect((await row(PLAN)).name).toBe(b[3]);
+    });
+
+    it.each([
+      ["task.update", { id: PLAN, patch: { name: "x" } }],
+      ["task.move", { id: PLAN, projectId: STORE }],
+      ["task.setParent", { id: PLAN, parent: PREP }],
+      ["task.delete", { id: PLAN }],
+    ] as const)("%s waits for whoever holds the task, then reads it: deleted meanwhile is a 404", async (name, body) => {
+      let res: ReturnType<typeof call>;
+      await db().transaction(async (tx) => {
+        await tx.update(schema.tasks).set({ deletedAt: new Date() }).where(eq(schema.tasks.id, PLAN));
+        res = call(OWNER, name, body);
+        await waiting(1);
+      });
+      expect(await res!).toMatchObject({ status: 404, body: { error: "not_found" } });
+    });
+
+    it("task.setParent doesn't wait for whoever holds the new parent", async () => {
+      await db().transaction(async (tx) => {
+        await tx.select({ id: schema.tasks.id }).from(schema.tasks).where(eq(schema.tasks.id, PREP)).for("no key update");
+        expect((await call(OWNER, "task.setParent", { id: PLAN, parent: PREP })).status).toBe(200);
+      });
     });
   });
 

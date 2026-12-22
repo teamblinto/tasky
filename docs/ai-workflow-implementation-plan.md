@@ -142,7 +142,7 @@ Sizes: S is one small change, M touches several files, L is the largest that sti
 | P1-4 | Browser handles the `run` event | S | – | 1 |
 | P1-5 | Browser labels AI authors and new Inbox notes | M | P1-3 | 1 |
 | P1-6 | `lib/workflow.ts`: types, schemas, next stage, template | S | – | 1 |
-| P1-7 | Shared status change function | M | – | 1 |
+| P1-7 | Shared status change function | M | P1-3 | 1 |
 | P1-8 | `workflow.save`, the workflow read, `statuses.set` rules | M | P1-3, P1-6 | 1 |
 | P1-9 | Create and cancel runs on every status path | M | P1-7, P1-8 | 1 |
 | P1-10 | Workflow and run state in the snapshot and task detail | M | P1-8 | 1 |
@@ -173,7 +173,7 @@ Sizes: S is one small change, M touches several files, L is the largest that sti
 
 - Phase 0 and all of Phase 1.
 - P0-2, P0-4 and P0-5, on the same server.
-- P1-1, P1-2, P1-3, P1-4, P1-6 and P1-7. P1-5 can run beside anything after P1-3.
+- P1-1, P1-2, P1-3, P1-4 and P1-6. P1-5 and P1-7 can run beside anything after P1-3.
 - After P2-2: P2-3, P2-4, P2-6, P2-9 and P2-10. P2-7 can start at once.
 - After P2-10: P2-11, P2-12, P2-18, and P2-14 once P2-6 is merged.
 
@@ -622,7 +622,7 @@ export function nextStage(list: readonly Status[], modes: Record<string, StageMo
 ### P1-7: Shared status change function (M)
 
 **Goal:** a person's change and an AI move go through the same completion, history and notification code.
-**Depends on:** nothing.
+**Depends on:** P1-3 (`activity.run_id`).
 **Files:** `server/tasks.ts`, `server/notify.ts`.
 
 **Changes**
@@ -637,9 +637,9 @@ export async function writeTaskChange(tx: Tx, w: World, emit: Emit, before: Task
 
 `Emit` is the type of `defineMutation`'s `emit`. Also:
 
-- `activityFor` and `record` take `by`: `actorId: by.userId || null`, `runId: by.runId ?? null`.
-- `loadTask` gets `opts?: { lock?: boolean }`. With `lock` it runs `select … for no key update` on the task row before reading. `taskUpdate`, `taskMove`, `taskSetParent` and `taskDelete` use it.
-- `notifier`'s `opts` gets `ai?: boolean`, which adds `ai: "1"` to `parts` on every row.
+- `record` and `insertRepeatCopy` take `by`. `record` writes `actorId: by.userId || null` and `runId: by.runId ?? null` on every line, so `activityFor` needs neither.
+- `loadTask` gets `opts?: { lock?: boolean }`. With `lock` it runs `select … for no key update` on the task row before reading. `taskUpdate`, `taskMove`, `taskSetParent` and `taskDelete` use it. `taskSetParent` locks only the task being changed, never the parent.
+- `notifier`'s `opts` gets `ai?: boolean`, which adds `ai: "1"` to `parts` on every row. `writeTaskChange` passes it when `userId` is `""`.
 - Export `notifyTaskChange` and `World` as needed. No behaviour changes in this task.
 
 **T3 Code to reuse:** none.

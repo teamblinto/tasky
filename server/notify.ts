@@ -8,8 +8,7 @@ import { and, eq } from "drizzle-orm";
 import * as schema from "../db/schema.ts";
 import { formatDate } from "../lib/dateFormat.ts";
 import { createId } from "../lib/ids.ts";
-import type { AppEvent, Route } from "./events.ts";
-import type { Tx } from "./mutation.ts";
+import type { Emit, Tx } from "./mutation.ts";
 import { notifOn } from "../lib/settings.ts";
 import { notificationRecipient, type MemberCtx, type PlaceData, type Role } from "./policy.ts";
 import { queuePush } from "./push.ts";
@@ -46,9 +45,9 @@ type About = { taskId: string; projectId: string; source?: NotifySource; comment
  * A notifier for one action: reads the workspace's active members once,
  * then `notify(...)` adds one row per call it accepts and returns whether
  * it did. `emit` sends each recipient an `inbox` event (after commit).
- * `ctx.userId` is who did it; "" for a job (nobody).
+ * `ctx.userId` is who did it; "" for a job (nobody) or Claude (`ai`, which marks the parts).
  */
-export async function notifier(tx: Tx, ctx: Pick<MemberCtx, "workspaceId" | "userId">, data: PlaceData, emit: (event: AppEvent, to: Route) => void, opts: { quiet?: boolean } = {}) {
+export async function notifier(tx: Tx, ctx: Pick<MemberCtx, "workspaceId" | "userId">, data: PlaceData, emit: Emit, opts: { quiet?: boolean; ai?: boolean } = {}) {
   const rows = await tx
     .select({ userId: schema.memberships.userId, role: schema.memberships.role, profile: schema.memberships.profile })
     .from(schema.memberships)
@@ -60,6 +59,7 @@ export async function notifier(tx: Tx, ctx: Pick<MemberCtx, "workspaceId" | "use
     people.set(r.userId, { role: r.role as Role, notif: profile.notif ?? profile.settings?.notif });
   }
   const at = new Date();
+  const ai = opts.ai ? { ai: "1" } : {};
   /** `parts` replaces the ones made from `text`; `dedupeKey` makes a notification at most once per person. */
   return async function notify(n: { to: string; kind: NotifyKind; text: string; parts?: Record<string, string>; dedupeKey?: string } & About): Promise<boolean> {
     const source = ("source" in n && n.source) || "task";
@@ -76,8 +76,8 @@ export async function notifier(tx: Tx, ctx: Pick<MemberCtx, "workspaceId" | "use
       createdAt: at,
       dedupeKey: n.dedupeKey ?? null,
       ...("sprintId" in n
-        ? { kind: "sprint", parts: { sprintId: n.sprintId, pre: n.text } }
-        : { kind: source === "task" ? "task" : "comment", taskId: n.taskId, commentId: n.commentId ?? null, parts: n.parts ?? noteParts(n.kind, n.text, source) }),
+        ? { kind: "sprint", parts: { sprintId: n.sprintId, pre: n.text, ...ai } }
+        : { kind: source === "task" ? "task" : "comment", taskId: n.taskId, commentId: n.commentId ?? null, parts: { ...(n.parts ?? noteParts(n.kind, n.text, source)), ...ai } }),
     };
     const made = await tx
       .insert(schema.notifications)
