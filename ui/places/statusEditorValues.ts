@@ -40,7 +40,7 @@ export function openStatusEditor(s: Snapshot, place: StatusPlace): SedState {
   const start = statusEditorStart(statusPlaces(s), place);
   const wf: SedWorkflow | null =
     place.type === "project"
-      ? { load: "loading", enabled: false, wasOn: false, project: { ...NEW_PROJECT }, stages: {}, open: null, wasInherited: false, copyOpen: false, copying: "", gen: 0, saving: false, error: "" }
+      ? { load: "loading", behind: false, enabled: false, wasOn: false, project: { ...NEW_PROJECT }, stages: {}, open: null, wasInherited: false, copyOpen: false, copying: "", gen: 0, saving: false, error: "" }
       : null;
   return { place, ...start, kept: null, tplOpen: false, tplDel: "", tplName: null, addG: null, nn: "", nc: "", cp: null, wf, base: baseOf({ ...start, wf }) };
 }
@@ -91,7 +91,7 @@ function patchOpen(act: Pick<Acts, "getUi" | "setUi">, projectId: string, fn: (c
 
 /** Reads the open project's workflow into the editor. */
 export async function loadWorkflow(act: Pick<Acts, "workspaceSlug" | "getUi" | "setUi">, projectId: string): Promise<void> {
-  patchOpen(act, projectId, (_, wf) => ({ wf: { ...wf, load: "loading" } }));
+  patchOpen(act, projectId, (_, wf) => ({ wf: { ...wf, load: "loading", behind: false } }));
   const res = await fetchWorkflow(act.workspaceSlug, projectId);
   patchOpen(act, projectId, (cur, wf) => {
     if (wf.load !== "loading") return {};
@@ -109,7 +109,7 @@ export async function loadWorkflow(act: Pick<Acts, "workspaceSlug" | "getUi" | "
     const [custom, list] = JSON.parse(cur.base) as [boolean, Status[]];
     if (!loaded.enabled) return { wf: loaded, base: baseOf({ custom, list, wf: loaded }) };
     // On means the project has its own list. Opened as inheriting, the list here is behind: read it again first.
-    if (!custom) return { wf: { ...wf, load: "error" } };
+    if (!custom) return { wf: { ...wf, load: "error", behind: true } };
     // "Inherit" clicked while this loaded is taken back.
     return { wf: loaded, base: baseOf({ custom, list, wf: loaded }), ...(cur.custom ? {} : { custom: true, list: cur.kept ?? list }) };
   });
@@ -119,7 +119,7 @@ const SAVE_ERRORS: Record<string, string> = {
   runner_off: "The AI runner isn't connected, so a stage can't be changed to AI.",
   workflow_on: "Turn the workflow off before inheriting statuses.",
   invalid: "Couldn't save: check that the limits and runs per day are within range.",
-  network: "Couldn't reach the server. The save may still have gone through, so reload to check.",
+  network: "Couldn't reach the server. Press Apply changes again: that is safe even if the first try got through.",
 };
 
 /** Apply with a workflow: waits for the server, and keeps the dialog open with its error. */
@@ -139,7 +139,7 @@ async function saveWorkflow(act: Acts, cur: SedState, wf: SedWorkflow): Promise<
   if (inheriting) res = await send("statuses.set", { placeType: "project", placeId: projectId, statuses: null });
   if (!res.ok) {
     const error = inheriting
-      ? "The workflow was turned off and saved, but the project couldn't be set back to inheriting and still has its own list. Press Apply changes to try again."
+      ? "The workflow was turned off and saved, but setting the project back to inheriting wasn't confirmed. Press Apply changes to try again."
       : (SAVE_ERRORS[res.error] ?? "Couldn't save the workflow. Try again.");
     patchOpen(act, projectId, (_, w) => ({ wf: { ...w, saving: false, error } }));
     return false;
@@ -282,15 +282,19 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
   /** Turns it on with these stages: a template's, or another project's. */
   const fill = (wf: SedWorkflow, x: SedState, list: Status[], stages: WorkflowStage[]) => {
     Object.assign(x, { list, custom: true, addG: null, nn: "", nc: "", cp: null });
-    Object.assign(wf, { stages: Object.fromEntries(stages.map((y) => [y.statusId, y])), open: null, gen: wf.gen + 1, copyOpen: false, error: "" });
+    Object.assign(wf, { stages: Object.fromEntries(stages.map((y) => [y.statusId, y])), open: null, gen: wf.gen + 1, copyOpen: false, copying: "", error: "" });
   };
   const applyToPlace = (list: readonly Status[]) => applyTemplate(list, statusEditorStart(places, place).list);
+  /** What a copy replaces: when it changes while the copy loads, the copy is dropped. */
+  const replaced = (x: SedState) => JSON.stringify([x.custom, x.list, x.nn, x.wf?.project, x.wf?.stages]);
   const copyFrom = async (sourceId: string) => {
+    const before = replaced(act.getUi().sed!);
     editWf((wf) => void Object.assign(wf, { copyOpen: false, copying: sourceId, error: "" }));
     const res = await fetchWorkflow(act.workspaceSlug, sourceId);
     patchOpen(act, place.id, (cur, was) => {
       // Turned off, reopened or another project picked meanwhile.
       if (was.copying !== sourceId) return {};
+      if (replaced(cur) !== before) return { wf: { ...was, copying: "", error: "Not copied: the editor changed while it loaded. Pick the project again." } };
       const from = res?.workflow;
       if (!from) return { wf: { ...was, copying: "", error: "Couldn't copy that workflow. Try again." } };
       const x = { ...cur };
@@ -307,11 +311,13 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
       return { ...x, wf };
     });
   };
+  // The list has caught up since the editor opened as inheriting: Try again starts over on the new one.
+  const caughtUp = () => !(JSON.parse(at.base) as [boolean])[0] && statusEditorStart(places, place).custom;
   const wf = at.wf && {
     load: at.wf.load,
+    reloads: at.wf.load === "error" && (at.wf.behind || caughtUp()),
     retry: () => {
-      // The list has caught up since it opened as inheriting: start over on the new one.
-      if (!(JSON.parse(at.base) as [boolean])[0] && statusEditorStart(places, place).custom) act.setUi({ sed: openStatusEditor(s, place) });
+      if (caughtUp()) act.setUi({ sed: openStatusEditor(s, place) });
       void loadWorkflow(act, place.id);
     },
     on: at.wf.enabled,

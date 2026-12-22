@@ -171,6 +171,8 @@ export type SedState = {
 
 export type SedWorkflow = {
   load: "loading" | "ready" | "error";
+  /** The read worked, but the list the editor opened with is older than the workflow. */
+  behind: boolean;
   enabled: boolean;
   /** It was on when opened, so turning it off is saved with `workflow.save` too. */
   wasOn: boolean;

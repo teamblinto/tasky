@@ -36,7 +36,9 @@ export function WorkflowControls({ wf }: { wf: Wf }) {
   if (wf.load === "error")
     return (
       <div className="flex flex-wrap items-center [gap:10px]" role="alert">
-        <span className="[font-size:13px] [color:#DC2626]">Couldn&apos;t load the workflow</span>
+        <span className="[font-size:13px] [color:#DC2626]">
+          {wf.reloads ? "The statuses have changed. Try again reloads the list, and your changes to it here are lost." : "Couldn't load the workflow"}
+        </span>
         <button className={BUTTON} type="button" onClick={wf.retry}>
           Try again
         </button>

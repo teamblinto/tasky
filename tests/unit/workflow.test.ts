@@ -299,7 +299,7 @@ describe("status editor: workflow", () => {
     vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort());
     vi.stubGlobal("fetch", (_: string, init: RequestInit) => (init.signal?.aborted ? Promise.reject(new Error("aborted")) : new Promise(() => {})));
     expect(await e.v().save()).toBe(false);
-    expect(e.v().wf).toMatchObject({ saving: false, error: expect.stringContaining("may still have gone through") });
+    expect(e.v().wf).toMatchObject({ saving: false, error: expect.stringContaining("Press Apply changes again") });
     vi.restoreAllMocks();
   });
 
@@ -321,5 +321,39 @@ describe("status editor: workflow", () => {
       expect(e.v().movedNote).toContain("will move to To Do");
       expect(e.v().movedNote.includes("Claude's work in this stage will be cancelled.")).toBe(said);
     }
+  });
+
+  it("drops a late copy when a field, the list or the template changed while it loaded", async () => {
+    const changes: ((e: ReturnType<typeof editor>) => void)[] = [
+      (e) => e.v().wf!.setProject({ instruction: "Typed meanwhile" }),
+      (e) => row(e.v(), "Our review").rename({ target: { value: "Renamed meanwhile" } } as never),
+      (e) => e.v().wf!.useTemplate!(),
+    ];
+    for (const change of changes) {
+      const e = editor({ own, saved: { b: on } });
+      await e.open();
+      e.v().wf!.toggle();
+      let answer!: (r: Response) => void;
+      vi.stubGlobal("fetch", () => new Promise<Response>((r) => (answer = r)));
+      const done = e.v().wf!.sources[0].pick();
+      change(e);
+      const kept = JSON.stringify([e.ui().sed!.list, e.ui().sed!.wf!.project, e.ui().sed!.wf!.stages]);
+      answer(Response.json({ workflow: on }));
+      await done;
+      expect(JSON.stringify([e.ui().sed!.list, e.ui().sed!.wf!.project, e.ui().sed!.wf!.stages])).toBe(kept);
+      expect(e.v().wf!.copying).toBe(false);
+      expect(e.v().saveOff).toBe(false);
+    }
+  });
+
+  it("warns that Try again reloads the list when the editor's list is behind", async () => {
+    const e = editor({ saved: { a: on } });
+    await e.open();
+    expect(e.v().wf!.reloads).toBe(true);
+    // A failed read of an inheriting project loses nothing on Try again.
+    const other = editor();
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 500 }));
+    await other.open();
+    expect(other.v().wf).toMatchObject({ load: "error", reloads: false });
   });
 });

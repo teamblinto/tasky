@@ -168,5 +168,4 @@ test("a workflow is set up, saved, reopened and copied", async ({ browser }, tes
   await expect(theirs.getByRole("menuitem", { name: "Edit task statuses" })).toHaveCount(0);
   expect((await member.request.get(`${APP_URL}/api/w/${SLUG}/projects/${a.id}/workflow`)).status()).toBe(404);
   await member.close();
-
 });
