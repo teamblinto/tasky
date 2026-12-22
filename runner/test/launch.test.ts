@@ -122,6 +122,7 @@ describe("names", () => {
 const LISTED = {
   LANG: "C.UTF-8",
   TZ: "Europe/Berlin",
+  MCP_CONNECTION_NONBLOCKING: "0",
   CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
   CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
   ENABLE_CLAUDEAI_MCP_SERVERS: "false",
@@ -140,7 +141,7 @@ const PLANTED = Object.fromEntries(
 );
 async function environment() {
   for (const [name, value] of Object.entries(PLANTED)) vi.stubEnv(name, value);
-  const wrong = { BUN_ENABLE_CRASH_REPORTING: "1", CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0", TMPDIR: "/tmp", LANG: LISTED.LANG, TZ: LISTED.TZ, HOME: "/home/x", PATH: "./bin::/usr/bin:node_modules/.bin:/bin:" };
+  const wrong = { BUN_ENABLE_CRASH_REPORTING: "1", CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0", TMPDIR: "/tmp", LANG: LISTED.LANG, TZ: LISTED.TZ, MCP_CONNECTION_NONBLOCKING: "0", HOME: "/home/x", PATH: "./bin::/usr/bin:node_modules/.bin:/bin:" };
   const p = launch("env", ["-0"], { env: { ...process.env, ...wrong } });
   expect(await p.exit).toBe(0);
   return Object.fromEntries(p.out().split("\0").filter(Boolean).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));

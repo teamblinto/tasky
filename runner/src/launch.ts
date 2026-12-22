@@ -13,7 +13,7 @@ export type ScopeLimits = { memoryMax: string; slice?: string };
 
 // A run can read its whole environment, so nothing else goes in: no name here
 // may ever hold a secret.
-const PASSED = ["PATH", "HOME", "LANG", "TZ", "XDG_RUNTIME_DIR"];
+const PASSED = ["PATH", "HOME", "LANG", "TZ", "XDG_RUNTIME_DIR", "MCP_CONNECTION_NONBLOCKING"];
 const FIXED = {
   CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "1",
   CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",

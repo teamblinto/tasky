@@ -1313,7 +1313,7 @@ export async function wasKilledForMemory(name: string): Promise<boolean>;   // a
 
 **Goal:** every session starts with the right instructions and can only use allowed tools in its own folder.
 **Depends on:** P2-10, [P0: T1, T2, T6, T7, T8].
-**Files:** create `runner/src/claude.ts` (`queryOptions`), `runner/src/prompt.ts`, `runner/src/guard.ts`, `runner/test/prompt.test.ts`, `runner/test/guard.test.ts`.
+**Files:** create `runner/src/claude.ts` (`queryOptions`), `runner/src/prompt.ts`, `runner/src/guard.ts`, `runner/test/claude.test.ts`, `runner/test/prompt.test.ts`, `runner/test/guard.test.ts`. Change `runner/src/launch.ts` (`MCP_CONNECTION_NONBLOCKING` on the environment list).
 
 **Changes**
 
@@ -1321,22 +1321,24 @@ export async function wasKilledForMemory(name: string): Promise<boolean>;   // a
 
 | Option | Value |
 |---|---|
-| `cwd`, `env`, `spawnClaudeCodeProcess`, `stderr` | The task folder, P2-11's list and launcher, a drain that keeps the last 4 KB |
-| `permissionMode`, `settingSources`, `strictMcpConfig` | `"dontAsk"`, `[]`, `true` |
-| `tools` | `Read, Write, Edit, Glob, Grep`, plus `WebSearch, WebFetch` if the network rule allows |
-| `allowedTools` | The same, plus `mcp__tasky__*` |
+| `cwd`, `env`, `spawnClaudeCodeProcess`, `stderr` | The task folder, and from `deps`: P2-11's list and launcher, a drain that keeps the last 4 KB. P2-13 connects them. `env` also gets `MCP_CONNECTION_NONBLOCKING=0` when resuming |
+| `permissionMode`, `settingSources`, `strictMcpConfig` | `"dontAsk"`, `[]`, `true`. Claude Code runs as `default` while it scrubs the environment, so nothing may rely on the mode |
+| `verbatimPrompts` | `true`, on every call: an `@path` in a message then attaches nothing |
+| `tools` | `Read, Write, Edit, Glob, Grep`, plus `WebSearch, WebFetch` if the network rule allows: "Open web", or "Restricted" with at least one domain in `WEB_ALLOWED_DOMAINS` |
+| `allowedTools` | The same, plus each Tasky tool by its exact name (`TASKY_TOOLS`) |
 | `mcpServers` | `{ tasky: deps.tasky }`, made by P2-14 and passed in |
 | `hooks.PreToolUse` | One matcher with `onFailure: "block"` that calls the guard |
-| `settings` | `permissions: { blockReadsOutsideWorkingDirectories: true, blockWritesOutsideWorkingDirectories: true, disableBypassPermissionsMode: "disable" }`, `cleanupPeriodDays: 365` |
+| `settings` | `permissions: { blockReadsOutsideWorkingDirectories: true, blockWritesOutsideWorkingDirectories: true, disableBypassPermissionsMode: "disable" }`, `cleanupPeriodDays: 365`. Both `block…` settings are required |
+| `settingsDelivery` | `"initialize"` |
 | `model`, `maxTurns`, `maxBudgetUsd` | From `config` |
 | `outputFormat` | The result schema below |
-| `systemPrompt` | `{ type: "preset", preset: "claude_code", append: instructions(job) }` |
+| `systemPrompt` | `{ type: "preset", preset: "claude_code", append: instructions(job), snapshot: false }`. With the default, a resumed session keeps its first instructions, also after someone changed them |
 | `resume` or nothing | `job.sessionId`. Never `sessionId` together with it |
 | `extraArgs` | `{ "replay-user-messages": null }` [P0: R2] |
 
 Result schema: `{ outcome: "completed" | "needs_input" | "failed", summary: string, questions: string[], files: string[] }`, all required.
 
-**Prompt.** `instructions(job)` is: fixed rules, then "Project instructions", then "Stage instructions". `firstMessage(task, job)` is the task inside `<task_data id="{random}">…</task_data>`. Any text that looks like that tag is removed from the content first. Fixed rules, word for word:
+**Prompt.** `instructions(job)` is: fixed rules, then "Project instructions", then "Stage instructions". `firstMessage(task, job)` is the task inside `<task_data id="{random}">…</task_data>`. Any text that looks like that tag is removed from the content first. A line with the same random id ends the data. Each line that people wrote starts with `| `, and names are in quotes, so no text can look like a line of Tasky's. Before the tag stands what this means, what a comment marked GUEST is, and that files are opened with Read. Each part has a maximum length: the oldest comments and results go first, and a note says what is missing and which tool has it. `inputName(file)` gives the name of an attached file in `inputs/`: the id and a cleaned name. P2-14 uses it too. Fixed rules, word for word:
 
 ```
 You are working on one stage of a task in Tasky. The stage is "{stage}".
@@ -1350,14 +1352,18 @@ You are working on one stage of a task in Tasky. The stage is "{stage}".
 
 No event is sent before Claude has accepted the first message (6.2), or the next attempt leaves out an answer that Claude never got.
 
-Later messages: `answer` sends "Answers to your questions:" and the text, `changes` sends "The reviewer asked for changes:" and the text, `resume` sends "Continue from where you left off." Each has a new random UUID.
+Later messages: `answer` sends "Answers to your questions:" and the text, `changes` sends "The reviewer asked for changes:" and the text, `resume` sends "Continue from where you left off." Each has a new random UUID. `nextMessage(job, task)` picks the message. Without a session it is the first message, followed by the answer or the changes if there are any.
 
 **Guard.** `guard(input: PreToolUseHookInput, ctx: { dir: string; tools: Set<string>; domains: string[] | "any" }): HookJSONOutput`:
 
 - Refuse a tool that isn't in `tools`, except `StructuredOutput`. This works in every permission mode.
-- For `file_path`, `path`, and any absolute or `..` part of `pattern` and `glob`: make it absolute, take `realpath` of the nearest folder that exists, and refuse it unless it is inside the real task folder. Refuse `~`.
-- WebFetch: only http and https, a host that is an allowed domain or below one, and never an IP address or `localhost`. With "Open web", only the last two rules apply.
-- WebSearch: with "Restricted", return `updatedInput` with `allowed_domains`.
+- Every input of every tool is on a list. Refuse an unknown input, unless it is a number or a yes/no.
+- Refuse a path, pattern or address that isn't text, is longer than 4096 characters, has spaces around it, or holds control characters.
+- `file_path` and `path`: refuse `~` and `..`. Make it absolute, walk up with `lstat` to the nearest entry that exists, take its `realpath`, and refuse it unless both the written and the real path are inside the task folder. A link that leads nowhere is refused, and so is a file with a second hard link.
+- `glob`, and `pattern` of Glob only (Grep's is a regular expression): write out the braces, then refuse `..`, `~`, a backslash, and a pattern whose part before the first wildcard is outside.
+- Read may also open the files in `tool-results/` of the current session, where Claude Code saves long results. No other tool, session or file there.
+- WebFetch: only http and https, a host that is an allowed domain or below one, and never an IP address or `localhost`. No user name, password or port. With "Open web" any domain is allowed, but no name without a dot and none below `.local`, `.internal` or `home.arpa`.
+- WebSearch: with "Restricted", return `updatedInput` with `allowed_domains` and without `blocked_domains`. Refuse it if there is no allowed domain.
 - Any error inside the guard refuses the call.
 
 **T3 Code to reuse:** `ClaudeAdapterV2.ts` 2706–2942 for the options (adapt), including `MCP_CONNECTION_NONBLOCKING=0` when resuming (2571–2578), and 15461–15464 for the new UUID.
@@ -1413,7 +1419,7 @@ Later messages: `answer` sends "Answers to your questions:" and the text, `chang
 
 **Changes**
 
-- `prepareFolder(job, tasky): Promise<string>`: `/home/tasky/projects/<projectId>/tasks/<taskId>` with mode 0700, `inputs/` and `outputs/`. Ids must match `ID_PATTERN` from `lib/ids.ts`. Download attachments that are missing, as `inputs/<fileId>-<clean name>`.
+- `prepareFolder(job, tasky): Promise<string>`: `/home/tasky/projects/<projectId>/tasks/<taskId>` with mode 0700, `inputs/` and `outputs/`. Ids must match `ID_PATTERN` from `lib/ids.ts`. Download attachments that are missing, as `inputs/<fileId>-<clean name>` (`inputName` in `prompt.ts`).
 - `removeFolders(ids)` for the claim's `remove`. Skip a task with a run in progress. It also deletes the task's session folder below `~/.claude/projects/`.
 - `taskyTools(ctx)` with `createSdkMcpServer({ name: "tasky" })`:
 
