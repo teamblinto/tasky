@@ -97,9 +97,6 @@ CREATE TABLE "workflow_stages" (
 	CONSTRAINT "workflow_stages_mode_check" CHECK ("workflow_stages"."mode" in ('ai', 'manual', 'off_path'))
 );
 --> statement-breakpoint
-ALTER TABLE "activity" ADD COLUMN "run_id" text;--> statement-breakpoint
-ALTER TABLE "comments" ADD COLUMN "run_id" text;--> statement-breakpoint
-ALTER TABLE "files" ADD COLUMN "run_id" text;--> statement-breakpoint
 ALTER TABLE "ai_run_events" ADD CONSTRAINT "ai_run_events_run_id_ai_runs_id_fk" FOREIGN KEY ("run_id") REFERENCES "public"."ai_runs"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "ai_run_requests" ADD CONSTRAINT "ai_run_requests_run_id_ai_runs_id_fk" FOREIGN KEY ("run_id") REFERENCES "public"."ai_runs"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "ai_run_requests" ADD CONSTRAINT "ai_run_requests_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
@@ -113,6 +110,10 @@ ALTER TABLE "project_workflows" ADD CONSTRAINT "project_workflows_workspace_id_w
 ALTER TABLE "project_workflows" ADD CONSTRAINT "project_workflows_updated_by_user_id_fk" FOREIGN KEY ("updated_by") REFERENCES "public"."user"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "workflow_stages" ADD CONSTRAINT "workflow_stages_project_id_project_workflows_project_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."project_workflows"("project_id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "workflow_stages" ADD CONSTRAINT "workflow_stages_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+-- Moved here by hand, in this order: live edits lock tasks, then files, then activity, and the other way round deadlocks with them.
+ALTER TABLE "files" ADD COLUMN "run_id" text;--> statement-breakpoint
+ALTER TABLE "comments" ADD COLUMN "run_id" text;--> statement-breakpoint
+ALTER TABLE "activity" ADD COLUMN "run_id" text;--> statement-breakpoint
 CREATE INDEX "ai_run_events_age" ON "ai_run_events" USING btree ("created_at");--> statement-breakpoint
 CREATE UNIQUE INDEX "ai_run_requests_one_pending" ON "ai_run_requests" USING btree ("run_id") WHERE "ai_run_requests"."state" = 'pending';--> statement-breakpoint
 CREATE INDEX "ai_run_requests_run" ON "ai_run_requests" USING btree ("run_id","created_at");--> statement-breakpoint
