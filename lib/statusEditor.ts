@@ -133,6 +133,11 @@ export const BUILTIN_TEMPLATES: StatusTemplate[] = [
       DONE,
     ],
   },
+  {
+    id: "tpl-workflow",
+    name: "Workflow",
+    statuses: [TODO, make("tpl-plan", "Plan", "#A855F7"), DEFAULT_STATUSES[1], DEFAULT_STATUSES[2], DEFAULT_STATUSES[3], DONE],
+  },
 ];
 
 const nameKey = (name: string) => name.trim().toLowerCase();
