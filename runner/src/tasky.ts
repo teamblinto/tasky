@@ -56,7 +56,9 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
     const headers: Record<string, string> = { authorization: `Bearer ${o.token}` };
     if (c.lease) headers["x-lease-token"] = c.lease;
     if (c.type) headers["content-type"] = c.type;
-    const either = AbortSignal.any([c.signal, c.stop].filter((s) => s !== undefined));
+    // A call has one of the two. No AbortSignal.any: Node keeps a little of every
+    // composite for as long as its source lives, and `stop` lives as long as the process.
+    const either = c.signal ?? c.stop ?? new AbortController().signal;
 
     for (let tries = 0; ; tries++) {
       if (c.lease && lost.has(c.lease)) throw new LeaseLost();
@@ -64,8 +66,10 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
       let wait = Math.min(1000 * 2 ** tries, MAX_WAIT);
       let why: string;
       // Not AbortSignal.timeout: tests can't move its clock.
-      const timeout = new AbortController();
-      const timer = setTimeout(() => timeout.abort(), TIMEOUT);
+      const attempt = new AbortController();
+      const timer = setTimeout(() => attempt.abort(), TIMEOUT);
+      const abort = () => attempt.abort(c.signal?.reason);
+      c.signal?.addEventListener("abort", abort);
       try {
         const res = await (o.fetch ?? fetch)(`${o.url}/api/runner/${path}`, {
           method: c.method ?? "GET",
@@ -73,7 +77,7 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
           body: c.body,
           // Followed, the token would go wherever it points.
           redirect: "manual",
-          signal: c.signal ? AbortSignal.any([c.signal, timeout.signal]) : timeout.signal,
+          signal: attempt.signal,
         });
         if (res.ok) return await read(res);
         const code = await errorCode(res);
@@ -91,6 +95,7 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
         why = networkCode(error);
       } finally {
         clearTimeout(timer);
+        c.signal?.removeEventListener("abort", abort);
       }
       either.throwIfAborted();
       o.onRetry?.(name, why);

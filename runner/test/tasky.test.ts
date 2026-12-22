@@ -128,6 +128,37 @@ describe("refusals", () => {
   });
 });
 
+describe("memory", () => {
+  // AbortSignal.any keeps a little of every composite of a signal that lives as long as the process (Node 22).
+  it("builds no composite signal, so a long-lived one keeps nothing of a call", async () => {
+    const any = vi.spyOn(AbortSignal, "any");
+    const s = stubbed(reply(200, IDLE));
+    const process = new AbortController();
+    await s.tasky.claim(CLAIM, process.signal);
+    await s.tasky.sendEvents(RUN, LEASE, { events: [] }, process.signal).catch(() => undefined);
+    expect(any).not.toHaveBeenCalled();
+    any.mockRestore();
+  });
+
+  it("leaves no listener on the caller's signal", async () => {
+    const s = stubbed(reply(200, IDLE));
+    const process = new AbortController();
+    const added = vi.spyOn(process.signal, "addEventListener");
+    const removed = vi.spyOn(process.signal, "removeEventListener");
+    await s.tasky.getTask(RUN, LEASE, process.signal).catch(() => undefined);
+    expect(removed.mock.calls.length).toBe(added.mock.calls.length);
+  });
+
+  it("still ends a request on its way when the caller's signal aborts", async () => {
+    const stop = new AbortController();
+    const t = await serving(() => {
+      stop.abort(new Error("enough"));
+      return new Promise<Answer>(() => {});
+    });
+    await expect(t.tasky.finish(RUN, LEASE, { outcome: "paused" }, stop.signal)).rejects.toThrow("enough");
+  });
+});
+
 describe("retries", () => {
   it("retries 503, waiting longer each time, up to 30 s", async () => {
     vi.useFakeTimers();
