@@ -214,6 +214,9 @@ export function collabAtRisk(): boolean {
 /** Resolves true once nothing is unsynced (or `name` isn't), false after `ms`. */
 export function waitCollabSynced(ms = 10_000, name?: string): Promise<boolean> {
   if (!collabUnsynced(name)) return Promise.resolve(true);
+  // Someone is waiting: reconnect now rather than after the backoff (up to 30 s).
+  // connect() does nothing on a connected socket.
+  for (const b of open.values()) if (b.unsynced()) void b.provider.configuration.websocketProvider.connect();
   return new Promise((resolve) => {
     const end = setTimeout(() => done(false), ms);
     const check = () => {
