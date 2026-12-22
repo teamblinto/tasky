@@ -53,16 +53,22 @@ const docText = (page: Page) =>
     copy.querySelectorAll(".collaboration-carets__caret").forEach((c) => c.remove());
     return [...copy.children].map((b) => `${b.tagName}:${b.textContent}`).join("\n");
   });
-async function typeAtEnd(page: Page, text: string) {
+/** Each caret is put in place before anyone types: a remote update landing mid-move can undo the move. */
+async function caretTo(page: Page, key: "Control+Home" | "Control+End") {
   await editor(page).click();
-  await page.keyboard.press("Control+End");
+  // ProseMirror undoes a jump to the document start within 200 ms of focus (its Chrome workaround).
+  await page.waitForTimeout(300);
+  await page.keyboard.press(key);
+}
+
+/** A new line after the caret, at the end. */
+async function typeAtEnd(page: Page, text: string) {
   await page.keyboard.press("Enter");
   await page.keyboard.type(text, { delay: 15 });
 }
+
 /** Its own paragraph at the top: two people typing at one spot interleave as y-prosemirror maps carets, which isn't what this checks. */
 async function typeAtStart(page: Page, text: string) {
-  await editor(page).click();
-  await page.keyboard.press("Control+Home");
   await page.keyboard.type(text, { delay: 15 });
   await page.keyboard.press("Enter");
 }
@@ -107,10 +113,14 @@ test.describe("notes (new app only)", () => {
     const member = await signedIn(browser, APP_URL, "member", `/projects/${WEBSITE}/notes/${LAUNCH_PLAN}`);
     try {
       await Promise.all([synced(owner.page), synced(member.page)]);
+      await caretTo(owner.page, "Control+End");
+      await caretTo(member.page, "Control+Home");
       await Promise.all([typeAtEnd(owner.page, "Alpha from the owner"), typeAtStart(member.page, "Beta from the member")]);
       for (const p of [owner.page, member.page]) {
         await expect.poll(() => docText(p)).toContain("Alpha from the owner");
-        await expect.poll(() => docText(p)).toContain("Beta from the member");
+        // The first block, on its own: a lost Control+Home would put it anywhere else.
+        await expect.poll(() => docText(p)).toMatch(/^\w+:Beta from the member\n/);
+        await expect.poll(() => docText(p)).toContain("Share the announcement"); // seeded text survives
       }
       await expect.poll(async () => (await docText(member.page)) === (await docText(owner.page))).toBe(true);
       await expect(editor(owner.page).locator(".collaboration-carets__label")).toHaveText("Yusuf");
@@ -252,6 +262,7 @@ test.describe("notes (new app only)", () => {
     try {
       await synced(page);
       // Connected: typing, closing and leaving at once doesn't ask (the text is on its way).
+      await caretTo(page, "Control+End");
       await typeAtEnd(page, "Typed while connected");
       await dialog(page).getByRole("button", { name: "Close", exact: true }).click();
       await myTasks.click();
@@ -262,6 +273,7 @@ test.describe("notes (new app only)", () => {
       await synced(page);
 
       // The server stops mid-typing (SIGKILL: no flush) ...
+      await caretTo(page, "Control+End");
       await typeAtEnd(page, "Before the restart");
       await stop("SIGKILL");
       await page.keyboard.type(" and during it", { delay: 15 });
