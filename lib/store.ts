@@ -135,6 +135,7 @@ export class Store<S, U> {
   private resending: Promise<boolean> | null = null;
   private listeners = new Set<() => void>();
   private view: View<S, U> | null = null;
+  private readStale?: (taskIds: string[]) => void;
 
   constructor(
     server: S,
@@ -165,6 +166,14 @@ export class Store<S, U> {
     }
     return this.view;
   };
+
+  /**
+   * Who reads tasks again that may not be as the server has them: a change was
+   * refused because one has moved, or a discarded change may have arrived.
+   */
+  onStale(read: (taskIds: string[]) => void) {
+    this.readStale = read;
+  }
 
   private changed() {
     this.view = null;
@@ -256,6 +265,7 @@ export class Store<S, U> {
     entry.moved = entry.name === "task.update" && res.status === 409 && res.error === "conflict";
     if (!entry.dropOnFail && !this.superseded(entry)) this.failed.push(entry);
     this.changed();
+    if (entry.moved) this.stale([entry]);
     return false;
   }
 
@@ -306,9 +316,17 @@ export class Store<S, U> {
   /** SyncNotice "Discard changes": back to what the server has. */
   discard() {
     // One being sent again must not come back, and be sent once more.
-    for (const m of this.pending) if (m.unsent !== undefined) m.dropOnFail = true;
+    const resending = this.pending.filter((m) => m.unsent !== undefined);
+    for (const m of resending) m.dropOnFail = true;
+    const gone = [...this.failed, ...resending];
     this.failed = [];
     this.changed();
+    this.stale(gone);
+  }
+
+  private stale(changes: Pending<S>[]) {
+    const ids = new Set(changes.filter((m) => m.name.startsWith("task.")).map((m) => String(m.args.id)));
+    if (ids.size) this.readStale?.([...ids]);
   }
 
   /** Changes not on the server yet: in flight or refused (closing the tab loses them). */

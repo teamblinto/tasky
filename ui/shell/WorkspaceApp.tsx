@@ -13,6 +13,7 @@ import { isTypingTarget, isWidgetTarget } from "@/lib/shortcuts";
 import { shownNotes } from "@/lib/inbox";
 import { latestReads, liveQueue } from "@/lib/live";
 import { detailMutation, mergeDetail, type TaskDetail } from "@/lib/taskDetail";
+import { subtreeIds } from "@/lib/tasks";
 import { taskUiFromPrefs } from "@/lib/selectors/tasks";
 import { httpTransport, Store } from "@/lib/store";
 import { withUndo } from "./undo";
@@ -276,6 +277,29 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     },
     [slug, store, detailReads],
   );
+
+  /** Reads these tasks again: those the caller can't open any more leave the store. */
+  const loadTasks = useCallback(
+    (ids: string[]) =>
+      store.reread(async () => {
+        const res = await fetch(`/api/w/${encodeURIComponent(slug)}/tasks?ids=${ids.slice(0, 500).map(encodeURIComponent).join(",")}`, { cache: "no-store" });
+        // Signed out or no longer a member: the page itself shows the no-access message.
+        if (res.status === 401 || res.status === 403) window.location.reload();
+        if (!res.ok) return null;
+        const part = (await res.json()) as { tasks: Snapshot["tasks"]; missing: string[] };
+        return (s) => mergeTasks(s, part.tasks, part.missing);
+      }),
+    [slug, store],
+  );
+  // A task this tab may show wrong (refused as moved, or its change discarded): read it, and the subtasks that move with it.
+  useEffect(() => {
+    store.onStale((ids) => {
+      const { tasks, details } = store.getView().server;
+      // Offline: the live connection reads everything again when it is back.
+      void loadTasks([...new Set(ids.flatMap((id) => [...subtreeIds(tasks, id)]))]).catch(() => undefined);
+      for (const id of ids) if (details?.[id]) void loadDetail(id).catch(() => undefined);
+    });
+  }, [store, loadTasks, loadDetail]);
 
   const loadInbox = useInbox(store, slug, view.server, ui, loadDetail);
 

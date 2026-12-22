@@ -425,6 +425,58 @@ describe("Store: a task that has moved since (409 conflict)", () => {
   });
 });
 
+describe("Store: tasks to read again", () => {
+  const change = (name: string, id = "t"): Mutation<S> => ({ name, args: name === "task.update" ? { id, patch: { status: "review" }, from: "todo" } : { id }, apply: (s) => s });
+  function setup() {
+    const t = manualTransport();
+    const store = new Store<S, object>({ names: {} }, {}, t.send);
+    const stale: string[] = [];
+    store.onStale((ids) => void stale.push(...ids));
+    const answer = async (m: Mutation<S>, status: number, error: string) => {
+      const done = store.mutate(m);
+      t.calls.at(-1)!.resolve({ ok: false, status, error });
+      await done;
+    };
+    return { t, store, stale, answer };
+  }
+
+  it("a task whose status change was refused because it has moved, at once", async () => {
+    const { stale, answer } = setup();
+    await answer(change("task.update"), 409, "conflict");
+    expect(stale).toEqual(["t"]);
+  });
+
+  it("none for another refusal", async () => {
+    const { stale, answer } = setup();
+    await answer(change("task.update"), 500, "server_error");
+    await answer(change("task.update", "u"), 0, "network");
+    await answer(change("task.move", "v"), 409, "conflict");
+    expect(stale).toEqual([]);
+  });
+
+  it("every task with a discarded change, once each, as it may have arrived", async () => {
+    const { store, stale, answer } = setup();
+    await answer(change("task.update"), 0, "network");
+    await answer(change("task.setParent"), 0, "network");
+    await answer(change("task.delete", "u"), 500, "server_error");
+    await answer(rename("x", "new"), 0, "network");
+    store.discard();
+    expect(stale).toEqual(["t", "u"]);
+    store.discard();
+    expect(stale).toEqual(["t", "u"]);
+  });
+
+  it("one that is being sent again when it is discarded too", async () => {
+    const { t, store, stale, answer } = setup();
+    await answer({ name: "task.setText", args: { id: "t", field: "desc" }, apply: (s) => s }, 0, "network");
+    void store.reconnected([]);
+    await tick();
+    expect(t.calls).toHaveLength(2);
+    store.discard();
+    expect(stale).toEqual(["t"]);
+  });
+});
+
 describe("Store.reread", () => {
   it("reads again when a change committed during the read", async () => {
     const t = manualTransport();
