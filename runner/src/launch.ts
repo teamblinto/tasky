@@ -6,7 +6,7 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
 import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
-import { checkScope, checkSlice, launched, requireScope, RUNS_SLICE, runtimeDir, signalProcessGroup, withoutScope } from "./scope.ts";
+import { checkScope, checkSlice, launched, memoryKills, requireScope, RUNS_SLICE, runtimeDir, signalProcessGroup, withoutScope } from "./scope.ts";
 
 /** `memoryMax` as systemd writes it, such as "2G". `slice` is for tests. */
 export type ScopeLimits = { memoryMax: string; slice?: string };
@@ -112,6 +112,7 @@ export function launchClaude(o: SpawnOptions, scope: string, limits: ScopeLimits
   // Without a pid nothing was started, and "error" follows.
   if (child.pid !== undefined) {
     launched.set(scope, child);
+    memoryKills.delete(scope);
     if (gate && "end" in gate) gate.end("ready\n");
   }
   // Node's typings make stdin and stdout nullable once stdio has a fourth entry; both are pipes.
