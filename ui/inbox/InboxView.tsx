@@ -176,7 +176,7 @@ Clear all
                           {(t.items || []).map((a, i) => (
                             <Fragment key={a.id ?? i}>
                               <div
-                                className="zt-inbox-note zt-inbox-layout zt-note relative [height:52px] box-border [padding:0_16px] grid [grid-template-columns:18px_minmax(0,_320px)_minmax(0,_1fr)_150px] [gap:14px] items-center cursor-pointer"
+                                className={(a.wrap ? "min-h-[52px] py-2" : "[height:52px]") + " zt-inbox-note zt-inbox-layout zt-note relative box-border [padding-inline:16px] grid [grid-template-columns:18px_minmax(0,_320px)_minmax(0,_1fr)_150px] [gap:14px] items-center cursor-pointer"}
                                 style={{
                                   borderBottom: a.border,
                                   background: a.bg,
@@ -235,7 +235,7 @@ Clear all
                                     {a.initials}
                                   </span>
                                   <span
-                                    className="min-w-0 [font-size:14px] whitespace-nowrap overflow-hidden text-ellipsis"
+                                    className={"min-w-0 [font-size:14px] " + (a.wrap ? "[overflow-wrap:anywhere]" : "whitespace-nowrap overflow-hidden text-ellipsis")}
                                     style={{
                                       color: a.msgColor,
                                     }}

@@ -113,6 +113,8 @@ export function inboxValues(server: Snapshot, ui: UiState, d: InboxDeps) {
       return {
         id: u.id,
         task: name,
+        /** Nothing to open, so the row shows all of its text. */
+        wrap: !!u.runner,
         aria: `${name}, ${h.name} ${u.pre}${u.hl} ${u.post}`,
         who: h.name,
         initials: h.ini,

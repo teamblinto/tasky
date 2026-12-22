@@ -89,6 +89,8 @@ describe("notes from Claude and the runner", () => {
   it("a runner note is shown and counted without a task, and opens nothing", () => {
     expect(v.inboxCount).toBe(3);
     expect(rows[2]).toMatchObject({ task: "Tasky AI", pre: "Sign in again", statusLabel: "" });
+    // Nothing to open, so its row shows all of it.
+    expect(rows.map((r) => r.wrap)).toEqual([false, false, true]);
     rows[2].open();
     expect(opened).toEqual([]);
     expect(v.cv.open).toBe(false);

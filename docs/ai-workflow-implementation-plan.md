@@ -564,13 +564,13 @@ CREATE INDEX files_run ON files (run_id) WHERE run_id IS NOT NULL;
 
 **Goal:** comments, history, files and Inbox rows made by a run say "Claude" and who started it.
 **Depends on:** P1-3.
-**Files:** `lib/taskDetail.ts` (`DetailComment`, `DetailActivity`, `DetailFile`), `server/taskDetail.ts` (`loadTaskDetail`, `filesOf`), `ui/tasks/detailValues.ts` (`nameOf`, `commentRows`), `ui/tasks/TaskDetailView.tsx`, `lib/inbox.ts` (`InboxNote`, `shownNotes`), `server/inbox.ts` (`loadInbox`), `ui/inbox/inboxValues.ts` (`personOf`, `openNote`), `server/pushSend.ts` (`payloadOf`), `server/notify.ts` (`NotifyKind`), `ui/inbox/InboxView.tsx`, `lib/settings.ts` (`NOTIF_KEYS`, `DEFAULT_NOTIF`), `ui/settings/settingsValues.ts` (the switch's label), `server/mcp/tools/read.ts`, tests below.
+**Files:** `lib/taskDetail.ts` (`DetailComment`, `DetailActivity`, `DetailFile`), `server/taskDetail.ts` (`loadTaskDetail`, `filesOf`), `ui/tasks/detailValues.ts` (`nameOf`, `commentRows`), `ui/tasks/TaskDetailView.tsx`, `lib/inbox.ts` (`InboxNote`, `shownNotes`), `server/inbox.ts` (`loadInbox`), `ui/inbox/inboxValues.ts` (`personOf`, `openNote`), `server/pushSend.ts` (`payloadOf`), `server/notify.ts` (`NotifyKind`), `server/settings.ts` (`me.settings` merges `notif` one level deep), `ui/inbox/InboxView.tsx`, `lib/settings.ts` (`NOTIF_KEYS`, `DEFAULT_NOTIF`), `ui/settings/settingsValues.ts` (the switch's label), `server/mcp/tools/read.ts`, tests below.
 
 **Changes**
 
 - `DetailComment`, `DetailActivity` and `DetailFile` get `run?: { id: string; startedBy: string }`, filled from `run_id` through `ai_runs.started_by`. Leave the key out when there is no run.
 - An author with `run` shows as "Claude", with the text "Started by {name}" beside it (or in the tooltip for history lines). It has no profile card, no @mention and no Edit. The MCP `get_task` answer (`server/mcp/tools/read.ts`) names the author "Claude" too.
-- `InboxNote` gets `ai?: true` (from `parts.ai`) and a second note type without a task: `runner?: true` (from `kind = "runner"`). `loadInbox` and `shownNotes` keep a `runner` row without a live task. Its row shows `pre` as text, the name "Tasky", the title "Tasky AI" where a task name goes, no status circle, and opens nothing.
+- `InboxNote` gets `ai?: true` (from `parts.ai`) and a second note type without a task: `runner?: true` (from `kind = "runner"`). `loadInbox` and `shownNotes` keep a `runner` row without a live task. Its row shows `pre` as text, the name "Tasky", the title "Tasky AI" where a task name goes, no status circle, wraps so its text reads in full, and opens nothing.
 - `payloadOf`: `parts.ai` gives the actor "Claude". `kind = "runner"` gives title "Tasky AI", body `parts.pre` and the workspace's Inbox address. Recipients must still have a role.
 - `NOTIF_KEYS` gets `"approval"`, default on, labelled "Approvals and questions from Claude". `NotifyKind` in `server/notify.ts` gets the same value.
 
