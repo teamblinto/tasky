@@ -22,7 +22,7 @@ export type LiveEvent = { type: string; id: string; op: string; tab: string | nu
 export type Refetch = "places" | "snapshot" | "inbox" | { tasks: string[] } | { details: string[] } | { notes: string[] };
 
 /** How long a failed refetch waits before each new try; the last one repeats. */
-const RETRY = [5_000, 10_000, 20_000, 40_000, 60_000];
+export const RETRY = [5_000, 10_000, 20_000, 40_000, 60_000];
 
 /** Event types whose data is in the places part of the snapshot. */
 const PLACE_TYPES = new Set(["space", "folder", "project", "favorite"]);

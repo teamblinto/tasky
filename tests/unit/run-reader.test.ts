@@ -1,6 +1,6 @@
 // How the run panel reads a run (ui/runs/useRun.ts): the run, then its events
 // after the last one it has, one request at a time, until it is closed.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { runSignals } from "@/lib/live";
 import { runReader, type RunData } from "@/ui/runs/useRun";
 
@@ -77,6 +77,38 @@ describe("runReader", () => {
     server.status = 404;
     await reader.refresh();
     expect(last()).toMatchObject({ run: null, failed: true });
+  });
+
+  it("tries a failed read again, waiting longer each time, until it works, is gone or is stopped", async () => {
+    vi.useFakeTimers();
+    try {
+      const { server, paths, reader, last } = setup({ events: false });
+      server.status = 500;
+      await reader.refresh();
+      let n = 1;
+      for (const wait of [5_000, 10_000, 20_000, 40_000, 60_000, 60_000]) {
+        await vi.advanceTimersByTimeAsync(wait - 1);
+        expect(paths).toHaveLength(n);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(paths).toHaveLength(++n);
+      }
+      // A read asked for meanwhile takes the place of the retry.
+      await reader.refresh();
+      expect(vi.getTimerCount()).toBe(1);
+      server.status = 200;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(last()).toMatchObject({ failed: false });
+      expect(vi.getTimerCount()).toBe(0);
+      server.status = 404;
+      await reader.refresh();
+      expect(vi.getTimerCount()).toBe(0);
+      server.status = 500;
+      await reader.refresh();
+      reader.stop();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("takes a request that never got there as failed", async () => {

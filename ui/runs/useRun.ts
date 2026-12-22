@@ -4,7 +4,7 @@
 // did. Read on opening, then on each `run` event of its id and after a
 // reconnect, one request at a time (lib/live.ts runSignals).
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { RunSignals } from "@/lib/live";
+import { RETRY, type RunSignals } from "@/lib/live";
 import type { RunEventsPage, RunView } from "@/lib/workflow";
 
 export type RunData = {
@@ -22,6 +22,10 @@ export function runReader(opts: { url: string; events: boolean; fetch: (path: st
   let stopped = false;
   let again = false;
   let reading: Promise<void> | null = null;
+  // A failed read is tried again, waiting longer each time: a run waiting for a person sends no event.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let failures = 0;
+  let gone = false;
 
   const set = (next: Partial<RunData>) => {
     data = { ...data, ...next };
@@ -31,7 +35,8 @@ export function runReader(opts: { url: string; events: boolean; fetch: (path: st
     if (stopped) return null;
     const res = await opts.fetch(path);
     // Gone, or no longer this person's to see.
-    if (res.status === 404) data = EMPTY;
+    gone = res.status === 404;
+    if (gone) data = EMPTY;
     return res.ok ? ((await res.json()) as T) : null;
   };
   const read = async () => {
@@ -47,20 +52,28 @@ export function runReader(opts: { url: string; events: boolean; fetch: (path: st
     }
   };
 
+  const refresh = (): Promise<void> => {
+    clearTimeout(timer);
+    again = true;
+    reading ??= (async () => {
+      while (again && !stopped) {
+        again = false;
+        await read().catch(() => set({ failed: true }));
+      }
+      reading = null;
+      if (!data.failed) failures = 0;
+      else if (!gone && !stopped) timer = setTimeout(() => void refresh(), RETRY[Math.min(failures++, RETRY.length - 1)]);
+    })();
+    return reading;
+  };
+
   return {
     /** Reads what is new. Asked while a read runs, it reads once more after it. */
-    refresh(): Promise<void> {
-      again = true;
-      reading ??= (async () => {
-        while (again && !stopped) {
-          again = false;
-          await read().catch(() => set({ failed: true }));
-        }
-        reading = null;
-      })();
-      return reading;
+    refresh,
+    stop() {
+      stopped = true;
+      clearTimeout(timer);
     },
-    stop: () => void (stopped = true),
   };
 }
 

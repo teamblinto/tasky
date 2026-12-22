@@ -40,11 +40,11 @@ export function MoveConfirm({ cancelOnly = false, onConfirm, onClose }: { cancel
             ref={keepRef}
             type="button"
             onClick={onClose}
-            className="zt-btn h-[36px] cursor-pointer rounded-[8px] border border-solid border-[#e5e7eb] bg-white px-[14px] text-[13px] font-medium text-[#374151]"
+            className="zt-run-confirm zt-btn h-[36px] cursor-pointer rounded-[8px] border border-solid border-[#e5e7eb] bg-white px-[14px] text-[13px] font-medium text-[#374151]"
           >
             Keep working
           </button>
-          <button type="button" onClick={onConfirm} className="h-[36px] cursor-pointer rounded-[8px] border-0 bg-[#dc2626] px-[14px] text-[13px] font-semibold text-white">
+          <button type="button" onClick={onConfirm} className="zt-run-confirm h-[36px] cursor-pointer rounded-[8px] border-0 bg-[#dc2626] px-[14px] text-[13px] font-semibold text-white">
             {action}
           </button>
         </div>

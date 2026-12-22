@@ -3391,7 +3391,7 @@ button:disabled {
   }
 }
 
-/* The run panel's buttons (ui/runs/RunPanel.tsx): in a row, stacked on phones. */
+/* The run panel (ui/runs): its buttons in a row, stacked on phones, where its targets are 44 px. */
 .zt-run-actions {
   display: flex;
   flex-wrap: wrap;
@@ -3402,7 +3402,13 @@ button:disabled {
     flex-direction: column;
     align-items: stretch;
   }
-  .zt-task-detail .zt-run-btn {
+  .zt-task-detail .zt-run-btn,
+  .zt-run-confirm {
+    min-height: 44px;
+  }
+  .zt-task-detail .zt-run-link {
+    display: inline-flex;
+    align-items: center;
     min-height: 44px;
   }
 }
