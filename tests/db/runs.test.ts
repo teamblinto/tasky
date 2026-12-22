@@ -15,10 +15,11 @@ import { SEED_WORKSPACE_ID as WS, seedToRows, type SeedFile } from "@/db/seed/ma
 import { createId } from "@/lib/ids";
 import type { FinishBody, UsageReport } from "@/lib/runner";
 import { BUILTIN_TEMPLATES } from "@/lib/statusEditor";
-import { DEFAULT_STATUSES } from "@/lib/tasks";
+import { DEFAULT_STATUSES, type Task } from "@/lib/tasks";
 import { ACTIVE_STATES } from "@/lib/workflow";
 import type { Routed } from "@/server/events";
 import type { Tx } from "@/server/mutation";
+import type { Snapshot } from "@/server/snapshot";
 
 const hasDb = !!process.env.DATABASE_URL;
 if (!hasDb && process.env.REQUIRE_DB === "1") throw new Error("REQUIRE_DB=1 but DATABASE_URL is not set");
@@ -44,6 +45,8 @@ const { sweepRuns } = await import("@/server/runState");
 const mutationRoute = await import("@/app/api/w/[ws]/m/[name]/route");
 const accountRoute = await import("@/app/api/m/[name]/route");
 const runRoute = await import("@/app/api/w/[ws]/runs/[id]/route");
+const snapshotRoute = await import("@/app/api/w/[ws]/snapshot/route");
+const tasksRoute = await import("@/app/api/w/[ws]/tasks/route");
 const runEventsRoute = await import("@/app/api/w/[ws]/runs/[id]/events/route");
 const finishRoute = await import("@/app/api/runner/runs/[id]/finish/route");
 
@@ -74,6 +77,7 @@ async function cookieFor(userId: string): Promise<string> {
 }
 const post = (who: string, path: string, body: unknown) =>
   new Request(`${ORIGIN}${path}`, { method: "POST", headers: { "content-type": "application/json", origin: ORIGIN, cookie: cookies[who] }, body: JSON.stringify(body) });
+const read = (who: string, path: string) => new Request(`${ORIGIN}/api/w/${SLUG}/${path}`, { headers: { cookie: cookies[who] } });
 async function call(who: string, name: string, body: unknown) {
   const res = await mutationRoute.POST(post(who, `/api/w/${SLUG}/m/${name}`, body), { params: Promise.resolve({ ws: SLUG, name }) });
   return { status: res.status, body: (await res.json()) as { result?: { batch?: string }; error?: string } };
@@ -639,10 +643,26 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
       expect((await get(GUEST, id)).body.run).not.toHaveProperty(field);
     });
 
-    it("shows a guest why and until when a run waits", async () => {
+    it("tells a guest why a run waits, but not until when, however they read it", async () => {
       const nextAt = new Date(Date.now() + 60_000);
+      await db().update(schema.tasks).set({ status: "progress" }).where(eq(schema.tasks.id, PLAN));
       const id = await addRun(PLAN, { state: "queued", waitReason: "usage_limit", nextAt });
-      expect((await get(GUEST, id)).body.run).toMatchObject({ wait: "usage_limit", until: nextAt.toISOString() });
+      const until = nextAt.toISOString();
+      await db().insert(schema.aiRunnerStatus).values({ state: "limit", pausedUntil: nextAt, lastSeen: new Date() });
+      for (const [who, seen] of [[MEMBER, until], [GUEST, null]] as const) {
+        const waits = { run: { id, state: "queued", wait: "usage_limit", until: seen } };
+        expect((await get(who, id)).body.run).toMatchObject({ wait: "usage_limit", until: seen });
+        const snapshot = await snapshotRoute.GET(read(who, "snapshot"), { params: Promise.resolve({ ws: SLUG }) });
+        const body = (await snapshot.json()) as Snapshot;
+        expect(body.tasks[PLAN], who).toMatchObject(waits);
+        // The runner's state, and the time its limit lifts, is in no guest's snapshot.
+        expect(body.aiRunner?.until ?? null, who).toBe(seen);
+        const tasks = await tasksRoute.GET(read(who, `tasks?ids=${PLAN}`), { params: Promise.resolve({ ws: SLUG }) });
+        expect(((await tasks.json()) as { tasks: Snapshot["tasks"] }).tasks[PLAN], who).toMatchObject(waits);
+        // A write answers with the task too.
+        const result = (await ok(who, "task.update", { id: PLAN, patch: { priority: who === GUEST ? "High" : "Urgent" } })) as unknown as { tasks: Task[] };
+        expect(result.tasks[0], who).toMatchObject(waits);
+      }
     });
 
     it("reads a run nobody claimed yet, with the stage's name in the project", async () => {

@@ -17,7 +17,7 @@ export async function GET(request: Request, ctx: RouteContext<"/api/w/[ws]/tasks
     const parsed = query.safeParse(Object.fromEntries(new URL(request.url).searchParams));
     if (!parsed.success) throw new HttpError(400, "invalid");
     const ids = parsed.data.ids;
-    const tasks = await loadTasks(undefined, member.workspaceId, [...(await visibleProjectIds(member))], ids);
+    const tasks = await loadTasks(undefined, member, [...(await visibleProjectIds(member))], ids);
     return Response.json({ tasks, missing: ids.filter((id) => !tasks[id]) }, { headers: { "cache-control": "private, no-store" } });
   } catch (error) {
     if (error instanceof HttpError) return error.toResponse();

@@ -245,7 +245,7 @@ export async function insertRepeatCopy(tx: Tx, by: By, sourceId: string, copy: T
 /** The committed rows to hand back (the client merges them, lib/taskMutations.ts mergeTaskResult). */
 async function rowsOf(tx: Tx, ctx: MemberCtx, w: World, ids: string[]): Promise<Task[]> {
   const visible = w.data.projects.filter((p) => canTask(actorOf(ctx), "view", p.id, w.data)).map((p) => p.id);
-  return Object.values(await loadTasks(tx, ctx.workspaceId, visible, ids));
+  return Object.values(await loadTasks(tx, ctx, visible, ids));
 }
 
 function assertMembers(w: World, projectId: string, people: (string | undefined)[]) {
@@ -441,7 +441,7 @@ const taskMove = defineMutation({
     const list = projectStatuses(w.places, input.projectId);
     const now = new Date();
     const lines: Line[] = [];
-    const moving = await loadTasks(tx, ctx.workspaceId, [root.projectId], ids);
+    const moving = await loadTasks(tx, ctx, [root.projectId], ids);
     // A status the new project lacks becomes To Do, and that notifies as any change does (TM:1335-1360).
     const notify = await notifier(tx, ctx, w.data, emit);
     for (const before of Object.values(moving)) {
@@ -546,7 +546,7 @@ const prioritySet = defineMutation({
   run: async ({ ctx, input, tx, emit }): Promise<TaskResult> => {
     const w = await loadWorld(tx, ctx);
     const wanted = [...new Set([...input.order, ...input.removed])];
-    const visible = new Set(Object.keys(await loadTasks(tx, ctx.workspaceId, w.data.projects.filter((p) => canTask(actorOf(ctx), "view", p.id, w.data)).map((p) => p.id), wanted)));
+    const visible = new Set(Object.keys(await loadTasks(tx, ctx, w.data.projects.filter((p) => canTask(actorOf(ctx), "view", p.id, w.data)).map((p) => p.id), wanted)));
     const order = [...new Set(input.order)].filter((id) => visible.has(id));
     const removed = [...new Set(input.removed)].filter((id) => visible.has(id));
     await tx

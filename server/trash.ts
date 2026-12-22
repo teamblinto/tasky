@@ -176,7 +176,7 @@ export const RESTORERS: Record<"trash" | "comment" | "file" | "time", Restorer> 
 async function result(c: Ctx): Promise<RestoreResult> {
   const { tx, ctx, data, out } = c;
   const visible = data.projects.filter((p) => canTask(actor(ctx), "view", p.id, data)).map((p) => p.id);
-  const tasks = out.taskIds.size ? await loadTasks(tx, ctx.workspaceId, visible, [...out.taskIds]) : {};
+  const tasks = out.taskIds.size ? await loadTasks(tx, ctx, visible, [...out.taskIds]) : {};
   const notes = out.noteIds.size ? (await tx.select().from(schema.notes).where(inArray(schema.notes.id, [...out.noteIds]))).map((n) => noteView(n, data, ctx)) : [];
   const details: DetailResult[] = [];
   for (const id of out.detailIds) details.push({ taskId: id, detail: await loadTaskDetail(tx, ctx, id) });
