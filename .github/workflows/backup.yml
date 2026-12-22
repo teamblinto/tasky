@@ -1,0 +1,43 @@
+# Nightly copy of the test stack's database and files to R2 (ops/backup,
+# docs/deploy.md). Runs the `backup` service that deploy.yml put on the host,
+# with the values of the environment's last deploy. Uses the same vars and
+# SSH secrets as deploy.yml. Fails while the BACKUP_S3_* secrets are empty.
+name: Backup
+
+on:
+  schedule:
+    - cron: "30 2 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+# Not the deploy's group: there this run could replace a waiting deploy.
+concurrency:
+  group: backup-test
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: Back up (test)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: test
+    env:
+      DEPLOY_TARGET: ${{ vars.DEPLOY_USER }}@${{ vars.DEPLOY_HOST }}
+      DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+    steps:
+      - name: SSH key
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_deploy && chmod 600 ~/.ssh/id_deploy
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          printf 'Host *\n  IdentityFile ~/.ssh/id_deploy\n  StrictHostKeyChecking yes\n' > ~/.ssh/config
+
+      - name: Run the backup
+        run: |
+          # DEPLOY_PATH is meant to expand here, as in deploy.yml.
+          # shellcheck disable=SC2029
+          ssh "$DEPLOY_TARGET" "cd '$DEPLOY_PATH' && docker compose --profile backup run --rm -T backup </dev/null"

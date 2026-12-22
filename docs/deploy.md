@@ -88,7 +88,7 @@ A test stack runs at https://tasky.blinto.co on a single Docker host
 - **Backups:** a `pg_dump` is taken before every migration, into
   `/srv/tasky/backups` (the newest 10 stay). If it fails or can't be read, the
   deploy stops with nothing changed. The dumps are on the same disk as the
-  database, so copy them elsewhere too. When only the code is wrong, redeploy
+  database; the nightly copy below leaves the server. When only the code is wrong, redeploy
   the previous image and keep the data: migrations only add. To restore the
   data (anything saved after the dump is lost), load it into a new database and
   swap the two; the old one stays as `tasky_old`:
@@ -100,6 +100,16 @@ A test stack runs at https://tasky.blinto.co on a single Docker host
   docker compose exec -T db psql -U tasky -d postgres -c 'alter database tasky rename to tasky_old' -c 'alter database tasky_new rename to tasky'
   docker compose start app
   ```
+- **Nightly copy off the server:** `.github/workflows/backup.yml` (02:30 UTC,
+  or Actions → Backup → Run workflow) runs `ops/backup` on the host: a
+  `pg_dump` to `postgres/` in the backup bucket, then every uploaded file not
+  yet there to `files/`. Files are only added: a deletion is never copied, and
+  a file that changed fails the run instead of replacing its copy. It uses the
+  values of the last deploy, so deploy once after setting or changing them.
+  While a `BACKUP_S3_*` secret is empty, deploys work as usual and the Backup
+  run fails with `backup not run, not set: …`. GitHub emails a failed
+  scheduled run to whoever last changed its schedule. [Setup](#backup-bucket),
+  [restore](#restore-from-the-backup-bucket).
 - **Who can sign in:** a `CREATOR_EMAILS` address (it can create a
   workspace), or anyone a workspace invites (Settings → Team). Everyone else
   lands on `/no-access`. Removing an email from the secret doesn't remove it
@@ -108,8 +118,9 @@ A test stack runs at https://tasky.blinto.co on a single Docker host
   `DEPLOY_USER`, `DEPLOY_PATH`, `APP_HOST`. Secrets: `DEPLOY_SSH_KEY`,
   `DEPLOY_KNOWN_HOSTS`, `POSTGRES_PASSWORD`, `S3_SECRET`,
   `BETTER_AUTH_SECRET`, `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (redirect
-  URI `https://tasky.blinto.co/api/auth/callback/google`), `CREATOR_EMAILS`, and for push
-  `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`.
+  URI `https://tasky.blinto.co/api/auth/callback/google`), `CREATOR_EMAILS`, for push
+  `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and for backups `BACKUP_S3_ENDPOINT`,
+  `BACKUP_S3_BUCKET`, `BACKUP_S3_KEY`, `BACKUP_S3_SECRET`.
 - **AI apps (MCP, [mcp.md](mcp.md)):** nothing to set. The address comes from
   `BETTER_AUTH_URL`, so changing the hostname means everyone connects again.
   The app needs outbound https to read an AI app's published metadata.
@@ -125,6 +136,52 @@ secrets (and required reviewers), and deploy it
 with Run workflow → `production` (`TASKY_ENV` becomes `production`). For R2
 instead of MinIO, add `S3_ENDPOINT`/`S3_KEY` to the generated `.env` and drop
 the `minio` service.
+
+### Backup bucket
+
+1. A private R2 bucket, used for nothing else.
+2. A lifecycle rule that deletes objects under `postgres/` after 30 days. No
+   rule for `files/`. (If backups stop for 30 days, no dump is left.)
+3. Recommended: bucket lock rules, `postgres/` for 30 days and `files/`
+   indefinitely. The token on the server can otherwise delete the backups.
+4. An R2 API token limited to that bucket, Object Read & Write.
+5. `gh secret set <name> --env test` for `BACKUP_S3_ENDPOINT`
+   (`https://<account id>.r2.cloudflarestorage.com`), `BACKUP_S3_BUCKET`,
+   `BACKUP_S3_KEY` and `BACKUP_S3_SECRET`.
+6. Actions → Deploy → Run workflow, then Actions → Backup → Run workflow.
+7. Do one restore into a scratch database (below, stopping before the rename),
+   and note the date here.
+
+**Last restore drill:** none yet (the bucket doesn't exist).
+
+### Restore from the backup bucket
+
+On a new server, first turn the Backup workflow off (`gh workflow disable
+Backup`) so it can't upload an empty database as the newest dump, then point
+the environment's vars at the server and run Deploy.
+
+```sh
+cd /srv/tasky && umask 077 && mkdir -p backups
+r='docker compose --profile backup run --rm -T backup backup.sh sh -c'
+# The newest dump is the last line.
+$r 'aws s3 ls "s3://$BACKUP_S3_BUCKET/postgres/" --endpoint-url "$BACKUP_S3_ENDPOINT"' </dev/null
+$r 'aws s3 cp "s3://$BACKUP_S3_BUCKET/postgres/$0" - --endpoint-url "$BACKUP_S3_ENDPOINT"' <file> </dev/null >backups/offsite.dump
+# Into a new, empty database.
+docker compose exec -T db createdb -U tasky tasky_new
+docker compose exec -T db pg_restore -U tasky -d tasky_new --clean --if-exists --no-owner --exit-on-error < backups/offsite.dump
+# Swap it in (the old one stays as tasky_old). Skip for a drill: drop tasky_new instead.
+docker compose stop app
+docker compose exec -T db psql -U tasky -d postgres -c 'alter database tasky rename to tasky_old' -c 'alter database tasky_new rename to tasky'
+# The uploaded files.
+$r 'rclone copy "dst:$BACKUP_S3_BUCKET/files" "src:$FILES_S3_BUCKET" --immutable --checksum' </dev/null
+docker compose start app
+```
+
+Then run Deploy again (it applies any newer migrations), and `gh workflow
+enable Backup`.
+
+To try the whole path on your own machine: `docker compose up -d`, then
+`sh ops/backup/test.sh <migrated test database>`.
 
 ## Push notifications
 

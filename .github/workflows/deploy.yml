@@ -9,7 +9,10 @@
 #            (ssh-keyscan of DEPLOY_HOST), POSTGRES_PASSWORD, S3_SECRET,
 #            BETTER_AUTH_SECRET, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET,
 #            CREATOR_EMAILS (comma-separated: who may create a workspace),
-#            VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY (optional: push notifications)
+#            VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY (optional: push notifications),
+#            BACKUP_S3_ENDPOINT, BACKUP_S3_BUCKET, BACKUP_S3_KEY,
+#            BACKUP_S3_SECRET (optional: nightly backups, backup.yml)
+# BACKUP_IMAGE, like APP_IMAGE, is set by this workflow in the host's .env.
 # Deploys keep the data (named volumes), back the database up before migrating, and never seed it.
 # A production deploy is a `production` environment with its own values (and
 # required reviewers), plus a trigger change below.
@@ -46,6 +49,7 @@ jobs:
       packages: write
     outputs:
       image: ${{ env.IMAGE }}:sha-${{ github.sha }}
+      backup-image: ${{ env.IMAGE }}-backup:sha-${{ github.sha }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -66,6 +70,14 @@ jobs:
           # Layer cache across runs (the pnpm install layer rarely changes).
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6
+        with:
+          context: ops/backup
+          push: true
+          tags: ${{ env.IMAGE }}-backup:sha-${{ github.sha }}
+          # Its own scope, so it doesn't replace the app's cache.
+          cache-from: type=gha,scope=backup
+          cache-to: type=gha,scope=backup,mode=max
 
   deploy:
     name: Deploy (${{ inputs.environment || 'test' }})
@@ -84,6 +96,7 @@ jobs:
       packages: read
     env:
       APP_IMAGE: ${{ needs.build.outputs.image }}
+      BACKUP_IMAGE: ${{ needs.build.outputs.backup-image }}
       DEPLOY_TARGET: ${{ vars.DEPLOY_USER }}@${{ vars.DEPLOY_HOST }}
       DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
     steps:
@@ -112,11 +125,15 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
           VAPID_PUBLIC_KEY: ${{ secrets.VAPID_PUBLIC_KEY }}
           VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
+          BACKUP_S3_ENDPOINT: ${{ secrets.BACKUP_S3_ENDPOINT }}
+          BACKUP_S3_BUCKET: ${{ secrets.BACKUP_S3_BUCKET }}
+          BACKUP_S3_KEY: ${{ secrets.BACKUP_S3_KEY }}
+          BACKUP_S3_SECRET: ${{ secrets.BACKUP_S3_SECRET }}
         run: |
           umask 077
           {
             echo "COMPOSE_PROJECT=tasky-${{ inputs.environment || 'test' }}"
-            for k in APP_IMAGE APP_HOST TASKY_ENV POSTGRES_PASSWORD S3_SECRET BETTER_AUTH_SECRET GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY; do
+            for k in APP_IMAGE APP_HOST TASKY_ENV POSTGRES_PASSWORD S3_SECRET BETTER_AUTH_SECRET GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY BACKUP_IMAGE BACKUP_S3_ENDPOINT BACKUP_S3_BUCKET BACKUP_S3_KEY BACKUP_S3_SECRET; do
               printf '%s=%s\n' "$k" "${!k}"
             done
           } > deploy.env
@@ -139,7 +156,7 @@ jobs:
           ssh "$DEPLOY_TARGET" "cd '$DEPLOY_PATH' && GHCR_USER='${{ github.actor }}' bash -s" <<EOF
           set -euo pipefail
           printf '%s' '$GHCR_TOKEN' | docker login ghcr.io -u "\$GHCR_USER" --password-stdin >/dev/null
-          docker compose pull --quiet app
+          docker compose --profile backup pull --quiet app backup
           docker logout ghcr.io >/dev/null
           docker compose up -d --wait db minio
           # A readable dump first, or nothing is migrated. The newest 10 are kept.

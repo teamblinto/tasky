@@ -87,6 +87,27 @@ services:
       - traefik.http.services.${COMPOSE_PROJECT:-tasky}.loadbalancer.server.port=10000
     logging: *logging
 
+  # One run a night (.github/workflows/backup.yml); the profile keeps `up`
+  # from starting it. Empty BACKUP_S3_* stops the run, never a deploy.
+  backup:
+    image: ${BACKUP_IMAGE:-tasky-backup}
+    profiles: [backup]
+    environment:
+      DATABASE_URL: postgres://tasky:${POSTGRES_PASSWORD}@db:5432/tasky
+      BACKUP_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
+      BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
+      BACKUP_S3_KEY: ${BACKUP_S3_KEY:-}
+      BACKUP_S3_SECRET: ${BACKUP_S3_SECRET:-}
+      FILES_S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+      FILES_S3_BUCKET: ${S3_BUCKET:-tasky}
+      FILES_S3_KEY: ${S3_KEY:-tasky}
+      FILES_S3_SECRET: ${S3_SECRET:-}
+    # internal: the database and files; proxy-network: the way out to R2.
+    networks: [internal, proxy-network]
+    labels:
+      - traefik.enable=false
+    logging: *logging
+
 networks:
   internal:
     internal: true
