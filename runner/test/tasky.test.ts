@@ -215,6 +215,23 @@ describe("retries", () => {
     await expect(done).resolves.toEqual(IDLE);
   });
 
+  it.each<[string, (t: Tasky) => Promise<unknown>, () => Response]>([
+    ["download", (t) => t.getFile(RUN, LEASE, "file123456"), () => new Response("bytes")],
+    ["upload", (t) => t.putFile(RUN, LEASE, { id: "file123456", name: "a.bin", data: new Uint8Array([1]) }), () => reply(201, { id: "file123456" })],
+  ])("gives a file %s 5 minutes: 25 MiB at under 1 Mbit/s", async (_, call, ok) => {
+    vi.useFakeTimers();
+    let aborted = 0;
+    const fetch = async (_: unknown, init?: RequestInit) =>
+      new Promise<Response>((done, fail) => {
+        setTimeout(() => done(ok()), 240_000);
+        init!.signal!.addEventListener("abort", () => (aborted++, fail(init!.signal!.reason)));
+      });
+    const done = call(createTasky({ url: "https://tasky.example", token: TOKEN, fetch: fetch as typeof globalThis.fetch }));
+    await vi.advanceTimersByTimeAsync(240_000);
+    await done;
+    expect(aborted).toBe(0);
+  });
+
   it("stops retrying when the caller's signal aborts", async () => {
     vi.useFakeTimers();
     const s = stubbed(reply(503));

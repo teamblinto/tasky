@@ -9,6 +9,8 @@
 import type { ClaimBody, ClaimReply, EventsBody, EventsReply, FinishBody, FinishReply, RunEvent, TaskForRun, UsageReport } from "../../lib/runner.ts";
 
 const TIMEOUT = 30_000;
+/** For a file's bytes: 25 MiB, Tasky's limit, takes 210 s at 1 Mbit/s. */
+const FILE_TIMEOUT = 300_000;
 const MAX_WAIT = 30_000;
 /** A `retry-after` is obeyed up to this. */
 const MAX_RETRY_AFTER = 300_000;
@@ -54,6 +56,8 @@ type Call = {
   lease?: string;
   body?: string | Uint8Array<ArrayBuffer>;
   type?: string;
+  /** Of one try, the answer's body included. */
+  timeout?: number;
   /** Ends the call: the request on its way and any further try. */
   signal?: AbortSignal;
   /** Ends further tries only. */
@@ -79,7 +83,7 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
       let why: string;
       // Not AbortSignal.timeout: tests can't move its clock.
       const attempt = new AbortController();
-      const timer = setTimeout(() => attempt.abort(), TIMEOUT);
+      const timer = setTimeout(() => attempt.abort(), c.timeout ?? TIMEOUT);
       const abort = () => attempt.abort(c.signal?.reason);
       c.signal?.addEventListener("abort", abort);
       try {
@@ -181,12 +185,12 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
       call("task", runPath(run, "task"), { lease, signal }, answer<TaskForRun>((a) => typeof a.name === "string")),
 
     getFile: (run: string, lease: string, id: string, signal?: AbortSignal) =>
-      call("file", runPath(run, `files?${new URLSearchParams({ id })}`), { lease, signal }, async (res) => new Uint8Array(await res.arrayBuffer())),
+      call("file", runPath(run, `files?${new URLSearchParams({ id })}`), { lease, signal, timeout: FILE_TIMEOUT }, async (res) => new Uint8Array(await res.arrayBuffer())),
 
     async putFile(run: string, lease: string, file: { id: string; name: string; data: Uint8Array<ArrayBuffer> }, signal?: AbortSignal): Promise<void> {
       const path = runPath(run, `files?${new URLSearchParams({ id: file.id, name: file.name })}`);
       try {
-        await call("upload", path, { method: "POST", lease, signal, type: "application/octet-stream", body: file.data }, answer<{ id: string }>((a) => typeof a.id === "string"));
+        await call("upload", path, { method: "POST", lease, signal, type: "application/octet-stream", body: file.data, timeout: FILE_TIMEOUT }, answer<{ id: string }>((a) => typeof a.id === "string"));
       } catch (error) {
         // The runner chose the id, so this file is already there.
         if (!(error instanceof TaskyError && error.code === "id_conflict")) throw error;
