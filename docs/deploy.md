@@ -29,7 +29,8 @@ refuses to run unless `TASKY_ALLOW_SEED=1` (set on preview only).
    empty until Phases 2 and 7 use them:
    `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `GOOGLE_CLIENT_ID`,
    `GOOGLE_CLIENT_SECRET`, `S3_ENDPOINT`, `S3_BUCKET`, `S3_KEY`, `S3_SECRET`,
-   `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` ([Push notifications](#push-notifications)).
+   `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` ([Push notifications](#push-notifications)),
+   and `RUNNER_TOKEN_HASH`, empty until AI runs are wanted ([AI runner](#ai-runner)).
 4. **R2:**
    - a private bucket for files (Phase 7) with **object versioning on**;
    - a separate private bucket for backups, with a **lifecycle rule that
@@ -91,11 +92,12 @@ A test stack runs at https://tasky.blinto.co on a single Docker host
   database; the nightly copy below leaves the server. When only the code is wrong, redeploy
   the previous image and keep the data: migrations only add. To restore the
   data (anything saved after the dump is lost), load it into a new database and
-  swap the two; the old one stays as `tasky_old`:
+  swap the two; the old one stays as `tasky_old`. Put the dump's name after
+  `f=`; while it is empty nothing is stopped or changed:
 
   ```sh
-  f=<file>
-  cd /srv/tasky && docker compose stop app &&
+  f=
+  cd /srv/tasky && [ -n "$f" ] && docker compose stop app &&
     docker compose exec -T db dropdb -U tasky --if-exists tasky_new </dev/null &&
     docker compose exec -T db createdb -U tasky tasky_new </dev/null &&
     docker compose exec -T db pg_restore -U tasky -d tasky_new --exit-on-error < "backups/$f" &&
@@ -122,14 +124,16 @@ A test stack runs at https://tasky.blinto.co on a single Docker host
   `BETTER_AUTH_SECRET`, `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (redirect
   URI `https://tasky.blinto.co/api/auth/callback/google`), `CREATOR_EMAILS`, for push
   `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, and for backups `BACKUP_S3_ENDPOINT`,
-  `BACKUP_S3_BUCKET`, `BACKUP_S3_KEY`, `BACKUP_S3_SECRET`.
+  `BACKUP_S3_BUCKET`, `BACKUP_S3_KEY`, `BACKUP_S3_SECRET`, and for AI runs
+  `RUNNER_TOKEN_HASH` ([AI runner](#ai-runner)).
 - **AI apps (MCP, [mcp.md](mcp.md)):** nothing to set. The address comes from
   `BETTER_AUTH_URL`, so changing the hostname means everyone connects again.
   The app needs outbound https to read an AI app's published metadata.
 - **Cloudflare:** AI apps call `/api/mcp`, `/api/auth/oauth2/*` and
-  `/.well-known/oauth-*` from their own servers: no rule may challenge those
-  paths. The hostname is proxied; SSL mode must be Full or Full
-  (strict). Flexible loops on the https redirect.
+  `/.well-known/oauth-*` from their own servers, and the AI runner calls
+  `/api/runner/*`: no rule may challenge those paths. The hostname is
+  proxied; SSL mode must be Full or Full (strict). Flexible loops on the https
+  redirect.
 - **Logs:** `ssh tasky-deploy@209.126.83.109`, then
   `cd /srv/tasky && docker compose logs -f app`.
 
@@ -138,6 +142,24 @@ secrets (and required reviewers), and deploy it
 with Run workflow → `production` (`TASKY_ENV` becomes `production`). For R2
 instead of MinIO, add `S3_ENDPOINT`/`S3_KEY` to the generated `.env` and drop
 the `minio` service.
+
+### AI runner
+
+`RUNNER_TOKEN_HASH` switches AI runs on. While it is empty, deploys work as
+usual, no run is created and the runner's routes answer 404. Make a token and
+its hash:
+
+```sh
+node -e 'const c=require("crypto");const t="tskr_"+c.randomBytes(32).toString("base64url");console.log(t);console.log(c.createHash("sha256").update(t).digest("hex"))'
+```
+
+The first line is the token: it goes on the runner only. The second is its
+hash: set it as `RUNNER_TOKEN_HASH` (`gh secret set RUNNER_TOKEN_HASH --env
+test`), then deploy.
+
+To change the token without a gap, set both hashes, separated by a comma, and
+deploy; give the runner the new token; then remove the old hash and deploy
+again.
 
 ### Backup bucket
 
