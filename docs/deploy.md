@@ -94,9 +94,11 @@ A test stack runs at https://tasky.blinto.co on a single Docker host
   swap the two; the old one stays as `tasky_old`:
 
   ```sh
-  cd /srv/tasky && docker compose stop app
-  docker compose exec -T db createdb -U tasky tasky_new </dev/null &&
-    docker compose exec -T db pg_restore -U tasky -d tasky_new --exit-on-error < backups/<file> &&
+  f=<file>
+  cd /srv/tasky && docker compose stop app &&
+    docker compose exec -T db dropdb -U tasky --if-exists tasky_new </dev/null &&
+    docker compose exec -T db createdb -U tasky tasky_new </dev/null &&
+    docker compose exec -T db pg_restore -U tasky -d tasky_new --exit-on-error < "backups/$f" &&
     docker compose exec -T db psql -U tasky -d postgres -1 -v ON_ERROR_STOP=1 -c 'alter database tasky rename to tasky_old' -c 'alter database tasky_new rename to tasky' </dev/null
   docker compose start app
   ```

@@ -240,6 +240,25 @@ describe("Store: back online", () => {
     expect(store.hasFailed()).toBe(true);
   });
 
+  it("leaves a status change that may have reached the server to Retry, but sends one made offline or another field", async () => {
+    for (const [patch, error, sends] of [
+      [{ status: "progress" }, "network", 1],
+      [{ status: "progress" }, "offline", 2],
+      [{ priority: "Low" }, "network", 2],
+    ] as const) {
+      const t = manualTransport();
+      const store = new Store<S, object>({ names: {} }, {}, t.send);
+      const saved = store.mutate({ name: "task.update", args: { id: "t", patch }, apply: (s) => s });
+      t.calls[0].resolve({ ok: false, status: 0, error });
+      await saved;
+      const back = store.reconnected([0]);
+      t.calls[1]?.resolve({ ok: true, result: null });
+      await back;
+      expect(t.calls, `${Object.values(patch)} ${error}`).toHaveLength(sends);
+      expect(store.hasFailed()).toBe(sends === 1);
+    }
+  });
+
   it("tries a gateway error again, but not a refusal", async () => {
     for (const [status, sends] of [[503, 3], [403, 1]] as const) {
       let sent = 0;

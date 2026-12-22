@@ -6,7 +6,7 @@ import { ACTIVE_STATES, defaultStages, nextStage, WORKFLOW_SCHEMAS, type StageMo
 import type { Snapshot } from "@/server/snapshot";
 import { loadWorkflow, openStatusEditor, sedDirty, statusEditorValues } from "@/ui/places/statusEditorValues";
 import type { UiState } from "@/ui/shell/viewModel";
-import { DEFAULT_TASK_UI } from "@/lib/selectors/tasks";
+import { DEFAULT_TASK_UI, LIST_FILTERS } from "@/lib/selectors/tasks";
 import { taskValues } from "@/ui/tasks/taskValues";
 
 const template = BUILTIN_TEMPLATES.find((t) => t.id === "tpl-workflow")!;
@@ -391,7 +391,8 @@ describe("status editor: workflow", () => {
 
 // A card moved on a project's board or Workflow view (ui/tasks/taskValues.ts).
 describe("moving a card", () => {
-  const move = (view: "board" | "workflow") => {
+  /** Drops task "a" on each column in turn and returns the ids kept shown. */
+  const move = (view: "board" | "workflow", { keys = ["st-progress"], mtNew = [] as string[], hidden = [] as string[] } = {}) => {
     const snapshot = {
       me: { id: "me", name: "Me", email: "", image: null },
       membership: { role: "owner", profile: {}, prefs: {}, priorityOrder: [] },
@@ -406,16 +407,28 @@ describe("moving a card", () => {
       sprints: [],
       tasks: { a: { id: "a", projectId: "p1", parent: "", name: "a", status: "todo", priority: "Normal", assignee: "me", pm: "me", dept: "", due: "", time: "", estimate: {} } },
     } as unknown as Snapshot;
-    let ui = { ...DEFAULT_TASK_UI, page: "project", projectId: "p1", mtView: { project: view }, menu: null, mtDraft: "", mtDraftTask: { priority: "Normal", assignee: "me", due: "", time: "", start: "", startTime: "" }, tv: {} } as unknown as UiState;
+    const pjFilters = { ...LIST_FILTERS, status: { ...LIST_FILTERS.status, ...Object.fromEntries(hidden.map((id) => [id, false])) } };
+    let ui = { ...DEFAULT_TASK_UI, mtNew, pjFilters, page: "project", projectId: "p1", mtView: { project: view }, menu: null, mtDraft: "", mtDraftTask: { priority: "Normal", assignee: "me", due: "", time: "", start: "", startTime: "" }, tv: {} } as unknown as UiState;
     const update = vi.fn();
     const deps = { getUi: () => ui, setUi: (patch: Partial<UiState>) => void (ui = { ...ui, ...patch }), getServer: () => snapshot, acts: { update }, today: "2026-11-30" } as unknown as Parameters<typeof taskValues>[2];
-    taskValues(snapshot, ui, deps).mt.moveTask("a", "st-progress");
-    expect(update).toHaveBeenCalledWith("a", { status: "progress" });
+    for (const key of keys) {
+      taskValues(snapshot, ui, deps).mt.moveTask("a", key);
+      expect(update).toHaveBeenLastCalledWith("a", { status: key.slice(3) });
+    }
+    expect(update).toHaveBeenCalledTimes(keys.length);
     return ui.mtNew;
   };
 
-  it("keeps a card dropped in the Workflow view shown, whatever the filter hides, as a task added there", () => {
-    expect(move("workflow")).toEqual(["a"]);
+  it("keeps a card dropped on a column the filter hides shown, once, as a task added there", () => {
+    expect(move("workflow")).toEqual([]);
+    expect(move("workflow", { hidden: ["progress"] })).toEqual(["a"]);
+    expect(move("workflow", { hidden: ["progress"], keys: ["st-progress", "st-progress"] })).toEqual(["a"]);
     expect(move("board")).toEqual([]);
   });
+
+  it("lets the filter hide a card completed by a drop, also one kept shown before", () => {
+    expect(move("workflow", { keys: ["st-done"] })).toEqual([]);
+    expect(move("workflow", { keys: ["st-done"], mtNew: ["b", "a"] })).toEqual(["b"]);
+  });
+
 });

@@ -300,6 +300,31 @@ test.describe("notes (new app only)", () => {
     }
   });
 
+  test("a Back that arrives before the app's own page change has rendered opens the page in the URL", async ({ browser }, testInfo) => {
+    const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+    const owner = await signedIn(browser, APP_URL, "owner", "/notes");
+    const page = owner.page;
+    try {
+      await expect(page.getByText("Take a note…")).toBeVisible();
+      // A real Back is asynchronous and can lose to the render, so this stands in for it, in the same task as the push.
+      await page.evaluate((notes) => {
+        const push = window.history.pushState;
+        window.history.pushState = function (...args) {
+          push.apply(this, args);
+          if (!String(args[2]).endsWith("/my-tasks")) return;
+          window.history.pushState = push;
+          window.history.replaceState(window.history.state, "", notes);
+          window.dispatchEvent(new PopStateEvent("popstate", { state: window.history.state }));
+        };
+      }, `/${SLUG}/notes`);
+      await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "My Tasks" }).click();
+      await expect(page).toHaveURL(new RegExp(`/${SLUG}/notes$`));
+      await expect(page.getByText("Take a note…")).toBeVisible();
+    } finally {
+      await owner.context.close();
+    }
+  });
+
   test("closing an emptied note deletes it, unless someone else has it open", async ({ browser }, testInfo) => {
     const { APP_URL } = testInfo.project.metadata as Record<string, string>;
     const db = database();
