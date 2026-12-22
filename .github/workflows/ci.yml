@@ -97,6 +97,9 @@ jobs:
         working-directory: runner
       - run: pnpm test
         working-directory: runner
+        env:
+          # Fail, don't skip, when the tests of the run limits can't run.
+          REQUIRE_SYSTEMD: "1"
       - name: Dependency audit (SEC-25)
         run: pnpm audit --prod
         working-directory: runner

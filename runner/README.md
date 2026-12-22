@@ -8,6 +8,7 @@ It is not complete: today it checks its settings and reports to Tasky, and it cl
 
 - Node 22.18 or later. It runs the TypeScript as it is, so there is no build step.
 - A user that is not root, signed in to Claude.
+- Linux with systemd 254 or later, and a systemd manager for that user that is always there (`loginctl enable-linger`). Without one the runner refuses to start, and to start a run if the manager goes away later.
 - The root's dependencies installed too (`pnpm install` there): the types shared with Tasky are in `lib/`.
 
 ## Run it
@@ -26,11 +27,18 @@ node src/main.ts                 # in runner/
 | `MAX_RUNS` | 2 | Runs at once, 1 to 10 |
 | `WEB_ALLOWED_DOMAINS` | empty | Domains for "Restricted" web access, separated by commas. Empty turns the web tools off there |
 | `RUN_MEMORY_MAX` | `2G` | Memory limit of a run |
+| `RUNNER_ALLOW_NO_SCOPE` | off | **Unsafe, for development and tests only.** `1` lets it run without a systemd user manager. Runs then have no memory, CPU or process limit, and stopping a run can miss processes that left its process group |
 
 It refuses to start when one of these is set, also to nothing:
 
 - `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY`: runs use the user's own Claude login only.
 - `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`, `DISABLE_GROWTHBOOK`: they break Remote Control.
+
+## Processes
+
+Each run is a systemd scope of its own, `tasky-run-<run id>-<attempt>.scope` in `tasky-runs.slice`, with limits for memory, CPU and processes. When a run ends, everything in its scope is killed. If the runner itself is killed, a run's process that left its process group stays until the runner starts again and empties the slice. So use one runner per user.
+
+A run gets a short, fixed list of environment variables (`src/launch.ts`). It can read all of them: never add one that holds a secret.
 
 ## Updating the Claude Agent SDK
 
@@ -42,3 +50,5 @@ Dependabot leaves `@anthropic-ai/claude-agent-sdk` alone: its version is changed
 pnpm test
 pnpm typecheck
 ```
+
+The tests that need systemd are left out where `systemd-run --user` doesn't work. `REQUIRE_SYSTEMD=1` makes that a failure.

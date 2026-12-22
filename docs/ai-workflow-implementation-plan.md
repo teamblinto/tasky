@@ -1275,22 +1275,26 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 
 ### P2-11: Process launcher and scopes (M)
 
-**Goal:** each run's processes are limited, and none outlive the run or the runner.
+**Goal:** each run's processes are limited, and none outlive the run. What a killed runner leaves is ended when it starts again.
 **Depends on:** P2-10, [P0: S3, S4, S5].
-**Files:** create `runner/src/launch.ts`, `runner/src/scope.ts`, `runner/test/launch.test.ts`.
+**Files:** create `runner/src/launch.ts`, `runner/src/scope.ts`, `runner/test/launch.test.ts`. Change `runner/src/main.ts` (the check at the start), `runner/README.md`, `.github/workflows/ci.yml`.
 
 **Changes**
 
 ```ts
-export function launchClaude(o: SpawnOptions, scope: string, limits: ScopeLimits): SpawnedProcess;   // for Options.spawnClaudeCodeProcess
+export function launchClaude(o: SpawnOptions, scope: string, limits: ScopeLimits, onStderr?: (text: string) => void): SpawnedProcess;   // for Options.spawnClaudeCodeProcess. The SDK's own `stderr` option gets nothing then
+export function claudeEnv(from: NodeJS.ProcessEnv, dir: string): Record<string, string>;   // the list below; launchClaude applies it itself
+export function scopeName(runId: string, attempt: number): string;
 export async function stopScope(name: string): Promise<void>;        // everything in it, now
-export async function stopLeftovers(): Promise<void>;                 // tasky-runs.slice, when the runner starts
-export async function wasKilledForMemory(name: string): Promise<boolean>;
+export async function stopLeftovers(slice?: string): Promise<void>;   // tasky-runs.slice, when the runner starts
+export async function wasKilledForMemory(name: string): Promise<boolean>;   // a yes is given once: it removes the failed scope
 ```
 
 - Scope name `tasky-run-<runId>-<attempt>`, slice `tasky-runs.slice`. Properties: `MemoryMax`, `MemorySwapMax=0`, `TasksMax=256`, `CPUQuota=200%`, `OOMPolicy=stop`, `TimeoutStopSec=10s`, `Delegate=yes`.
-- Environment for Claude from a short list only: `PATH`, `HOME`, `LANG`, `TZ`, `TMPDIR` (inside the task folder), `XDG_RUNTIME_DIR`, plus `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, `ENABLE_CLAUDEAI_MCP_SERVERS=false`, `DISABLE_AUTOUPDATER=1`, `DISABLE_ERROR_REPORTING=1`. The runner's token is never in it.
-- If the launcher sees no systemd (tests, development), it uses the process group only.
+- Environment for Claude from a short list only: `PATH`, `HOME`, `LANG`, `TZ`, `TMPDIR` (inside the task folder), `XDG_RUNTIME_DIR`, plus `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1`, `ENABLE_CLAUDEAI_MCP_SERVERS=false`, `DISABLE_AUTOUPDATER=1`, `DISABLE_ERROR_REPORTING=1`, `BUN_ENABLE_CRASH_REPORTING=0`. The runner's token is never in it. The launcher drops everything else, also what the SDK or `Options.env` adds.
+- `stopScope` and `stopLeftovers` reject when something may still run. A run may not be finished then.
+- `attempt` starts again at 1 after an answer, so a scope name can come back. A failed scope of that name is removed at the launch. One that still runs makes the launch fail.
+- Without a working systemd user manager the runner refuses to start (`checkSystemd()` in `main.ts`), and `launchClaude` throws, also when the manager goes away later. Only `RUNNER_ALLOW_NO_SCOPE=1` (tests and development, unsafe) allows the process group alone.
 
 **T3 Code to reuse** (at `2d4fe89052`)
 
@@ -1302,7 +1306,7 @@ export async function wasKilledForMemory(name: string): Promise<boolean>;
 | `apps/server/src/process/agentScope.ts` 145–171, 411–443, and 61–78, 280–301, 350–377 | Adapt: leftovers, `cgroup.kill` then `systemctl --user kill`, memory kill detection |
 | `apps/server/src/provider/Drivers/ClaudeHome.ts` 54–85 | Its list of inherited Claude variables, as a test that none gets through |
 
-**Tests:** on Linux in CI: killing the launcher kills a grandchild; `stopScope` ends a process that ignores `SIGTERM`; stderr is drained; no variable outside the list is passed. Tests that need systemd run only when `systemd-run --user` works, and always on the VPS (P2-19).
+**Tests:** on Linux in CI: killing the launcher kills a grandchild in the same process group, and `stopLeftovers` one that left it (`setsid`); `stopScope` ends a process that ignores `SIGTERM`; stderr is drained; no variable outside the list is passed. Tests that need systemd run only when `systemd-run --user` works. In CI (`REQUIRE_SYSTEMD=1`) and on the VPS (P2-19) they must run.
 **Done when:** the tests pass, and S3 to S5 from Phase 0 pass again with this code.
 
 ### P2-12: Session options, prompt and guard (M)
