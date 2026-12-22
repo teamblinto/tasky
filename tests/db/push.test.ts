@@ -27,7 +27,7 @@ Object.assign(process.env, {
 const { getAuth } = await import("@/server/auth");
 const { isPushEndpoint } = await import("@/server/push");
 const { sendPushes } = await import("@/server/pushSend");
-const { finishRun } = await import("@/server/runs");
+const { claimRun, finishRun, resetLoginNotes } = await import("@/server/runs");
 const { JOBS, runJob } = await import("@/server/jobs/runner");
 const inboxRoute = await import("@/app/api/w/[ws]/inbox/route");
 const mutationRoute = await import("@/app/api/w/[ws]/m/[name]/route");
@@ -349,6 +349,17 @@ describe.skipIf(!hasDb)("Web Push", () => {
       const got = Object.fromEntries(s.got.map((g) => [g.payload.id, g.payload]));
       expect(got.zpai).toMatchObject({ body: "Claude: All done" });
       expect(got.zprunner).toMatchObject({ title: "Tasky AI", body: "Claude needs you to sign in again", url: `/${SLUG}/inbox` });
+    });
+    it("pushes the note a claim makes about a lost login", async () => {
+      await on(OWNER);
+      await db().insert(schema.projectWorkflows).values({ projectId: WEBSITE, workspaceId: WS, enabled: true });
+      resetLoginNotes();
+      await claimRun({ version: "1", want: 0, login: { ok: false, endsAt: null }, usage: null });
+      const s = service();
+      await sendPushes(s.send);
+      expect(s.got.map((g) => g.payload)).toMatchObject([{ title: "Tasky AI", body: "Claude needs to be signed in again on the runner. Runs are waiting.", url: `/${SLUG}/inbox` }]);
+      // One row for the whole database: other files expect none.
+      await db().delete(schema.aiRunnerStatus);
     });
     it("someone without a role gets neither", async () => {
       await queueAll(MEMBER);

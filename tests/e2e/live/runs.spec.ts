@@ -613,3 +613,36 @@ test("a change that would cancel Claude's work asks first, also from Convert to 
   await expect(panel).toHaveCount(0);
   await expect.poll(async () => (await read(task.id)).parent).toBe(parent.id);
 });
+
+test("the owner is told in the Inbox when the runner's sign-in is lost", async ({ browser }, testInfo) => {
+  const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+  const { context, page, useWorkflow, runner } = await setup(browser, APP_URL);
+  await useWorkflow();
+  const note = "Claude needs to be signed in again on the runner. Runs are waiting.";
+  // A change of what the runner says is what makes Tasky look.
+  await runner.health(true);
+  cleanups.push(() => runner.health(true));
+  await runner.health(false);
+  // Other specs' Inboxes are left as they were.
+  cleanups.push(async () => {
+    const { inbox } = (await (await context.request.get(`${APP_URL}/api/w/${SLUG}/inbox`)).json()) as { inbox: { id: string; runner?: true }[] };
+    await mutate(page, "inbox.mark", { ids: inbox.filter((n) => n.runner).map((n) => n.id), read: true, cleared: true });
+  });
+
+  await page.goto(`${APP_URL}/${SLUG}/inbox`);
+  const row = page.locator(".zt-inbox-note", { hasText: note });
+  await expect(row).toBeVisible();
+  await expect(row).toContainText("Tasky AI");
+  for (const [name, width, height] of [
+    ["runner-note-desktop.png", 1440, 900],
+    ["runner-note-phone.png", 390, 844],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    // All of the text, inside the row and the screen.
+    const message = row.getByText(note);
+    await expect(message).toBeInViewport({ ratio: 1 });
+    expect(await message.evaluate((el) => el.scrollWidth - el.clientWidth), name).toBeLessThanOrEqual(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth), name).toBeLessThanOrEqual(width);
+    await page.screenshot({ path: testInfo.outputPath(name) });
+  }
+});

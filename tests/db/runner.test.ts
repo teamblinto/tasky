@@ -40,7 +40,7 @@ Object.assign(process.env, {
 const { getAuth } = await import("@/server/auth");
 const { hashToken, resetTokenLimits, take } = await import("@/server/apiTokens");
 const { requireRunner } = await import("@/server/runnerAuth");
-const { claimRun, requeueRuns, saveEvents } = await import("@/server/runs");
+const { claimRun, requeueRuns, resetLoginNotes, saveEvents } = await import("@/server/runs");
 const { runEventsPurge } = await import("@/server/jobs/daily");
 const { sweepRuns } = await import("@/server/runState");
 const { setPublisher } = await import("@/server/events");
@@ -195,6 +195,7 @@ describe.skipIf(!hasDb)("claiming a run", () => {
   beforeEach(async () => {
     process.env.RUNNER_TOKEN_HASH = "a".repeat(64);
     resetTokenLimits();
+    resetLoginNotes();
     const seed = JSON.parse(readFileSync("fixtures/seed.json", "utf8")) as SeedFile;
     await deleteWorkspace(db(), WS);
     await insertRows(db(), seedToRows(seed).rows);
@@ -447,6 +448,130 @@ describe.skipIf(!hasDb)("claiming a run", () => {
       } finally {
         await db().delete(schema.workspaces).where(inArray(schema.workspaces.id, [off, gone]));
       }
+    });
+  });
+
+  describe("the notes about the runner's login", () => {
+    const NOW = new Date("2026-12-22T12:00:00Z");
+    const HOUR = 60 * MIN;
+    const at = (ms: number) => new Date(NOW.getTime() + ms);
+    const LOST = "Claude needs to be signed in again on the runner. Runs are waiting.";
+    const soon = (date: string) => `Claude's sign-in on the runner ends on ${date}. Sign in again before then.`;
+    const call = (now: Date, login: Partial<ClaimBody["login"]> = {}) => claimRun(report({ want: 0, login: { ok: true, endsAt: null, ...login } }), now);
+    const notes = async (workspaceId = WS) =>
+      (await db().select().from(schema.notifications).where(and(eq(schema.notifications.workspaceId, workspaceId), eq(schema.notifications.kind, "runner"))).orderBy(schema.notifications.seq)).map(
+        (n) => ({ to: n.recipientId, pre: (n.parts as { pre: string }).pre, key: n.dedupeKey }),
+      );
+    const OTHER = "runner-ws-two";
+    /** A second workspace of the same owner, with a workflow that is on. */
+    async function secondWorkspace() {
+      await db().insert(schema.workspaces).values({ id: OTHER, slug: OTHER, name: OTHER, ownerId: OWNER });
+      await db().insert(schema.memberships).values({ workspaceId: OTHER, userId: OWNER, email: "two@example.com", role: "owner", status: "active" });
+      await db().insert(schema.spaces).values({ id: `${OTHER}-s`, workspaceId: OTHER, name: "S", position: 0 });
+      await db().insert(schema.projects).values({ id: `${OTHER}-p`, workspaceId: OTHER, spaceId: `${OTHER}-s`, name: "P", position: 0 });
+      await db().insert(schema.projectWorkflows).values({ projectId: `${OTHER}-p`, workspaceId: OTHER, enabled: true });
+    }
+    afterEach(() => db().delete(schema.workspaces).where(eq(schema.workspaces.id, OTHER)));
+
+    it("tells the owner 7 days ahead and not 8, once", async () => {
+      const endsAt = new Date(NOW.getTime() + 23 * DAY).toISOString();
+      await call(at(15 * DAY), { endsAt });
+      expect(await notes()).toEqual([]);
+      events.length = 0;
+      await call(at(16 * DAY), { endsAt });
+      const sent = [{ to: OWNER, pre: soon("Jan 14"), key: `runner-login:${WS}:2027-01-14` }];
+      expect(await notes()).toEqual(sent);
+      expect(events).toContainEqual({ ws: WS, event: { type: "inbox", id: OWNER, op: "new" }, to: { userId: OWNER } });
+      const [row] = await db().select().from(schema.notifications).where(eq(schema.notifications.kind, "runner"));
+      expect(row).toMatchObject({ actorId: null, taskId: null, parts: { pre: soon("Jan 14") } });
+      await call(at(16 * DAY + 5000), { endsAt });
+      await call(at(17 * DAY), { endsAt });
+      resetLoginNotes(); // The app restarted.
+      await call(at(18 * DAY), { endsAt });
+      expect(await notes()).toEqual(sent);
+    });
+
+    it("says the day as the owner reads dates, in the workspace's time zone", async () => {
+      await db().update(schema.workspaces).set({ timezone: "Asia/Dhaka" }).where(eq(schema.workspaces.id, WS));
+      await db().update(schema.memberships).set({ profile: { dateFmt: "dmy" } }).where(and(eq(schema.memberships.workspaceId, WS), eq(schema.memberships.userId, OWNER)));
+      await call(NOW, { endsAt: "2026-12-26T20:00:00Z" });
+      expect(await notes()).toEqual([{ to: OWNER, pre: soon("27 Dec"), key: `runner-login:${WS}:2026-12-27` }]);
+    });
+
+    it("says nothing for a login without an end, or with one that passed", async () => {
+      await call(NOW);
+      await call(at(5000), { endsAt: at(-DAY).toISOString() });
+      await call(at(10_000), { endsAt: NOW.toISOString() });
+      expect(await notes()).toEqual([]);
+    });
+
+    it("says a lost login once a day of the workspace, and only that", async () => {
+      await db().update(schema.workspaces).set({ timezone: "Asia/Dhaka" }).where(eq(schema.workspaces.id, WS));
+      const lost = { ok: false, endsAt: at(DAY).toISOString() };
+      await call(NOW, lost);
+      await call(at(5000), lost);
+      await call(at(2 * HOUR), lost);
+      const today = [{ to: OWNER, pre: LOST, key: `runner-login-lost:${WS}:2026-12-22` }];
+      expect(await notes()).toEqual(today);
+      // 00:00 on 23 December in Dhaka.
+      await call(at(6 * HOUR), lost);
+      expect(await notes()).toEqual([...today, { to: OWNER, pre: LOST, key: `runner-login-lost:${WS}:2026-12-23` }]);
+    });
+
+    it("tells no workspace without a workflow, and tells one within an hour of its first", async () => {
+      await patchWorkflow({ enabled: false });
+      await call(NOW, { ok: false });
+      expect(await notes()).toEqual([]);
+      await patchWorkflow({ enabled: true });
+      await db().update(schema.projects).set({ deletedAt: NOW }).where(eq(schema.projects.id, WEBSITE));
+      await call(at(HOUR), { ok: false });
+      expect(await notes()).toEqual([]);
+      await db().update(schema.projects).set({ deletedAt: null }).where(eq(schema.projects.id, WEBSITE));
+      // Looked less than an hour ago.
+      await call(at(2 * HOUR - 1), { ok: false });
+      expect(await notes()).toEqual([]);
+      await call(at(2 * HOUR), { ok: false });
+      expect(await notes()).toHaveLength(1);
+    });
+
+    it("looks again at once when the login changes", async () => {
+      await patchWorkflow({ enabled: false });
+      await call(NOW, { ok: false });
+      await call(at(5000));
+      await patchWorkflow({ enabled: true });
+      await call(at(10_000), { ok: false });
+      expect(await notes()).toHaveLength(1);
+    });
+
+    it("tells a new owner", async () => {
+      await call(NOW, { ok: false });
+      await db().update(schema.workspaces).set({ ownerId: "demo-amina" }).where(eq(schema.workspaces.id, WS));
+      await call(at(HOUR), { ok: false });
+      expect((await notes()).map((n) => n.to)).toEqual([OWNER, "demo-amina"]);
+    });
+
+    it("gives one person who owns two workspaces a note in each, whatever they switched off", async () => {
+      await secondWorkspace();
+      await db().update(schema.memberships).set({ profile: { notif: { assign: false, status: false, due: false, mention: false, comment: false, sprint: false, approval: false } } }).where(eq(schema.memberships.userId, OWNER));
+      await call(NOW, { ok: false });
+      expect((await notes()).map((n) => n.to)).toEqual([OWNER]);
+      expect((await notes(OTHER)).map((n) => n.to)).toEqual([OWNER]);
+    });
+
+    it("gives the run even when the note can't be saved, and sends it a minute later", async () => {
+      vi.spyOn(console, "log").mockImplementation(() => {});
+      const id = await addRun();
+      await db().execute(sql`alter table notifications add constraint runner_test_fail check (kind <> 'runner') not valid`);
+      try {
+        expect((await claimRun(report({ login: { ok: true, endsAt: at(DAY).toISOString() } }), NOW)).run?.id).toBe(id);
+        expect(await notes()).toEqual([]);
+      } finally {
+        await db().execute(sql`alter table notifications drop constraint runner_test_fail`);
+      }
+      await call(at(MIN - 1), { endsAt: at(DAY).toISOString() });
+      expect(await notes()).toEqual([]);
+      await call(at(MIN), { endsAt: at(DAY).toISOString() });
+      expect(await notes()).toHaveLength(1);
     });
   });
 

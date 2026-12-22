@@ -112,3 +112,19 @@ export async function readRequestNotes(tx: Tx, emit: Emit, workspaceId: string, 
   const read = await tx.update(n).set({ readAt: new Date() }).where(and(about, inArray(n.id, rows.map((x) => x.id)))).returning({ to: n.recipientId });
   for (const to of new Set(read.map((x) => x.to))) emit({ type: "inbox", id: to, op: "upd" }, { userId: to });
 }
+
+/**
+ * The note to a workspace's owner about the runner's login. No task, and no
+ * switch turns it off: work stops without it. `dedupeKey` makes it at most
+ * once per person. Emits: inbox new to the owner.
+ */
+export async function notifyRunner(tx: Tx, workspaceId: string, ownerId: string, text: string, dedupeKey: string, emit: Emit): Promise<void> {
+  const [made] = await tx
+    .insert(schema.notifications)
+    .values({ id: createId(), workspaceId, recipientId: ownerId, kind: "runner", parts: { pre: text }, dedupeKey })
+    .onConflictDoNothing({ target: [schema.notifications.recipientId, schema.notifications.dedupeKey] })
+    .returning({ id: schema.notifications.id });
+  if (!made) return;
+  await queuePush(tx, ownerId, made.id);
+  emit({ type: "inbox", id: ownerId, op: "new" }, { userId: ownerId });
+}
