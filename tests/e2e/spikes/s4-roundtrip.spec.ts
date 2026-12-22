@@ -143,6 +143,15 @@ test.describe("local-mode editor", () => {
     await expect(editor(page)).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(bar).toHaveCount(0);
+    // The browser reports a command's selection late, sometimes after Escape: the toolbar stays away.
+    await page.evaluate(() => document.dispatchEvent(new Event("selectionchange")));
+    await expect(bar).toHaveCount(0);
+    // A new selection of the same text shows it again.
+    await page.keyboard.press("End");
+    await page.keyboard.press("Shift+Home");
+    await expect(bar).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(bar).toHaveCount(0);
     await page.keyboard.press("End");
     await page.getByRole("button", { name: "Format text" }).click();
     await expect(bar).toBeVisible();

@@ -347,6 +347,8 @@ let pinnedBg = ""; // Wb
 let linkMode = false; // F
 let linkEditing: { from: number; to: number } | null = null;
 let ed: Editor | null = null; // y
+/** The selection whose toolbar Escape hid. */
+let dismissed: { ed: Editor; from: number; to: number } | null = null;
 const touched = new WeakSet<Editor>();
 
 function focusIn(sel: string): boolean {
@@ -763,6 +765,10 @@ export function onSelection() {
   if (linkMode) return;
   const sel = window.getSelection();
   const e = sel?.rangeCount ? editorOf(sel.anchorNode) : null;
+  // The browser reports an unchanged selection too, and late: that must not undo Escape.
+  // shortcut: matched by position, so a collaborator typing above it shows the toolbar again; map the positions if that bothers anyone.
+  if (dismissed && e === dismissed.ed && e.state.selection.from === dismissed.from && e.state.selection.to === dismissed.to) return;
+  dismissed = null;
   if (pinned) {
     // Pinned: stays until text is selected in an editor.
     if (!e || !sel || sel.isCollapsed || !rteOf(sel.anchorNode)?.contains(sel.focusNode) || bar?.contains(document.activeElement)) return;
@@ -1172,6 +1178,7 @@ export function popupKey(e: Editor, event: KeyboardEvent): boolean {
   if (slashKey(e, event)) return true;
   // Escape first hides the selection toolbar (the selection stays).
   if (event.key === "Escape" && !pinned && ed === e && bar?.classList.contains("on")) {
+    dismissed = { ed: e, from: e.state.selection.from, to: e.state.selection.to };
     hideBar();
     return true;
   }
