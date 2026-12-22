@@ -446,6 +446,27 @@ describe("a status change says where the task was (Retry saving)", () => {
     expect(seen.sent[1].args.from).toBe("blocked");
   });
 
+  it("takes nothing over from a failed move when it starts where that one was going, as somebody else moved it there", async () => {
+    const b = board();
+    const lose = async (to: string) => {
+      b.move(to);
+      b.sent.at(-1)!.answer("lost");
+      await b.moves.at(-1);
+    };
+    const others = (status: string) => {
+      b.server.status = status;
+      b.store.hydrate(snap([task("a", { status })]));
+    };
+    await lose("progress");
+    others("progress");
+    await lose("review");
+    expect(b.sent[1].args.from).toBe("progress");
+    // Back where the first move started: the person moved it from In Progress, so Retry is refused.
+    others("todo");
+    expect(await b.retry()).toBe(false);
+    expect(b.server.status).toBe("todo");
+  });
+
   it("another task's unsaved move, or another field, plays no part", async () => {
     const sent: Record<string, unknown>[] = [];
     const store = new Store<Snapshot, object>(snap([task("a"), task("b")]), {}, async (_n, args) => (sent.push(args), { ok: false, status: 0, error: "network" }));

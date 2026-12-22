@@ -72,18 +72,21 @@ function writes(name: string, args: Record<string, unknown>): { keys: string[]; 
  * task where any of them could have left it: where they started from, or where
  * they went if they may have arrived. So it takes that over, else "Retry
  * saving" could never save it. Not once the task was seen elsewhere: then the
- * older change says nothing about where it is.
+ * older change says nothing about where it is. A failed one was rolled back,
+ * so starting where it was going means the task was seen there.
  */
 function takeOver<S>(mutation: Mutation<S>, failed: Pending<S>[], pending: Pending<S>[]): Mutation<S> {
   type Move = { id: string; patch?: { status?: string }; from?: string | string[] };
   const { id, patch, from } = mutation.args as Move;
   if (mutation.name !== "task.update" || patch?.status === undefined || from === undefined) return mutation;
-  const all = new Set([from].flat());
+  const starts = [from].flat();
+  const all = new Set(starts);
   for (const old of [...failed, ...pending].sort((a, b) => b.n - a.n)) {
     const was = old.args as Move;
     if (old.name !== "task.update" || was.id !== id || was.patch?.status === undefined || was.from === undefined || old.moved) continue;
     const at = [was.from, ...(old.lost || pending.includes(old) ? [was.patch.status] : [])].flat();
-    if (at.some((x) => all.has(x))) for (const x of at) all.add(x);
+    const linked = pending.includes(old) ? at.some((x) => all.has(x)) : [was.from].flat().some((x) => starts.includes(x));
+    if (linked) for (const x of at) all.add(x);
   }
   return all.size === 1 ? mutation : { ...mutation, args: { ...mutation.args, from: [...all].slice(0, 50) } };
 }
