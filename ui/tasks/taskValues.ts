@@ -37,6 +37,7 @@ import type { MtGroup, MtRow, MtVals } from "./mtTypes";
 import { dialogValues } from "./dialogValues";
 import { detailValues, IB_COMPOSER, type DetailDeps } from "./detailValues";
 import { followItem } from "@/ui/inbox/follow";
+import { loadWorkflow, openStatusEditor } from "@/ui/places/statusEditorValues";
 import type { TaskActs } from "./taskActs";
 
 type Ev = { stopPropagation?: () => void; preventDefault?: () => void } | undefined | null;
@@ -250,6 +251,13 @@ export function taskValues(server: Snapshot, ui: UiState, d: DetailDeps) {
       view: list.view,
       setView: (view) => d.setUi({ mtView: { ...d.getUi().mtView, [page]: view }, menu: null }),
       isBoard: list.isBoard,
+      workflowSetup: list.workflowSetup,
+      setUpWorkflow: () => {
+        const id = d.getUi().projectId;
+        if (!id) return;
+        d.setUi({ menu: null, sed: openStatusEditor(d.getServer(), { type: "project", id }, { turnOn: true }) });
+        void loadWorkflow(d, id);
+      },
       boardDrag: list.boardDrag,
       boardByStatus: list.boardByStatus,
       canMoveTo,
@@ -261,6 +269,8 @@ export function taskValues(server: Snapshot, ui: UiState, d: DetailDeps) {
         const patch = (g.dropPatch.status ? { status: statusFor(t, g) } : g.dropPatch) as Record<string, string>;
         if (Object.keys(patch).every((k) => (t[k as keyof Task] || "") === patch[k])) return;
         d.acts.update(taskId, patch);
+        // A Workflow column shows even when the filter hides its status: keep the dropped card there, like one added there.
+        if (list.view === "workflow") d.setUi({ mtNew: [...d.getUi().mtNew, taskId] });
         closeMenu();
       },
       groupLabel: list.groupLabel,

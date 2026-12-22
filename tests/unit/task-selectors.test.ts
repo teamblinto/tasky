@@ -1,7 +1,7 @@
 // The task-screen selectors' pieces: AppRoot's guestNothing (not a
 // renderVals field), the filter helpers, and nesting.
 import { describe, expect, it } from "vitest";
-import { DASH_FILTERS, DEFAULT_TASK_UI, dueFilterPasses, filterActive, LIST_FILTERS, nestTaskSelection, selectDashboard, selectTaskList, taskStats } from "@/lib/selectors/tasks";
+import { DASH_FILTERS, DEFAULT_TASK_UI, dueFilterPasses, filterActive, LIST_FILTERS, nestTaskSelection, selectDashboard, selectTaskList, taskStats, projectView, workflowAccess } from "@/lib/selectors/tasks";
 import type { Task } from "@/lib/tasks";
 import type { Snapshot } from "@/server/snapshot";
 import { wsSettingsOf } from "@/lib/settings";
@@ -86,5 +86,87 @@ describe("task selectors", () => {
       f: t("f", { assignee: "" }),
     };
     expect(taskStats(tasks, "me", "2026-11-30")).toEqual({ open: 2, today: 1, overdue: 1, done: 1 });
+  });
+});
+
+describe("workflow view", () => {
+  const st = (id: string, name: string, group: "notstarted" | "active" | "closed" = "active") => ({ id, name, color: "#0091FF", group });
+  const statuses = [st("todo", "To Do", "notstarted"), st("plan", "Plan"), st("progress", "In Progress"), st("blocked", "Blocked"), st("done", "Complete", "closed")];
+  const snap = (role: "owner" | "manager" | "member" | "guest", workflow: Snapshot["projects"][number]["workflow"], tasks: Record<string, Task> = {}): Snapshot => {
+    const base = empty("member");
+    return {
+      ...base,
+      membership: { ...base.membership, role },
+      spaces: [{ id: "s", name: "S", position: 0, statuses: null }],
+      projects: [{ id: "p1", spaceId: "s", folderId: null, name: "P", position: 0, statuses, workflow }],
+      tasks,
+    };
+  };
+  const on = { enabled: true, stages: { plan: "ai" as const, blocked: "off_path" as const } };
+  const ui = { ...DEFAULT_TASK_UI, page: "project", projectId: "p1", mtView: { project: "workflow" as const, mytasks: "workflow" as const } };
+  const select = (s: Snapshot, over: Partial<typeof DEFAULT_TASK_UI> = {}) => selectTaskList(s, { ...ui, ...over }, "2026-11-30")!;
+  const tasks = { a: t("a", { status: "plan", priority: "High" }), d: t("d", { status: "done" }) };
+
+  it("shows every stage in list order, also empty ones, grouped by status whatever the group setting is", () => {
+    for (const group of ["status", "priority", "assignee", "due"]) {
+      const l = select(snap("member", on, tasks), { mtGroupBy: { project: group } });
+      expect(l).toMatchObject({ view: "workflow", isBoard: true, isList: false, workflowSetup: false, groupBy: "status", groupActive: false, boardByStatus: true, boardDrag: true });
+      expect(l.boardGroups.map((g) => [g.label, g.modeLabel, g.count])).toEqual([
+        ["To Do", "Manual", 0],
+        ["Plan", "AI", 1],
+        ["In Progress", "Manual", 0],
+        ["Blocked", "Off path", 0],
+        ["Complete", "Manual", 0],
+      ]);
+    }
+  });
+
+  it("keeps every column when a status is filtered out; Complete's tasks follow show completed", () => {
+    const status = { ...LIST_FILTERS.status, plan: false };
+    const l = select(snap("member", on, tasks), { pjFilters: { ...LIST_FILTERS, status } });
+    expect(l.boardGroups.map((g) => g.key)).toEqual(["st-todo", "st-plan", "st-progress", "st-blocked", "st-done"]);
+    expect(l).toMatchObject({ empty: true, emptyTitle: "No tasks found" });
+    const done = select(snap("member", on, tasks), { pjFilters: { ...LIST_FILTERS, status: { ...LIST_FILTERS.status, done: true } } });
+    expect(done.boardGroups.at(-1)!.rows.map((r) => r.id)).toEqual(["d"]);
+  });
+
+  it("with no tasks, shows all columns and the Board's empty text", () => {
+    const l = select(snap("member", on));
+    expect(l.boardGroups).toHaveLength(5);
+    expect(l).toMatchObject({ empty: true, emptyTitle: "No tasks in this project yet" });
+  });
+
+  it("without a workflow, a member or guest sees the Board and a manager or owner the setup; the choice stays stored", () => {
+    for (const workflow of [null, { enabled: false, stages: {} }]) {
+      for (const role of ["member", "guest"] as const) {
+        const l = select(snap(role, workflow, tasks));
+        expect(l).toMatchObject({ view: "board", isBoard: true, workflowSetup: false });
+        expect(l.boardGroups.map((g) => g.modeLabel)).toEqual(["", "", "", ""]);
+      }
+      for (const role of ["manager", "owner"] as const) {
+        expect(select(snap(role, workflow, tasks))).toMatchObject({ view: "workflow", workflowSetup: true, isBoard: false, isList: false });
+      }
+    }
+  });
+
+  it("is never a My Tasks or Managed by Me view", () => {
+    for (const page of ["mytasks", "managing"]) {
+      const l = select(snap("owner", on, tasks), { page, mtView: { mytasks: "workflow", managing: "workflow" } });
+      expect(l).toMatchObject({ view: "list", isList: true, workflowSetup: false });
+    }
+  });
+
+  it("a project's view is the stored one, the Board for a workflow view that isn't offered, else the List", () => {
+    expect(projectView("workflow", { offered: true })).toBe("workflow");
+    expect(projectView("workflow", { offered: false })).toBe("board");
+    expect(projectView("board", { offered: false })).toBe("board");
+    expect(projectView(undefined, { offered: true })).toBe("list");
+  });
+
+  it("offers the view when the workflow is on, or to someone who can edit the statuses", () => {
+    expect(workflowAccess(snap("member", on), "p1")).toEqual({ on: true, canSetUp: false, offered: true });
+    expect(workflowAccess(snap("member", null), "p1")).toEqual({ on: false, canSetUp: false, offered: false });
+    expect(workflowAccess(snap("manager", null), "p1")).toEqual({ on: false, canSetUp: true, offered: true });
+    expect(workflowAccess(snap("owner", null), "gone")).toEqual({ on: false, canSetUp: false, offered: false });
   });
 });

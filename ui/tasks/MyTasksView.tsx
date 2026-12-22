@@ -35,6 +35,7 @@ import {
   IconSubtasksDone,
 } from "@/ui/icons";
 import { ViewSwitch } from "@/ui/tasks/ViewSwitch";
+import { WorkflowSetup } from "@/ui/tasks/WorkflowSetup";
 import type { MtGroup, MtRow, MtSubMode, MtVals, MyTasksViewVals } from "@/ui/tasks/mtTypes";
 
 /**
@@ -558,6 +559,7 @@ function TaskBoard({ e }: { e: MyTasksViewVals }) {
                   <span className="shrink-0 [font-size:13px] font-medium [color:#6B7280]">
                     {count}
                   </span>
+                  {!!t.modeLabel && <span className="shrink-0 ml-auto [font-size:12px] [color:#9CA3AF]">{t.modeLabel}</span>}
                 </div>
               )}
               <div className="zt-scroll grow min-h-0 overflow-y-auto flex flex-col [gap:8px] [padding:0_8px_8px]">
@@ -612,32 +614,35 @@ export function MyTasksView({ v: e }: { v: MyTasksViewVals }) {
             <div className="flex flex-wrap items-center justify-between [gap:16px]">
               <div className="zt-filter-bar flex flex-wrap items-center [gap:8px] min-w-0">
                 <ViewSwitch mt={e.mt} pj={e.pjv} />
-                <button
-                  className="zt-btn shrink-0 [height:32px] flex items-center [gap:6px] [padding:0_10px] [border-radius:8px] font-sans [font-size:13px] cursor-pointer whitespace-nowrap"
-                  style={{
-                    border: "1px solid " + (e.mt.groupBorder ?? ""),
-                    background: e.mt.groupBtnBg,
-                    color: e.mt.groupFg,
-                    fontWeight: e.mt.groupWeight,
-                  }}
-                  type="button"
-                  onClick={e.mt.openGroupBy}
-                  onKeyDown={(t) => {
-                    if ((t.key === "ArrowDown" || t.key === "ArrowUp") && !e.mt.optOpen) {
-                      t.preventDefault();
-                      e.mt.openGroupBy(t);
-                    }
-                  }}
-                  data-zt-group-btn=""
-                  aria-haspopup="menu"
-                  aria-expanded={e.mt.groupOpenStr as "true" | "false"}
-                  aria-label={"Group and sort: " + (e.mt.groupLabel ?? "")}
-                  data-tip={e.mt.groupTip}
-                >
-                  <IconLayers />
-                  {e.mt.groupLabel}
-                  <IconChevronDown10 />
-                </button>
+                {/* The Workflow view is always grouped by status. */}
+                {e.mt.view !== "workflow" && (
+                  <button
+                    className="zt-btn shrink-0 [height:32px] flex items-center [gap:6px] [padding:0_10px] [border-radius:8px] font-sans [font-size:13px] cursor-pointer whitespace-nowrap"
+                    style={{
+                      border: "1px solid " + (e.mt.groupBorder ?? ""),
+                      background: e.mt.groupBtnBg,
+                      color: e.mt.groupFg,
+                      fontWeight: e.mt.groupWeight,
+                    }}
+                    type="button"
+                    onClick={e.mt.openGroupBy}
+                    onKeyDown={(t) => {
+                      if ((t.key === "ArrowDown" || t.key === "ArrowUp") && !e.mt.optOpen) {
+                        t.preventDefault();
+                        e.mt.openGroupBy(t);
+                      }
+                    }}
+                    data-zt-group-btn=""
+                    aria-haspopup="menu"
+                    aria-expanded={e.mt.groupOpenStr as "true" | "false"}
+                    aria-label={"Group and sort: " + (e.mt.groupLabel ?? "")}
+                    data-tip={e.mt.groupTip}
+                  >
+                    <IconLayers />
+                    {e.mt.groupLabel}
+                    <IconChevronDown10 />
+                  </button>
+                )}
                 {/* Icon toggles, same look as the dashboard's My Tasks card. */}
                 <div
                   className="shrink-0 [height:30px] box-border flex items-center [border-radius:6px] overflow-hidden"
@@ -734,7 +739,8 @@ export function MyTasksView({ v: e }: { v: MyTasksViewVals }) {
               </div>
             </div>
             {!!e.mt.isBoard && <TaskBoard e={e} />}
-            {!e.mt.isBoard && (
+            {!!e.mt.workflowSetup && <WorkflowSetup onSetUp={e.mt.setUpWorkflow} />}
+            {!e.mt.isBoard && !e.mt.workflowSetup && (
             <section className="[flex:0_1_auto] min-h-0 box-border [border:1px_solid_#EEF0F3] [border-radius:12px] flex flex-col overflow-hidden">
               <div className="zt-scroll [flex:0_1_auto] min-h-0 overflow-y-auto">
                 <div className="zt-task-heading [position:sticky] [top:0] [z-index:2] [height:38px] shrink-0 box-border [padding:0_12px_0_20px] grid [grid-template-columns:minmax(0,_1fr)_var(--mt-cols)_28px] [gap:12px] items-center [background:#FAFBFC] [border-bottom:1px_solid_#EEF0F3] [font-size:12px] font-medium [color:#6B7280]">

@@ -101,6 +101,8 @@ export type MtGroup = {
   showHead: boolean;
   /** Tasks in the group (open subtask rows don't count). */
   count: number;
+  /** Workflow view: "AI", "Manual" or "Off path"; "" elsewhere. */
+  modeLabel: string;
 
   // List: collapse
   open: boolean;
@@ -142,6 +144,9 @@ export type MtVals = {
   view: ViewId;
   setView: (view: ViewId) => void;
   isBoard: boolean;
+  /** Workflow view with no workflow yet: the setup shows instead of columns. */
+  workflowSetup: boolean;
+  setUpWorkflow: () => void;
 
   // Board drag and drop
   boardDrag: boolean;

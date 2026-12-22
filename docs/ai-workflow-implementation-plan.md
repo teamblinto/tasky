@@ -802,7 +802,7 @@ Path 18 for a stage that changes to manual: cancel its active runs, as nobody wo
 
 - `ViewId` becomes `"list" | "board" | "workflow"`. The third button, "Workflow view", shows only on a project's page, when its workflow is on or the person may edit its statuses.
 - The choice is stored in `mtView.project`, shared by all projects as today. If the open project has no workflow: a person who can manage sees `WorkflowSetup`, everyone else sees the Board. The stored choice doesn't change. My Tasks pages never accept `workflow`.
-- `selectTaskList` with `workflow`: board layout, always grouped by status whatever the group setting is, all stages shown in list order, also empty ones. The Complete column always shows, and its tasks follow the existing "show completed" option.
+- `selectTaskList` with `workflow`: board layout, always grouped by status whatever the group setting is (so the Group button is hidden), all stages shown in list order, also empty ones. The Complete column always shows, and its tasks follow the existing "show completed" option.
 - Reuse `TaskBoard` and its drag and drop. Each column header gets its mode: "AI", "Manual" or "Off path". Off-path columns stay in their place in the list.
 - `WorkflowSetup`: one sentence and a **Set up workflow** button that opens the status editor with the switch on.
 

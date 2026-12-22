@@ -59,6 +59,7 @@ import { timeViewsFromPrefs } from "@/lib/selectors/timeViews";
 import { dropPush, syncPush } from "@/ui/pwa/push";
 import { SearchDialog } from "@/ui/search/SearchDialog";
 import { searchValues } from "@/ui/search/searchValues";
+import type { ViewId } from "@/ui/tasks/ViewSwitch";
 
 const ROLE_LABELS = { owner: "Owner", manager: "Manager", member: "Member", guest: "Guest" } as const;
 
@@ -745,7 +746,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   const pjv = useMemo(
     () => ({
       ...places.pjv,
-      pickView: (view: "list" | "board") => {
+      pickView: (view: ViewId) => {
         void pjn.saveComposer();
         places.pjv.pickView(view);
       },

@@ -2,7 +2,9 @@
 // up, as on the live server: turn it on, edit and save, reopen, copy it to a
 // second project, a failed load and save, a phone width, and a member. The two
 // projects it makes are deleted at the end.
-import { expect, test, type Page } from "@playwright/test";
+// Then the Workflow view (differences.md #111). It puts the view each person
+// had chosen back.
+import { expect, test, type Browser, type Page } from "@playwright/test";
 
 const SLUG = "noor-studio";
 
@@ -14,7 +16,7 @@ async function mutate(page: Page, name: string, body: unknown) {
   expect(status, name).toBe(200);
 }
 
-// The two projects, deleted however the test ends.
+// The projects a test makes, deleted however it ends.
 let made: { page: Page; ids: string[] } | null = null;
 test.afterEach(async () => {
   for (const id of made?.ids ?? []) await mutate(made!.page, "project.delete", { id });
@@ -168,4 +170,118 @@ test("a workflow is set up, saved, reopened and copied", async ({ browser }, tes
   await expect(theirs.getByRole("menuitem", { name: "Edit task statuses" })).toHaveCount(0);
   expect((await member.request.get(`${APP_URL}/api/w/${SLUG}/projects/${a.id}/workflow`)).status()).toBe(404);
   await member.close();
+});
+
+type Prefs = { mtView?: Record<string, string> };
+
+// The view choices to put back (`mtView`, one for all projects), however the test ends.
+let views: { page: Page; mtView: Record<string, string> }[] = [];
+test.afterEach(async () => {
+  for (const v of views) {
+    await mutate(v.page, "me.prefs", { prefs: { mtView: v.mtView } });
+    await v.page.context().close();
+  }
+  views = [];
+});
+
+/** Signs `as` in, stores `view` as their project view, and opens `path`. */
+async function openAs(browser: Browser, base: string, as: string, path: string, view: "list" | "workflow") {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  expect((await context.request.post(`${base}/api/test-auth/sign-in`, { data: { as } })).ok(), `sign in as ${as}`).toBe(true);
+  const body = (await (await context.request.get(`${base}/api/w/${SLUG}/snapshot`)).json()) as { membership?: { prefs: Prefs | null }; snapshot?: { membership: { prefs: Prefs | null } } };
+  const mtView = (body.membership ?? body.snapshot!.membership).prefs?.mtView ?? {};
+  const page = await context.newPage();
+  await page.goto(`${base}/${SLUG}/dashboard`);
+  await expect(page.locator(".zt-aside")).toBeVisible();
+  views.push({ page, mtView });
+  await mutate(page, "me.prefs", { prefs: { mtView: { ...mtView, project: view } } });
+  await page.goto(`${base}/${SLUG}${path}`);
+  await expect(page.getByPlaceholder("Search tasks", { exact: true })).toBeVisible();
+  return { context, page };
+}
+
+test("the Workflow view: set up, columns, drag, keys and a phone; a member without a workflow sees the Board", async ({ browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+  const stamp = Date.now().toString(36).slice(-6);
+  const project = { id: `wfv${stamp}x`, name: `Flow view ${stamp}` };
+  const path = `/projects/${project.id}`;
+
+  const manager = await openAs(browser, APP_URL, "demo-amina", "/projects/r4x8b3nf6a", "list");
+  const page = manager.page;
+  const snapshot = (await (await manager.context.request.get(`${APP_URL}/api/w/${SLUG}/snapshot`)).json()) as { projects?: { id: string; spaceId: string }[]; snapshot?: { projects: { id: string; spaceId: string }[] } };
+  const spaceId = (snapshot.projects ?? snapshot.snapshot!.projects).find((p) => p.id === "r4x8b3nf6a")!.spaceId;
+  await mutate(page, "project.create", { id: project.id, spaceId, folderId: null, name: project.name });
+  made = { page, ids: [project.id] };
+  const names = [`First ${stamp}`, `Second ${stamp}`];
+  for (const [i, name] of names.entries()) {
+    await mutate(page, "task.create", {
+      id: `wt${i}${stamp}x`, projectId: project.id, parent: "", name, status: "todo", priority: "Normal", assignee: "demo-amina", pm: "demo-amina",
+      dept: "", due: "", start: "", startTime: "", time: "", estimate: {}, repeat: null, descHtml: "", links: [],
+    });
+  }
+
+  // A member: the stored choice is the Workflow view, this project has none.
+  const member = await openAs(browser, APP_URL, "demo-yusuf", path, "workflow");
+  await expect(member.page.locator("main .zt-bcol").first()).toBeVisible();
+  await expect(member.page.getByRole("button", { name: "Board view" })).toHaveAttribute("aria-pressed", "true");
+  await expect(member.page.getByRole("button", { name: "Workflow view" })).toHaveCount(0);
+  await expect(member.page.getByRole("button", { name: "Set up workflow" })).toHaveCount(0);
+
+  // The manager sets it up from the view.
+  await page.goto(`${APP_URL}/${SLUG}${path}`);
+  const workflowView = page.getByRole("button", { name: "Workflow view" });
+  const chosen = page.waitForResponse((r) => r.url().includes("/m/me.prefs") && !!r.request().postData()?.includes('"mtView"'));
+  await workflowView.click();
+  expect((await chosen).ok()).toBe(true);
+  await page.getByRole("button", { name: "Set up workflow" }).click();
+  const editor = page.getByRole("dialog", { name: "Edit task statuses" });
+  await expect(editor.getByRole("switch", { name: "Use as a workflow" })).toHaveAttribute("aria-checked", "true");
+  await editor.getByRole("button", { name: "Use the Workflow template" }).click();
+  const saved = page.waitForResponse((r) => r.url().includes("/m/workflow.save"));
+  await editor.getByRole("button", { name: "Apply changes" }).click();
+  expect((await saved).ok()).toBe(true);
+  await expect(editor).toBeHidden();
+
+  // The columns, in list order, with their modes. No AI runner: those stages are manual.
+  const headers = page.locator("main .zt-bcol > div:first-child");
+  await expect(headers).toHaveText([/^To Do2Manual$/, /^Plan0Manual$/, /^In Progress0Manual$/, /^In Review0Manual$/, /^Blocked0Off path$/, /^Complete0Manual$/]);
+  await expect(page.getByRole("button", { name: /^Group and sort/ })).toHaveCount(0);
+  // The member's open page follows.
+  await expect(member.page.getByRole("button", { name: "Workflow view" })).toHaveAttribute("aria-pressed", "true");
+
+  // Dragged to Plan, and still there after a reload.
+  const plan = page.getByRole("region", { name: /^Plan, / });
+  const card = (name: string) => page.locator("main [data-task-id]", { hasText: name });
+  const moved = page.waitForResponse((r) => r.url().includes("/m/task.update"));
+  await card(names[0]).dragTo(plan);
+  expect((await moved).ok()).toBe(true);
+  await page.reload();
+  await expect(workflowView).toHaveAttribute("aria-pressed", "true");
+  await expect(plan.locator("[data-task-id]", { hasText: names[0] })).toBeVisible();
+
+  // J and K reach the cards, column by column. The key layer attaches after first paint.
+  const cards = page.locator("main [data-task-id]");
+  await expect(cards).toHaveCount(2);
+  await expect(async () => {
+    await page.keyboard.press("j");
+    await expect(cards.first()).toBeFocused({ timeout: 500 });
+  }).toPass();
+  await page.keyboard.press("j");
+  await expect(cards.nth(1)).toBeFocused();
+  await page.keyboard.press("k");
+  await expect(cards.first()).toBeFocused();
+
+  // A phone: one column per screen, and the card's menu moves a task.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(workflowView).toBeInViewport();
+  await expect.poll(async () => (await page.locator("main .zt-bcol").first().boundingBox())!.width).toBeGreaterThan(300);
+  expect((await page.locator("main .zt-bcol").first().boundingBox())!.width).toBeLessThanOrEqual(390);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  const second = card(names[1]);
+  await second.getByRole("button", { name: "Task options" }).click();
+  await page.getByRole("menuitem", { name: "Change status" }).click();
+  await page.getByRole("listbox", { name: "Status" }).getByRole("option", { name: "Plan", exact: true }).click();
+  await expect(plan.locator("[data-task-id]", { hasText: names[1] })).toBeAttached();
+  await page.screenshot({ path: testInfo.outputPath("workflow-phone.png") });
 });

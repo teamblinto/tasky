@@ -35,12 +35,12 @@ type Ev = { stopPropagation?: () => void } | undefined;
 
 type Acts = { workspaceSlug: string; getUi: () => UiState; setUi: (patch: Partial<UiState>) => void; mutate: (m: Mutation<Snapshot>) => void };
 
-/** The editor's starting state for `place` (the SpaceMenu item). */
-export function openStatusEditor(s: Snapshot, place: StatusPlace): SedState {
+/** The editor's starting state for `place` (the SpaceMenu item). `turnOn`: with a project's workflow switched on once it loads. */
+export function openStatusEditor(s: Snapshot, place: StatusPlace, { turnOn = false } = {}): SedState {
   const start = statusEditorStart(statusPlaces(s), place);
   const wf: SedWorkflow | null =
     place.type === "project"
-      ? { load: "loading", behind: false, enabled: false, wasOn: false, project: { ...NEW_PROJECT }, stages: {}, open: null, wasInherited: false, copyOpen: false, copying: "", gen: 0, saving: false, error: "" }
+      ? { load: "loading", behind: false, enabled: false, wasOn: false, project: { ...NEW_PROJECT }, stages: {}, open: null, wasInherited: false, copyOpen: false, copying: "", gen: 0, saving: false, error: "", turnOn }
       : null;
   return { place, ...start, kept: null, tplOpen: false, tplDel: "", tplName: null, addG: null, nn: "", nc: "", cp: null, wf, base: baseOf({ ...start, wf }) };
 }
@@ -89,6 +89,14 @@ function patchOpen(act: Pick<Acts, "getUi" | "setUi">, projectId: string, fn: (c
   if (cur?.wf && cur.place.id === projectId) act.setUi({ sed: { ...cur, ...fn(cur, cur.wf) } });
 }
 
+/** The switch turned on: a workflow keeps its own list, so an inherited one is taken. */
+function switchOn(x: SedState, w: SedWorkflow) {
+  w.enabled = true;
+  if (x.custom) return;
+  Object.assign(x, { list: x.kept ?? x.list, custom: true });
+  w.wasInherited = true;
+}
+
 /** Reads the open project's workflow into the editor. */
 export async function loadWorkflow(act: Pick<Acts, "workspaceSlug" | "getUi" | "setUi">, projectId: string): Promise<void> {
   patchOpen(act, projectId, (_, wf) => ({ wf: { ...wf, load: "loading", behind: false } }));
@@ -107,7 +115,14 @@ export async function loadWorkflow(act: Pick<Acts, "workspaceSlug" | "getUi" | "
     };
     // The list may have been edited while this loaded: the base keeps the list as it opened.
     const [custom, list] = JSON.parse(cur.base) as [boolean, Status[]];
-    if (!loaded.enabled) return { wf: loaded, base: baseOf({ custom, list, wf: loaded }) };
+    if (!loaded.enabled) {
+      const base = baseOf({ custom, list, wf: loaded });
+      if (!wf.turnOn) return { wf: loaded, base };
+      const next = { ...cur };
+      const on = { ...loaded, turnOn: false };
+      switchOn(next, on);
+      return { ...next, wf: on, base };
+    }
     // On means the project has its own list. Opened as inheriting, the list here is behind: read it again first.
     if (!custom) return { wf: { ...wf, load: "error", behind: true } };
     // "Inherit" clicked while this loaded is taken back.
@@ -317,20 +332,18 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
     load: at.wf.load,
     reloads: at.wf.load === "error" && (at.wf.behind || caughtUp()),
     retry: () => {
-      if (caughtUp()) act.setUi({ sed: openStatusEditor(s, place) });
+      if (caughtUp()) act.setUi({ sed: openStatusEditor(s, place, { turnOn: at.wf!.turnOn }) });
       void loadWorkflow(act, place.id);
     },
     on: at.wf.enabled,
     toggle: () =>
       editWf((w, x) => {
-        w.enabled = !w.enabled;
         w.error = "";
         w.copying = "";
-        // A workflow keeps its own list; turning it off before saving undoes that.
-        if (w.enabled && !x.custom) {
-          Object.assign(x, { list: x.kept ?? x.list, custom: true });
-          w.wasInherited = true;
-        } else if (!w.enabled && w.wasInherited && !w.wasOn) {
+        if (!w.enabled) return switchOn(x, w);
+        w.enabled = false;
+        // Turning it off before saving undoes taking its own list.
+        if (w.wasInherited && !w.wasOn) {
           inheritList(x);
           w.wasInherited = false;
         }
