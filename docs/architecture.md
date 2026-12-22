@@ -322,11 +322,11 @@ All tables have `created_at timestamptz default now()`. "ws" means `workspace_id
 | `tasks` | id, ws, project_id, parent_id null, name, status, priority, assignee_id, pm_id, dept, due, start, start_time, time, estimate jsonb, pm_estimate, repeat jsonb null, sprint_id null, out_of_sprint null, outcome, block_note_html, links jsonb, completed_at, last_done, created_by, desc_ydoc bytea, desc_html, desc_text, deleted_at, trash_id | Indexes on (workspace_id, project_id) where not deleted, (assignee_id) and (sprint_id). Fields follow the task factory (`mockData.js:403-421`); `pm_estimate` is the manager's estimate (`model/managerTime.js:11`). Draft tasks (`task.draft`) stay client-only ([security.md F12](security.md#7-findings)). |
 | `task_followers` | task_id, user_id, added_by | PK(task_id, user_id) (TM:767-790) |
 | `favorites` | user_id, ws, target_type enum(task, space, folder, project), target_id | Replaces `favs` and `favPlaces` |
-| `comments` | id, task_id, author_id, reply_to null, html, text, edited_at, deleted_at, deleted_batch | `author_id` is set by the server ([security.md F4](security.md#7-findings)) |
+| `comments` | id, task_id, author_id, reply_to null, html, text, edited_at, run_id null, deleted_at, deleted_batch | `author_id` is set by the server ([security.md F4](security.md#7-findings)) |
 | `comment_likes` | comment_id, user_id | PK both |
 | `time_entries` | id, ws, task_id, user_id, date, time, mins, work_mins, note, billable, deleted_at, deleted_batch | Index (workspace_id, user_id, date). These were `task.logs`; they are a table because Timesheet, Workload and the time report query across tasks (`model/timeReport.js`). |
 | `sprints` | id, ws, name, goal, start, end, status enum(planned, active, done), started_at, done_at, done_stats jsonb, created_by | Partial unique index: one active sprint per workspace (`model/sprints.js:11-13, 30-31`) |
-| `activity` | id, ws, task_id, actor_id, type, from jsonb, to jsonb, sub_id, at | Index (task_id, at). Append-only. Shapes from `model/history.js` and `mockData.js:1271-1330`. |
+| `activity` | id, ws, task_id, actor_id, type, from jsonb, to jsonb, sub_id, run_id null, at | Index (task_id, at). Append-only. Shapes from `model/history.js` and `mockData.js:1271-1330`. |
 
 **Notes (collaborative):**
 
@@ -341,12 +341,23 @@ All tables have `created_at timestamptz default now()`. "ws" means `workspace_id
 | `notifications` | id, ws, recipient_id, actor_id, kind, task_id, comment_id null, parts jsonb, dedupe_key null, read_at, cleared_at | `unique(recipient_id, dedupe_key)` for job-made rows. Shape from `mockData.js:1008-1021`. There is no `threads` table: inbox threads are the task's comments (`mockData.js:1432-1434`). |
 | `trash` | id, ws, type enum(task, note, projnote), root_id, name, project_id, owner_id, deleted_by, deleted_at, deleted_batch, priority_ids text[], favorite_ids text[] | One row per visible trash entry (`mockData.js:1365-1378`). Trashed rows stay in their own tables with `deleted_at` and `trash_id`. Personal-note entries are served to their owner only ([security.md F7](security.md#7-findings)). |
 | `api_tokens` | id, ws, user_id, description, token_hash bytea, last4, scopes, expires_at, last_used_at, revoked_at | `unique(token_hash)`. Max 50 live per user per workspace (`model/integrations.js:27`). |
-| `files` | id, ws, key, name, size, mime, uploaded_by, owner_type enum(task, comment, note, taskdesc, logo, avatar), owner_id, deleted_at, deleted_batch | Access follows the owner row (§9) |
+| `files` | id, ws, key, name, size, mime, uploaded_by, owner_type enum(task, comment, note, taskdesc, logo, avatar), owner_id, run_id null, deleted_at, deleted_batch | Access follows the owner row (§9) |
 | `imports` | id, ws, kind, by, at, status, total, done, failed, error, meta jsonb | Import history (`mockData.js:1379-1424`) |
-| `audit_log` | id, ws, actor_id, via enum(session, token, job), action, target_type, target_id, at, ip_hash, details jsonb | Events listed in [security.md §8.5](security.md#85-audit-log). Not for task edits, which `activity` covers. |
+| `audit_log` | id, ws, actor_id, via enum(session, token, job, mcp, ai), action, target_type, target_id, at, ip_hash, details jsonb | Events listed in [security.md §8.5](security.md#85-audit-log). Not for task edits, which `activity` covers. |
 | `push_subscriptions` | id, user_id, session_id, endpoint, p256dh, auth, created_at | `unique(endpoint)`. One browser's Web Push subscription. Deleted with its session, so signing out ends push there. |
 | `push_deliveries` | subscription_id, recipient_id, notification_id, attempts, next_at, created_at | PK (subscription_id, notification_id). The queue of pushes to send, written in the notification's own transaction; a row goes once sent, refused or no longer visible to its recipient. |
 | `job_runs` | job, day | PK both; makes once-a-day jobs idempotent |
+
+**AI workflow** (migration `0008`; nothing uses these yet, see [the plan](ai-workflow-implementation-plan.md)):
+
+| Table | Key columns | Notes |
+|---|---|---|
+| `project_workflows` | project_id, ws, enabled, instruction, model null, daily_run_limit, shell, network (restricted, open), repo_url null, updated_by, updated_at | PK(project_id). A project's AI settings; no row means no workflow. A check refuses `shell` together with open network. |
+| `workflow_stages` | project_id→project_workflows, status_id, ws, mode (ai, manual, off_path), instruction, approve_before, approve_after, model null, limits jsonb | PK(project_id, status_id). No row means a manual stage. |
+| `ai_runs` | id, ws, project_id, task_id, status_id, state, started_by, config jsonb, session_id, remote_session_id, remote_url, remote_state, attempt, lease_token, lease_until, next_at, wait_reason, result jsonb, error jsonb, usage jsonb, started_at, finished_at | Also the runner's queue. Partial unique index: one active run per task. `comments`, `activity` and `files` have a `run_id` (set null when the run goes) for what a run made. |
+| `ai_run_events` | run_id, seq, kind, payload jsonb | PK(run_id, seq). What a run did, in order. |
+| `ai_run_requests` | id, run_id, ws, kind (start, result, input, tool), payload jsonb, state, decided_by, decided_at, response | A run's approvals and questions. Partial unique index: one pending per run. |
+| `ai_runner_status` | id, last_seen, version, login jsonb, usage jsonb, paused_until, state (ok, offline, login, limit) | One row at most (`id = 'runner'`), without `created_at`. The runner's last report. |
 
 ---
 

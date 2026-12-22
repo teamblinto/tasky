@@ -528,9 +528,10 @@ CREATE TABLE ai_runner_status (
   state text NOT NULL DEFAULT 'ok' CHECK (state IN ('ok','offline','login','limit'))
 );
 
+-- Last, and in this order: live edits lock tasks, then files, then activity, and the other way round deadlocks with them.
+ALTER TABLE files    ADD COLUMN run_id text REFERENCES ai_runs(id) ON DELETE SET NULL;
 ALTER TABLE comments ADD COLUMN run_id text REFERENCES ai_runs(id) ON DELETE SET NULL;
 ALTER TABLE activity ADD COLUMN run_id text REFERENCES ai_runs(id) ON DELETE SET NULL;
-ALTER TABLE files    ADD COLUMN run_id text REFERENCES ai_runs(id) ON DELETE SET NULL;
 CREATE INDEX comments_run ON comments (run_id) WHERE run_id IS NOT NULL;
 CREATE INDEX activity_run ON activity (run_id) WHERE run_id IS NOT NULL;
 CREATE INDEX files_run ON files (run_id) WHERE run_id IS NOT NULL;

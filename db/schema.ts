@@ -15,6 +15,7 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
+  check,
   customType,
   date,
   foreignKey,
@@ -307,7 +308,7 @@ export const sprintStatusEnum = pgEnum("sprint_status", ["planned", "active", "d
 export const noteKindEnum = pgEnum("note_kind", ["personal", "project"]);
 export const trashTypeEnum = pgEnum("trash_type", ["task", "note", "projnote"]);
 export const fileOwnerTypeEnum = pgEnum("file_owner_type", ["task", "comment", "note", "taskdesc", "logo", "avatar"]);
-export const auditViaEnum = pgEnum("audit_via", ["session", "token", "job", "mcp"]);
+export const auditViaEnum = pgEnum("audit_via", ["session", "token", "job", "mcp", "ai"]);
 
 // ---------------------------------------------------------------------------
 // Tenancy and people
@@ -655,11 +656,13 @@ export const comments = pgTable(
     html: text("html").notNull(),
     text: text("text").notNull().default(""),
     editedAt: tstz("edited_at"),
+    /** The AI run that made it. */
+    runId: text("run_id").references(() => aiRuns.id, { onDelete: "set null" }),
     ...deletable(),
     seq: seq(),
     createdAt: createdAt(),
   },
-  (t) => [index("comments_task_idx").on(t.taskId, t.createdAt)],
+  (t) => [index("comments_task_idx").on(t.taskId, t.createdAt), index("comments_run").on(t.runId).where(sql`${t.runId} is not null`)],
 );
 
 export const commentLikes = pgTable(
@@ -715,11 +718,13 @@ export const activity = pgTable(
     from: jsonb("from"),
     to: jsonb("to"),
     subId: text("sub_id"),
+    /** The AI run that made it. */
+    runId: text("run_id").references(() => aiRuns.id, { onDelete: "set null" }),
     at: tstz("at").notNull(),
     seq: seq(),
     createdAt: createdAt(),
   },
-  (t) => [index("activity_task_at_idx").on(t.taskId, t.at)],
+  (t) => [index("activity_task_at_idx").on(t.taskId, t.at), index("activity_run").on(t.runId).where(sql`${t.runId} is not null`)],
 );
 
 // ---------------------------------------------------------------------------
@@ -851,10 +856,12 @@ export const files = pgTable(
     ownerId: text("owner_id").notNull(),
     /** An image inside the owner's text (a comment's), not one of its attachments. */
     inline: boolean("inline").notNull().default(false),
+    /** The AI run that made it. */
+    runId: text("run_id").references(() => aiRuns.id, { onDelete: "set null" }),
     ...deletable(),
     createdAt: createdAt(),
   },
-  (t) => [index("files_owner_idx").on(t.ownerType, t.ownerId)],
+  (t) => [index("files_owner_idx").on(t.ownerType, t.ownerId), index("files_run").on(t.runId).where(sql`${t.runId} is not null`)],
 );
 
 export const apiTokens = pgTable(
@@ -923,4 +930,165 @@ export const jobRuns = pgTable(
     createdAt: createdAt(),
   },
   (t) => [primaryKey({ columns: [t.job, t.day] })],
+);
+
+// ---------------------------------------------------------------------------
+// AI workflow (docs/ai-workflow-implementation-plan.md). Checks carry the
+// names Postgres gives unnamed ones.
+// ---------------------------------------------------------------------------
+
+/** A project's AI settings. No row: the project has no workflow. */
+export const projectWorkflows = pgTable(
+  "project_workflows",
+  {
+    projectId: text("project_id")
+      .primaryKey()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    workspaceId: ws(),
+    enabled: boolean("enabled").notNull().default(false),
+    instruction: text("instruction").notNull().default(""),
+    /** Null: DEFAULT_MODEL. */
+    model: text("model"),
+    dailyRunLimit: integer("daily_run_limit").notNull().default(20),
+    shell: boolean("shell").notNull().default(false),
+    network: text("network").notNull().default("restricted"),
+    repoUrl: text("repo_url"),
+    updatedBy: text("updated_by").references(() => user.id, { onDelete: "set null" }),
+    updatedAt: tstz("updated_at").notNull().defaultNow(),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    check("project_workflows_daily_run_limit_check", sql`${t.dailyRunLimit} between 1 and 500`),
+    check("project_workflows_network_check", sql`${t.network} in ('restricted', 'open')`),
+    check("project_workflows_check", sql`not (${t.shell} and ${t.network} = 'open')`),
+  ],
+);
+
+/** What a status does in a project's workflow. No row: a manual stage. */
+export const workflowStages = pgTable(
+  "workflow_stages",
+  {
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projectWorkflows.projectId, { onDelete: "cascade" }),
+    statusId: text("status_id").notNull(),
+    workspaceId: ws(),
+    mode: text("mode").notNull().default("manual"),
+    instruction: text("instruction").notNull().default(""),
+    approveBefore: boolean("approve_before").notNull().default(false),
+    approveAfter: boolean("approve_after").notNull().default(false),
+    model: text("model"),
+    /** { turns?, minutes?, usd? } */
+    limits: jsonb("limits").notNull().default({}),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.projectId, t.statusId] }), check("workflow_stages_mode_check", sql`${t.mode} in ('ai', 'manual', 'off_path')`)],
+);
+
+/** One AI run of a task's stage; also the queue the runner claims from. */
+export const aiRuns = pgTable(
+  "ai_runs",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: ws(),
+    projectId: text("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    taskId: text("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "cascade" }),
+    statusId: text("status_id").notNull(),
+    state: text("state").notNull(),
+    startedBy: text("started_by").references(() => user.id, { onDelete: "set null" }),
+    /** RunConfig, saved at the first claim. */
+    config: jsonb("config"),
+    sessionId: text("session_id"),
+    remoteSessionId: text("remote_session_id"),
+    remoteUrl: text("remote_url"),
+    remoteState: text("remote_state").notNull().default("off"),
+    attempt: integer("attempt").notNull().default(0),
+    leaseToken: text("lease_token"),
+    /** Null: nobody holds it. */
+    leaseUntil: tstz("lease_until"),
+    nextAt: tstz("next_at").notNull().defaultNow(),
+    waitReason: text("wait_reason"),
+    /** { summary, files: string[] } */
+    result: jsonb("result"),
+    /** { code, message, retryable } */
+    error: jsonb("error"),
+    /** RunUsage. */
+    usage: jsonb("usage").notNull().default({}),
+    createdAt: createdAt(),
+    /** The first claim. */
+    startedAt: tstz("started_at"),
+    finishedAt: tstz("finished_at"),
+  },
+  (t) => [
+    check("ai_runs_state_check", sql`${t.state} in ('awaiting_start', 'queued', 'running', 'awaiting_input', 'awaiting_approval', 'succeeded', 'failed', 'canceled')`),
+    check("ai_runs_remote_state_check", sql`${t.remoteState} in ('off', 'connected', 'unavailable')`),
+    check("ai_runs_wait_reason_check", sql`${t.waitReason} in ('usage_limit', 'daily_limit', 'retry')`),
+    uniqueIndex("ai_runs_one_active_per_task").on(t.taskId).where(sql`${t.state} in ('awaiting_start', 'queued', 'running', 'awaiting_input', 'awaiting_approval')`),
+    index("ai_runs_due").on(t.nextAt).where(sql`${t.state} = 'queued'`),
+    index("ai_runs_leased").on(t.leaseUntil).where(sql`${t.leaseUntil} is not null`),
+    // Drizzle's desc() alone is NULLS LAST, which a plain ORDER BY created_at DESC can't use.
+    index("ai_runs_task").on(t.taskId, t.createdAt.desc().nullsFirst()),
+    index("ai_runs_project_day").on(t.projectId, t.startedAt),
+  ],
+);
+
+/** What a run did, in order; the live panel's feed. */
+export const aiRunEvents = pgTable(
+  "ai_run_events",
+  {
+    runId: text("run_id")
+      .notNull()
+      .references(() => aiRuns.id, { onDelete: "cascade" }),
+    seq: integer("seq").notNull(),
+    kind: text("kind").notNull(),
+    payload: jsonb("payload").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.runId, t.seq] }), index("ai_run_events_age").on(t.createdAt)],
+);
+
+/** A run's question or approval, waiting for a person or decided by one. */
+export const aiRunRequests = pgTable(
+  "ai_run_requests",
+  {
+    id: text("id").primaryKey(),
+    runId: text("run_id")
+      .notNull()
+      .references(() => aiRuns.id, { onDelete: "cascade" }),
+    workspaceId: ws(),
+    kind: text("kind").notNull(),
+    payload: jsonb("payload").notNull().default({}),
+    state: text("state").notNull().default("pending"),
+    decidedBy: text("decided_by").references(() => user.id, { onDelete: "set null" }),
+    decidedAt: tstz("decided_at"),
+    response: text("response"),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    check("ai_run_requests_kind_check", sql`${t.kind} in ('start', 'result', 'input', 'tool')`),
+    check("ai_run_requests_state_check", sql`${t.state} in ('pending', 'approved', 'changes', 'stopped', 'answered', 'canceled')`),
+    uniqueIndex("ai_run_requests_one_pending").on(t.runId).where(sql`${t.state} = 'pending'`),
+    index("ai_run_requests_run").on(t.runId, t.createdAt),
+  ],
+);
+
+/** The runner's last report. One row at most. */
+export const aiRunnerStatus = pgTable(
+  "ai_runner_status",
+  {
+    id: text("id").primaryKey().default("runner"),
+    lastSeen: tstz("last_seen").notNull(),
+    version: text("version").notNull().default(""),
+    /** { ok, endsAt } */
+    login: jsonb("login").notNull().default({}),
+    /** UsageWindow[] */
+    usage: jsonb("usage").notNull().default([]),
+    pausedUntil: tstz("paused_until"),
+    state: text("state").notNull().default("ok"),
+  },
+  (t) => [check("ai_runner_status_id_check", sql`${t.id} = 'runner'`), check("ai_runner_status_state_check", sql`${t.state} in ('ok', 'offline', 'login', 'limit')`)],
 );
