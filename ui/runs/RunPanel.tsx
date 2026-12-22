@@ -16,7 +16,7 @@ import type { TaskDetail } from "@/lib/taskDetail";
 import { RichText } from "@/ui/RichText";
 import { RunChip } from "./RunChip";
 import { RunFeed } from "./RunFeed";
-import { isActiveRun, limitLine, runLabel, runnerNotice, runOffers, usageLine } from "./runValues";
+import { isActiveRun, limitLine, ownMove, runLabel, runnerNotice, runOffers, usageLine } from "./runValues";
 import { useRun } from "./useRun";
 
 export type RunPanelVals = {
@@ -32,6 +32,8 @@ export type RunPanelVals = {
   runner: AiRunner | null;
   /** The person's own move of the task isn't answered yet: nothing is started until it is. */
   moving: boolean;
+  /** Where the server has the task: its status, parent and project. */
+  place: string;
   prefs: DateFormatPrefs;
   slug: string;
   signals: RunSignals;
@@ -62,7 +64,7 @@ export function RunPanel({ v }: { v: RunPanelVals }) {
   const [message, setMessage] = useState<{ text: string; seen: string | null } | null>(null);
   const [busy, setBusy] = useState(false);
   // Kept here: what was typed outlives the field when someone else decides first.
-  const [draft, setDraft] = useState<{ requestId: string; runId: string; text: string; own?: boolean } | null>(null);
+  const [draft, setDraft] = useState<{ requestId: string; runId: string; text: string; own?: string } | null>(null);
   const section = useRef<HTMLElement>(null);
   // Neither outlives the run it was chosen over, also if that one comes back.
   if (started && started.over !== v.runId) setStarted(null);
@@ -116,9 +118,11 @@ export function RunPanel({ v }: { v: RunPanelVals }) {
     else if (message.seen !== shown) setMessage(null);
   }
   // The person's own move ends what was asked: nobody else decided.
-  if (v.moving && draft && !draft.own) setDraft({ ...draft, own: true });
-  // Typed for a decision that isn't waiting any more.
-  const lost = !busy && draft?.text.trim() && run?.id === draft.runId && run.request?.id !== draft.requestId ? draft.text : "";
+  const own = draft ? ownMove(draft.own, v.moving, v.place) : undefined;
+  if (draft && own !== draft.own) setDraft({ ...draft, own });
+  // Typed for a decision that isn't waiting any more, also when a newer run has taken the panel.
+  const gone = run?.id === draft?.runId ? !!run && run.request?.id !== draft?.requestId : shownId === latest && draft?.runId !== latest;
+  const lost = !busy && draft?.text.trim() && gone ? draft.text : "";
   const spent = run?.startedAt ? formatDuration(Math.max(1, Math.round(((run.finishedAt ?? now.getTime()) - run.startedAt) / 60_000))) : "";
   const usage = v.member && run ? usageLine(run.usage) : null;
   const limit = v.member && run ? limitLine(v.runner, now, v.prefs) : null;
@@ -226,7 +230,7 @@ export function RunPanel({ v }: { v: RunPanelVals }) {
           {message.text}
         </p>
       )}
-      {!!events?.length && <RunFeed key={shownId} events={events} running={run?.state === "running"} />}
+      {v.member && !!events?.length && <RunFeed key={shownId} events={events} running={run?.state === "running"} />}
       {usage && <p className={MUTED}>{usage}</p>}
       {limit && <p className={MUTED}>{limit}</p>}
       {shownId !== latest && (

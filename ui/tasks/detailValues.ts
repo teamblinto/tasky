@@ -705,6 +705,7 @@ export function detailValues(
   // The run panel (ui/runs/RunPanel.tsx).
   const aiStage = modes?.[task.status] === "ai";
   const target = panelTarget({ topLevel: !task.parent, aiStage, status: task.status, run: task.run, runs: detail?.runs ?? null });
+  const saved = target ? d.runs.saved(id) : undefined;
   const run = target && {
     ...target,
     taskId: id,
@@ -714,7 +715,8 @@ export function detailValues(
     person: nameOf,
     member: server.membership.role !== "guest",
     runner: server.aiRunner,
-    moving: movingTask(d.runs.saved(id), task),
+    moving: movingTask(saved, task),
+    place: saved ? `${saved.status}|${saved.parent}|${saved.projectId}` : "",
     prefs,
     slug: d.workspaceSlug,
     signals: d.runs.signals,

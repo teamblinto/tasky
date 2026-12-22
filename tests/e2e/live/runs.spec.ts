@@ -300,10 +300,10 @@ test("the feed follows the run batch by batch, then its usage and Claude's limit
 
   await runner.send(run, [
     { kind: "message", payload: { text: "Reading <b>the</b> task" } },
-    { kind: "tool", payload: { toolId: "t1", label: "Read a file", detail: "notes.md", state: "started" } },
     { kind: "thinking", payload: { text: "Which way round" } },
+    { kind: "tool", payload: { toolId: "t1", label: "Read a file", detail: "notes.md", state: "started" } },
   ]);
-  await expect(rows).toHaveText(["Reading <b>the</b> task", "Read a file · Runningnotes.md", /^Thinking/]);
+  await expect(rows).toHaveText(["Reading <b>the</b> task", /^Thinking/, "Read a file · Runningnotes.md"]);
   await expect(feed.getByText("Which way round")).toBeHidden();
   await feed.getByText("Thinking", { exact: true }).click();
   await expect(feed.getByText("Which way round")).toBeVisible();
@@ -321,14 +321,25 @@ test("the feed follows the run batch by batch, then its usage and Claude's limit
   );
   await expect(rows).toHaveText([
     "Reading <b>the</b> task",
-    "Read a file · Donenotes.md",
     /^Thinking/,
+    "Read a file · Donenotes.md",
     "Search the web · Failed",
     "Half way there",
     "From the Claude appAdd a line about rain",
     "File: huge.mov · Too large",
   ]);
   await expect(panel.getByText("31,234 tokens · about $0.42 of work (an estimate)")).toBeVisible();
+  // Pictures with the usage and limit lines in view, on a computer and a phone.
+  for (const [name, width, height] of [
+    ["run-feed-desktop.png", 1440, 900],
+    ["run-feed-lines-phone.png", 390, 844],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await panel.getByText(/^Claude limit:/).evaluate((el) => el.scrollIntoView({ block: "end" }));
+    await expect(panel.getByText(/of work/)).toBeInViewport();
+    await page.screenshot({ path: testInfo.outputPath(name) });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
   // Not announced: only the state is.
   await expect(panel.locator('[aria-live] li, [role="log"]')).toHaveCount(0);
 
@@ -348,6 +359,58 @@ test("the feed follows the run batch by batch, then its usage and Claude's limit
   await expect(rows.filter({ hasText: "Later 39" })).toHaveCount(1);
   expect(await feed.evaluate((el) => el.scrollTop)).toBe(0);
   expect(await body.evaluate((el) => el.scrollTop)).toBe(at);
+});
+
+test("a long feed shows the newest 50 rows, and more with Show earlier", async ({ browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+  const { page, addTask, useWorkflow, runner } = await setup(browser, APP_URL);
+  await useWorkflow();
+  const task = await addTask("e2eplan");
+  const run = await runner.claim(task.id);
+  const steps = (from: number, count: number) => runner.say(run, ...Array.from({ length: count }, (_, i) => `Step ${from + i}.`));
+  await steps(0, 60);
+  await steps(60, 60);
+  await page.goto(task.path);
+  const { panel, feed, rows, button } = onTask(page);
+  const earlier = button("Show earlier");
+  await expect(rows).toHaveCount(50);
+  await expect(rows.first()).toHaveText("Step 70.");
+
+  // Opening "Thinking" at the end stays put while more arrives.
+  await runner.send(run, [{ kind: "thinking", payload: { text: "A long thought. ".repeat(200) } }]);
+  await expect(rows.last()).toHaveText(/^Thinking/);
+  await feed.getByText("Thinking", { exact: true }).click();
+  const at = await feed.evaluate((el) => el.scrollTop);
+  await steps(120, 1);
+  await expect(rows.last()).toHaveText("Step 120.");
+  expect(await feed.evaluate((el) => el.scrollTop)).toBe(at);
+
+  // On a computer, then on a phone: the row that was first stays where it was.
+  for (const [width, height] of [
+    [1440, 900],
+    [390, 844],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.reload();
+    await expect(rows).toHaveCount(50);
+    await earlier.scrollIntoViewIfNeeded();
+    const first = panel.getByText((await rows.first().textContent())!, { exact: true });
+    const y = (await first.boundingBox())!.y;
+    await earlier.click();
+    await expect(rows).toHaveCount(100);
+    expect(Math.abs((await first.boundingBox())!.y - y), `row kept at ${width}`).toBeLessThan(2);
+    await expect(feed).toBeFocused();
+  }
+
+  await earlier.click();
+  await expect(rows).toHaveCount(122);
+  await expect(earlier).toHaveCount(0);
+  await expect(feed).toBeFocused();
+  // New rows take away none of what was opened.
+  await steps(121, 1);
+  await expect(rows).toHaveCount(123);
+  await expect(rows.first()).toHaveText("Step 0.");
 });
 
 test("a guest sees state, questions, result and files, but no buttons and no error text", async ({ browser }, testInfo) => {

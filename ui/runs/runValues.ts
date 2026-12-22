@@ -88,45 +88,79 @@ export function movingTask(saved: Task | undefined, shown: Task): boolean {
 }
 
 type ToolState = "started" | "done" | "failed";
-/** One row of the feed; `key` is the `seq` of its first event. */
+type TextKind = "message" | "thinking" | "note" | "human" | "progress";
+/** One row of the feed; `key` is the `seq` of its first event. `stopped`: its end never came. */
 export type FeedItem = { key: number } & (
-  | { kind: "message" | "thinking" | "note" | "human" | "progress"; text: string }
-  | { kind: "tool"; label: string; detail: string; state: ToolState }
+  | { kind: TextKind; text: string }
+  | { kind: "tool"; label: string; detail: string; state: ToolState | "stopped" }
   | { kind: "file"; name: string; fileId: string | null; reason?: string }
 );
-/** `count`: the events taken in. `tools`: where each tool's row is. */
-export type Feed = { count: number; items: FeedItem[]; tools: ReadonlyMap<string, number> };
-export const EMPTY_FEED: Feed = { count: 0, items: [], tools: new Map() };
+type ToolRow = Extract<FeedItem, { kind: "tool" }>;
+/** `count`: the events taken in. `tools`: where each tool id's newest row is. `open`: the rows still at it. */
+export type Feed = { count: number; items: FeedItem[]; tools: ReadonlyMap<string, number>; open: ReadonlySet<number> };
+export const EMPTY_FEED: Feed = { count: 0, items: [], tools: new Map(), open: new Set() };
+const TEXT_KINDS: ReadonlySet<string> = new Set<TextKind>(["message", "thinking", "note", "human", "progress"]);
 
 /**
  * The feed with what is new of `events` (all of a run's, in `seq` order). A
- * tool has one row, where it first appears. Rows that don't change stay the
- * same objects, so only new and changed ones are drawn again.
+ * tool call has one row, where it first appears. Claude says nothing while a
+ * call runs, so one still open when it does was cut off (a lost runner, a
+ * restart). A kind this tab doesn't know gives no row. Rows that don't change
+ * stay the same objects, so only new and changed ones are drawn again.
  */
 export function addToFeed(feed: Feed, events: RunEventsPage["events"]): Feed {
   const from = events.length < feed.count ? EMPTY_FEED : feed;
   const items = [...from.items];
   const tools = new Map(from.tools);
+  const open = new Set(from.open);
   for (const event of events.slice(from.count)) {
     const key = event.seq;
     if (event.kind === "file") {
       items.push({ key, kind: event.kind, ...(event.payload as { name: string; fileId: string | null; reason?: string }) });
     } else if (event.kind === "tool") {
       const { toolId, label, detail, state } = event.payload as { toolId: string; label: string; detail: string; state: ToolState };
-      const at = tools.get(toolId);
-      const row = at === undefined ? undefined : (items[at] as Extract<FeedItem, { kind: "tool" }>);
+      let at = tools.get(toolId);
+      let row = at === undefined ? undefined : (items[at] as ToolRow);
+      // The id again after its call ended: another call.
+      if (state === "started" && (row?.state === "done" || row?.state === "failed")) row = undefined;
       if (!row) {
-        tools.set(toolId, items.length);
+        at = items.length;
+        tools.set(toolId, at);
         items.push({ key, kind: "tool", label, detail, state });
       } else {
-        // An end is an end; an empty label or detail keeps the one there is.
-        items[at!] = { ...row, label: label || row.label, detail: detail || row.detail, state: state === "started" ? row.state : state };
+        // An empty label or detail keeps the one there is.
+        items[at!] = { ...row, label: label || row.label, detail: detail || row.detail, state };
       }
-    } else {
+      if (state === "started") open.add(at!);
+      else open.delete(at!);
+    } else if (TEXT_KINDS.has(event.kind)) {
+      if (event.kind === "message" || event.kind === "thinking") {
+        for (const at of open) items[at] = { ...(items[at] as ToolRow), state: "stopped" };
+        open.clear();
+      }
       items.push({ key, kind: event.kind, text: (event.payload as { text: string }).text });
     }
   }
-  return { count: events.length, items, tools };
+  return { count: events.length, items, tools, open };
+}
+
+/** How many rows show at first, and how many more each "Show earlier" adds. */
+export const FEED_ROWS = 50;
+
+/** The first row shown: `from` is the key of the one held there, null for the newest ones. */
+export function feedStart(items: FeedItem[], from: number | null): number {
+  if (from === null) return Math.max(0, items.length - FEED_ROWS);
+  return Math.max(0, items.findIndex((item) => item.key >= from));
+}
+
+/**
+ * Where the task was when the person moved it with something typed for its
+ * run: it ends what was asked, so nobody else decided. A move that fails leaves
+ * the task where it was, and is forgotten.
+ */
+export function ownMove(from: string | undefined, moving: boolean, place: string): string | undefined {
+  if (moving) return from ?? place;
+  return from === place ? undefined : from;
 }
 
 /** What a run used, or null without numbers. Tokens are all of them, cached ones too. */

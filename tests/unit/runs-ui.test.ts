@@ -7,7 +7,7 @@ import type { Task } from "@/lib/tasks";
 import type { AiRunner, TaskRun } from "@/lib/workflow";
 import type { Snapshot } from "@/server/snapshot";
 import type { RunEventsPage } from "@/lib/workflow";
-import { addToFeed, EMPTY_FEED, limitLine, movingTask, panelTarget, runnerNotice, runOffers, runLabel, usageLine } from "@/ui/runs/runValues";
+import { addToFeed, EMPTY_FEED, feedStart, limitLine, movingTask, ownMove, panelTarget, runnerNotice, runOffers, runLabel, usageLine } from "@/ui/runs/runValues";
 import { taskActs } from "@/ui/tasks/taskActs";
 
 const now = new Date(2026, 11, 22, 10, 0);
@@ -63,7 +63,7 @@ describe("the feed", () => {
   });
 
   it("takes later batches into the rows it has, leaving the others as they were", () => {
-    const first = [tool(1, "a", "started"), said(2, "message", "Reading")];
+    const first = [tool(1, "a", "started"), said(2, "note", "Reading")];
     const before = addToFeed(EMPTY_FEED, first);
     const after = addToFeed(before, [...first, tool(3, "a", "failed"), said(4, "progress", "Half way")]);
     expect(after.count).toBe(4);
@@ -73,7 +73,6 @@ describe("the feed", () => {
     // The feed it was made from is as it was.
     expect(before.items[0]).toMatchObject({ state: "started" });
     expect(before.items).toHaveLength(2);
-    expect(addToFeed(after, [...first, tool(3, "a", "failed"), said(4, "progress", "Half way"), tool(5, "a", "started")]).items[0]).toMatchObject({ state: "failed" });
   });
 
   it("shows a tool whose start never came, and keeps files and every kind of text", () => {
@@ -87,6 +86,38 @@ describe("the feed", () => {
     expect(items.map((i) => i.kind)).toEqual(["tool", "thinking", "human", "note", "file"]);
     expect(items[0]).toMatchObject({ state: "done" });
     expect(items[4]).toEqual({ key: 5, kind: "file", name: "plan.md", fileId: null, reason: "Too large" });
+  });
+
+  it("gives an id used again after its call ended a row of its own", () => {
+    const { items } = addToFeed(EMPTY_FEED, [tool(1, "a", "started"), tool(2, "a", "done"), tool(3, "a", "started", "Write a file"), tool(4, "a", "failed", "", "")]);
+    expect(items).toEqual([
+      { key: 1, kind: "tool", label: "Read a file", detail: "notes.md", state: "done" },
+      { key: 3, kind: "tool", label: "Write a file", detail: "notes.md", state: "failed" },
+    ]);
+  });
+
+  it("takes an unfinished tool as stopped once Claude says something after it", () => {
+    const first = [tool(1, "a", "started"), tool(2, "b", "started"), said(3, "progress", "Working"), said(4, "human", "Hello")];
+    const before = addToFeed(EMPTY_FEED, first);
+    expect(before.items.slice(0, 2)).toMatchObject([{ state: "started" }, { state: "started" }]);
+    const after = addToFeed(before, [...first, said(5, "thinking", "Again"), tool(6, "b", "done")]);
+    expect(after.items.slice(0, 2)).toMatchObject([{ state: "stopped" }, { state: "done" }]);
+    expect(addToFeed(EMPTY_FEED, [tool(1, "a", "started"), said(2, "message", "Back"), tool(3, "a", "started")]).items).toMatchObject([{ state: "started" }, { kind: "message" }]);
+  });
+
+  it("gives a kind it doesn't know no row", () => {
+    const unknown = { seq: 1, at: 0, kind: "plan", payload: {} } as unknown as Ev;
+    const feed = addToFeed(EMPTY_FEED, [unknown, said(2, "message", "a")]);
+    expect(feed.items.map((i) => i.key)).toEqual([2]);
+    expect(feed.count).toBe(2);
+  });
+
+  it("shows the newest 50 rows, or all from the row that is held", () => {
+    const rows = (n: number) => addToFeed(EMPTY_FEED, Array.from({ length: n }, (_, i) => said(i + 1, "message", "x"))).items;
+    expect(feedStart(rows(50), null)).toBe(0);
+    expect(feedStart(rows(120), null)).toBe(70);
+    expect(feedStart(rows(130), 71)).toBe(70);
+    expect(feedStart(rows(10), 71)).toBe(0);
   });
 
   it("starts over when what was read is gone", () => {
@@ -140,6 +171,18 @@ describe("movingTask", () => {
     expect(movingTask(saved, { ...saved, parent: "x" })).toBe(true);
     expect(movingTask(saved, { ...saved, projectId: "p2" })).toBe(true);
     expect(movingTask(undefined, saved)).toBe(true);
+  });
+});
+
+describe("ownMove", () => {
+  it("remembers where the task was when the person moved it, unless the move fails", () => {
+    expect(ownMove(undefined, false, "a")).toBeUndefined();
+    expect(ownMove(undefined, true, "a")).toBe("a");
+    expect(ownMove("a", true, "a")).toBe("a");
+    // Saved: the task is elsewhere now.
+    expect(ownMove("a", false, "b")).toBe("a");
+    // Refused or failed: it is where it was.
+    expect(ownMove("a", false, "a")).toBeUndefined();
   });
 });
 
