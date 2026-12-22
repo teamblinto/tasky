@@ -3,22 +3,25 @@
 // does and how it ends, which may move the task to its next stage, and a run
 // whose lease ran out comes back to the queue. Also what Tasky knows about the
 // runner itself, what people read of a run, and how they start, cancel and
-// decide about one.
+// decide about one. And the task and files a run reads over the runner's API.
 //
 // Lock order: server/runState.ts. A claim takes a workflow and a run, and the
 // `run-requeue` job a run, all with SKIP LOCKED: neither ever waits for a lock
 // another change holds, so neither can be part of a deadlock. Saving events
 // waits for the run while it holds nothing, and takes nothing after it.
 // Finishing, and what people do, takes the whole order: workspace, workflow,
-// task, run, then its requests and the notifications about them.
+// task, run, then its requests and the notifications about them. Saving a
+// run's file takes workspace, task, run.
 import { randomBytes } from "node:crypto";
-import { and, asc, desc, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, lte, max, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, lte, max, ne, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { createId, isValidId } from "../lib/ids.ts";
 import { isRichTextEmpty, markdownToHtml, richTextToPlain } from "../lib/richText.ts";
-import type { ClaimBody, ClaimReply, EventsBody, EventsReply, FinishBody, FinishReply, RunConfig, RunEvent, RunJob, RunState, UsageWindow } from "../lib/runner.ts";
+import type { ClaimBody, ClaimReply, EventsBody, EventsReply, FinishBody, FinishReply, RunConfig, RunEvent, RunJob, RunState, TaskForRun, UsageWindow } from "../lib/runner.ts";
+import { personalOf } from "../lib/settings.ts";
+import { AI_NAME } from "../lib/taskDetail.ts";
 import { ACTIVE_STATES, addUsage, DEFAULT_LIMITS, DEFAULT_MODEL, MAX_CHANGES, nextStage, NO_USAGE, WORKFLOW_SCHEMAS, type AiRunner, type Decision, type RunEventsPage, type RunResult, type RunUsage, type RunView, type StageMode, type TaskRun } from "../lib/workflow.ts";
 import { projectStatuses, taskFromRow, withOutOfSprint, type Task } from "../lib/tasks.ts";
 import { cleanHtml } from "./comments.ts";
@@ -26,6 +29,7 @@ import { publish, type Routed } from "./events.ts";
 import { defineMutation, type Emit, type Tx } from "./mutation.ts";
 import { readRequestNotes } from "./notify.ts";
 import { canRun, HttpError, loadAccessData, type MemberCtx, type RunAction } from "./policy.ts";
+import { requireRunner } from "./runnerAuth.ts";
 import { runnerConfigured } from "./runnerConfig.ts";
 import { aiStage, askPerson, cancelRuns, holdWorkflow, holdWorkspace, runsAfterStatus, stageName, starterMayContinue } from "./runState.ts";
 import { TASK_COLUMNS } from "./snapshot.ts";
@@ -279,6 +283,144 @@ export async function holdLease(tx: Tx, runId: string, lease: string): Promise<{
   const set = { leaseUntil: new Date(Date.now() + LEASE_MS), ...(tookBack ? { state: "running", waitReason: null } : {}) };
   await tx.update(r).set(set).where(eq(r.id, runId));
   return { run: { ...run, ...set }, tookBack };
+}
+
+// ---------------------------------------------------------------------------
+// The task and files of a run
+// ---------------------------------------------------------------------------
+
+type Db = Pick<ReturnType<typeof getDb>, "select">;
+
+/** A run the caller holds, and the task it may reach. */
+export type HeldRun = { id: string; lease: string; workspaceId: string; taskId: string };
+
+/**
+ * The run, while the runner with `lease` works on it. Throws 404 for no such
+ * run or a deleted task or workspace, 409 for another lease, a lease that has
+ * ended (also by the requeue job) and a run that isn't running: a cancelled
+ * one keeps its lease, but may read and save nothing.
+ */
+async function checkLease(db: Db, runId: string, lease: string): Promise<HeldRun> {
+  if (!isValidId(runId)) throw new HttpError(404, "not_found");
+  const [run] = await db
+    .select({ workspaceId: r.workspaceId, taskId: r.taskId, state: r.state, leaseToken: r.leaseToken, leaseUntil: r.leaseUntil, taskGone: t.deletedAt, workspaceGone: schema.workspaces.deletedAt })
+    .from(r)
+    .innerJoin(t, eq(t.id, r.taskId))
+    .innerJoin(schema.workspaces, eq(schema.workspaces.id, r.workspaceId))
+    .where(eq(r.id, runId));
+  if (!run) throw new HttpError(404, "not_found");
+  if (run.leaseToken !== lease || !run.leaseUntil || run.state !== "running") throw new HttpError(409, "lease_lost");
+  if (run.taskGone || run.workspaceGone) throw new HttpError(404, "not_found");
+  return { id: runId, lease, workspaceId: run.workspaceId, taskId: run.taskId };
+}
+
+/** The runner's sign-in, then its lease on the run. */
+export async function runForLease(request: Request, runId: string): Promise<HeldRun> {
+  requireRunner(request);
+  return checkLease(getDb(), runId, request.headers.get("x-lease-token") ?? "");
+}
+
+/**
+ * Checks the lease again and keeps the run until commit, for a write on its
+ * task. Changes that cancel it, take its task away or claim it wait, and so do
+ * the run's other writes.
+ */
+export async function holdRun(tx: Tx, { id, lease, workspaceId, taskId }: HeldRun): Promise<void> {
+  await holdWorkspace(tx, workspaceId);
+  await tx.select({ id: t.id }).from(t).where(eq(t.id, taskId)).for("key share");
+  await tx.select({ id: r.id }).from(r).where(eq(r.id, id)).for("no key update");
+  // A statement of its own: it sees what was committed while this waited.
+  await checkLease(tx, id, lease);
+}
+
+/** The files a run may read: its task's, its description's and its live comments'. Nothing of another task or workspace. */
+export function filesOfTask({ workspaceId, taskId }: Pick<HeldRun, "workspaceId" | "taskId">): SQL {
+  const f = schema.files;
+  const c = schema.comments;
+  const comments = getDb().select({ id: c.id }).from(c).where(and(eq(c.taskId, taskId), isNull(c.deletedAt)));
+  return and(
+    eq(f.workspaceId, workspaceId),
+    isNull(f.deletedAt),
+    or(and(inArray(f.ownerType, ["task", "taskdesc"]), eq(f.ownerId, taskId)), and(eq(f.ownerType, "comment"), inArray(f.ownerId, comments))),
+  )!;
+}
+
+const MAX_COMMENTS = 100;
+
+/**
+ * What a run is told about its task: text only, people by name. No email and
+ * no id of a person, and nothing of another task. Call `runForLease` first.
+ */
+export async function loadTaskForRun(runId: string): Promise<TaskForRun> {
+  const db = getDb();
+  const [task] = await db
+    .select({
+      workspaceId: t.workspaceId,
+      taskId: t.id,
+      name: t.name,
+      descHtml: t.descHtml,
+      blockNoteHtml: t.blockNoteHtml,
+      priority: t.priority,
+      due: t.due,
+      links: t.links,
+      project: schema.projects.name,
+      statuses: schema.projects.statuses,
+    })
+    .from(r)
+    .innerJoin(t, eq(t.id, r.taskId))
+    .innerJoin(schema.projects, eq(schema.projects.id, t.projectId))
+    .where(eq(r.id, runId));
+  const c = schema.comments;
+  const m = schema.memberships;
+  const comments = await db
+    .select({ html: c.html, createdAt: c.createdAt, runId: c.runId, member: m.userId, profile: m.profile, name: schema.user.name })
+    .from(c)
+    .leftJoin(schema.user, eq(schema.user.id, c.authorId))
+    .leftJoin(m, and(eq(m.workspaceId, c.workspaceId), eq(m.userId, c.authorId), eq(m.status, "active")))
+    .where(and(eq(c.taskId, task.taskId), isNull(c.deletedAt)))
+    .orderBy(desc(c.createdAt), desc(c.seq))
+    .limit(MAX_COMMENTS);
+  const author = (x: (typeof comments)[number]) => {
+    if (x.runId) return AI_NAME;
+    if (!x.member) return "Former member";
+    const { name } = personalOf(x.profile, { name: x.name! });
+    // Someone who goes by an address is not named at all.
+    return name && !name.includes("@") ? name : "Someone";
+  };
+  const subtasks = await db.select({ name: t.name, status: t.status }).from(t).where(and(eq(t.parentId, task.taskId), isNull(t.deletedAt))).orderBy(asc(t.seq));
+  const finished = await db
+    .select({ id: r.id, statusId: r.statusId, config: r.config, result: r.result, finishedAt: r.finishedAt, statuses: schema.projects.statuses })
+    .from(r)
+    .innerJoin(schema.projects, eq(schema.projects.id, r.projectId))
+    .where(and(eq(r.taskId, task.taskId), ne(r.id, runId), isNotNull(r.finishedAt)))
+    .orderBy(asc(r.finishedAt), asc(r.createdAt));
+  const changes = finished.length
+    ? await db
+        .select({ runId: q.runId, text: q.response })
+        .from(q)
+        .where(and(inArray(q.runId, finished.map((x) => x.id)), eq(q.state, "changes")))
+        .orderBy(asc(q.decidedAt))
+    : [];
+  const f = schema.files;
+  const files = await db.select({ id: f.id, name: f.name, size: f.size, type: f.mime }).from(f).where(filesOfTask(task)).orderBy(asc(f.createdAt), asc(f.id));
+  return {
+    name: task.name,
+    description: richTextToPlain(task.descHtml),
+    blockedReason: richTextToPlain(task.blockNoteHtml ?? ""),
+    priority: task.priority,
+    due: task.due ?? "",
+    project: task.project,
+    links: (task.links as TaskForRun["links"]).map(({ url, title }) => ({ url, title })),
+    comments: comments.reverse().map((x) => ({ author: author(x), at: x.createdAt.toISOString(), text: richTextToPlain(x.html) })),
+    subtasks: subtasks.map((x) => ({ name: x.name, status: stageName(task.statuses, x.status) })),
+    earlier: finished.map((x) => ({
+      stage: (x.config as RunConfig | null)?.stage.name ?? stageName(x.statuses, x.statusId),
+      at: x.finishedAt!.toISOString(),
+      summary: (x.result as { summary: string } | null)?.summary ?? "",
+      feedback: changes.filter((y) => y.runId === x.id).map((y) => y.text ?? ""),
+    })),
+    files,
+  };
 }
 
 /** The link to the session in the Claude app, or null for any other address. */

@@ -6,24 +6,28 @@
 // limit, the runner's own state, and claims beside other changes.
 // A run's events: saved once under the lease, the lease itself, what is told
 // to whom, and batches beside other changes.
+// Its task and files (with an S3-compatible bucket): a run reads its own task
+// and saves its outputs there, and reaches nothing else.
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { makeSignature } from "better-auth/crypto";
-import { eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { closePool, getDb } from "@/db/client";
 import * as schema from "@/db/schema";
 import { deleteWorkspace, insertRows } from "@/db/seed/db";
 import { SEED_WORKSPACE_ID, seedToRows, type SeedFile } from "@/db/seed/mapping";
 import { createId } from "@/lib/ids";
-import type { ClaimBody, EventsBody, RunEvent, UsageReport } from "@/lib/runner";
+import { ATTACHMENT_LIMIT } from "@/lib/files";
+import type { ClaimBody, EventsBody, RunEvent, TaskForRun, UsageReport } from "@/lib/runner";
 import { DEFAULT_STATUSES } from "@/lib/tasks";
 import { ACTIVE_STATES } from "@/lib/workflow";
 import type { Routed } from "@/server/events";
 import { redact } from "@/server/log";
 
 const hasDb = !!process.env.DATABASE_URL;
-if (!hasDb && process.env.REQUIRE_DB === "1") throw new Error("REQUIRE_DB=1 but DATABASE_URL is not set");
+const hasS3 = !!process.env.S3_ENDPOINT;
+if (process.env.REQUIRE_DB === "1" && (!hasDb || !hasS3)) throw new Error("REQUIRE_DB=1 but DATABASE_URL or S3_ENDPOINT is not set");
 
 Object.assign(process.env, {
   BETTER_AUTH_URL: "https://tasky.test",
@@ -44,6 +48,11 @@ const { MUTATIONS } = await import("@/server/mutations");
 const { membershipFor } = await import("@/server/policy");
 const claimRoute = await import("@/app/api/runner/claim/route");
 const eventsRoute = await import("@/app/api/runner/runs/[id]/events/route");
+const taskRoute = await import("@/app/api/runner/runs/[id]/task/route");
+const filesRoute = await import("@/app/api/runner/runs/[id]/files/route");
+const downloadRoute = await import("@/app/api/files/[id]/route");
+const { fileKey, getObject, putObject } = await import("@/server/bucket");
+const { loadTaskDetail } = await import("@/server/taskDetail");
 
 const runnerToken = () => `tskr_${randomBytes(32).toString("base64url")}`;
 const hex = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -957,6 +966,410 @@ describe.skipIf(!hasDb)("claiming a run", () => {
       expect(lines.join("\n")).not.toContain(job.lease);
     });
   });
+});
+
+const PNG = Uint8Array.from(Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"));
+
+describe.skipIf(!hasDb || !hasS3)("a run's task and files", () => {
+  const db = () => getDb();
+  const events: Routed[] = [];
+  const token = runnerToken();
+  const OTHER_WS = "runner-other-ws";
+  // Unique per run: the bucket outlives the database rows between runs.
+  const RUN = Math.random().toString(36).slice(2, 6).padEnd(4, "0");
+  let n = 0;
+  const fid = () => `${RUN}${(n++).toString(36).padStart(6, "0")}`;
+
+  async function addTask(over: Partial<typeof schema.tasks.$inferInsert> = {}) {
+    const id = createId();
+    await db().insert(schema.tasks).values({ id, workspaceId: WS, projectId: WEBSITE, name: "Homepage copy", status: "progress", priority: "Normal", ...over });
+    return id;
+  }
+  /** A run the runner has, under the lease "lease". */
+  async function addRun(taskId: string, over: Partial<typeof schema.aiRuns.$inferInsert> = {}) {
+    const id = createId();
+    await db()
+      .insert(schema.aiRuns)
+      .values({ id, workspaceId: WS, projectId: WEBSITE, taskId, statusId: "progress", state: "running", startedBy: OWNER, attempt: 1, leaseToken: "lease", leaseUntil: new Date(Date.now() + MIN), startedAt: new Date(), ...over });
+    return id;
+  }
+  const working = async (task: Partial<typeof schema.tasks.$inferInsert> = {}) => {
+    const taskId = await addTask(task);
+    return { taskId, id: await addRun(taskId) };
+  };
+  async function addComment(taskId: string, over: Partial<typeof schema.comments.$inferInsert> = {}) {
+    const id = createId();
+    await db().insert(schema.comments).values({ id, workspaceId: WS, taskId, authorId: OWNER, html: "<p>Hello</p>", ...over });
+    return id;
+  }
+  /** A file in the bucket, as an upload leaves it. */
+  async function addFile(ownerType: "task" | "taskdesc" | "comment", ownerId: string, over: Partial<typeof schema.files.$inferInsert> = {}) {
+    const id = fid();
+    const row = { id, workspaceId: WS, key: fileKey(over.workspaceId ?? WS, id), name: "shot.png", size: PNG.length, mime: "image/png", uploadedBy: OWNER, ownerType, ownerId, ...over };
+    await putObject(row.key, new Blob([PNG]).stream(), PNG.length, row.mime);
+    await db().insert(schema.files).values(row);
+    return id;
+  }
+  const fileRows = async (taskId: string) => db().select().from(schema.files).where(eq(schema.files.ownerId, taskId));
+  const stored = async (id: string) => (await getObject(fileKey(WS, id))) !== null;
+  async function mutate(name: string, body: unknown) {
+    const member = (await membershipFor(OWNER, "noor-studio"))!;
+    return executeMutation(MUTATIONS[name], { user: { id: OWNER, email: "", name: "", image: null }, member, headers: new Headers() }, body);
+  }
+
+  const auth = (lease: string | null = "lease", bearerToken = token) => ({ authorization: `Bearer ${bearerToken}`, ...(lease === null ? {} : { "x-lease-token": lease }) });
+  const url = (id: string, path: string) => `https://tasky.test/api/runner/runs/${id}/${path}`;
+  const at = (id: string) => ({ params: Promise.resolve({ id }) });
+  const getTask = (id: string, headers: Record<string, string> = auth()) => taskRoute.GET(new Request(url(id, "task"), { headers }), at(id));
+  const getFile = (id: string, file: string, headers: Record<string, string> = auth()) => filesRoute.GET(new Request(url(id, `files?id=${file}`), { headers }), at(id));
+  type Up = { file?: string; name?: string; query?: Record<string, string>; headers?: Record<string, string>; length?: number | null };
+  async function upload(id: string, body: Uint8Array | ReadableStream<Uint8Array> = PNG, o: Up = {}) {
+    const file = o.file ?? fid();
+    const q = new URLSearchParams({ id: file, name: o.name ?? "out.png", ...o.query });
+    const length = o.length === undefined ? (body as Uint8Array).length : o.length;
+    const headers = { ...(o.headers ?? auth()), ...(length === null ? {} : { "content-length": String(length) }) };
+    const res = await filesRoute.POST(new Request(url(id, `files?${q}`), { method: "POST", headers, body, duplex: "half" } as RequestInit), at(id));
+    return { file, status: res.status, body: (await res.json()) as { id?: string; error?: string } };
+  }
+  const answerOf = async (res: Response) => [res.status, await res.json()];
+  const taskOf = async (id: string) => (await (await getTask(id)).json()) as TaskForRun;
+
+  beforeAll(() => setPublisher((_ws, evs) => events.push(...evs)));
+  beforeEach(async () => {
+    process.env.RUNNER_TOKEN_HASH = hex(token);
+    resetTokenLimits();
+    const seed = JSON.parse(readFileSync("fixtures/seed.json", "utf8")) as SeedFile;
+    await deleteWorkspace(db(), OTHER_WS);
+    await deleteWorkspace(db(), WS);
+    await insertRows(db(), seedToRows(seed).rows);
+    await db().delete(schema.aiRunnerStatus);
+    events.length = 0;
+  });
+  afterEach(() => vi.restoreAllMocks());
+  afterAll(async () => {
+    delete process.env.RUNNER_TOKEN_HASH;
+    setPublisher(undefined);
+    await deleteWorkspace(db(), OTHER_WS);
+    await db().delete(schema.aiRunnerStatus);
+  });
+
+  describe("GET task", () => {
+    const names = async () => {
+      const rows = await db().select({ id: schema.user.id, name: schema.user.name }).from(schema.user).where(inArray(schema.user.id, [OWNER, "demo-yusuf"]));
+      return Object.fromEntries(rows.map((x) => [x.id, x.name]));
+    };
+
+    it("gives the task in plain text, with names, earlier runs and files", async () => {
+      const { id, taskId } = await working({
+        descHtml: "<h2>Goal</h2><p>Write the <strong>copy</strong> &amp; more</p>",
+        blockNoteHtml: "<p>Waiting for the logo</p>",
+        priority: "High",
+        due: "2027-01-05",
+        links: [{ url: "https://example.org/brief", title: "Brief", extra: "no" }],
+      });
+      const person = await names();
+      await db().update(schema.projects).set({ statuses: DEFAULT_STATUSES }).where(eq(schema.projects.id, WEBSITE));
+      await db().update(schema.memberships).set({ profile: { name: "Yusuf at Noor" } }).where(and(eq(schema.memberships.workspaceId, WS), eq(schema.memberships.userId, "demo-yusuf")));
+      const day = (d: number) => new Date(Date.UTC(2026, 11, d));
+      await addComment(taskId, { html: "<p>First <em>note</em></p>", createdAt: day(1) });
+      await addComment(taskId, { html: "<p>Second</p>", authorId: "demo-yusuf", createdAt: day(2) });
+      await addComment(taskId, { html: "<p>Done</p>", authorId: null, runId: id, createdAt: day(3) });
+      await addComment(taskId, { html: "<p>Old hand</p>", authorId: null, createdAt: day(4) });
+      await addComment(taskId, { html: "<p>Taken back</p>", deletedAt: day(5), createdAt: day(5) });
+      await addTask({ parentId: taskId, name: "Headline", status: "todo" });
+      await addTask({ parentId: taskId, name: "Gone", deletedAt: new Date() });
+      const config = { stage: { id: "planning", name: "Plan" } };
+      const old = await addRun(taskId, { state: "succeeded", leaseUntil: null, config, result: { summary: "The plan", files: [] }, finishedAt: day(2), createdAt: day(1) });
+      await addRun(taskId, { state: "failed", statusId: "review", leaseUntil: null, finishedAt: day(3), createdAt: day(2) });
+      await db().insert(schema.aiRunRequests).values(
+        [
+          { state: "changes", response: "Shorter", decidedAt: day(1) },
+          { state: "changes", response: "Warmer", decidedAt: day(2) },
+          { state: "approved", response: "Fine", decidedAt: day(2) },
+        ].map((x) => ({ id: createId(), runId: old, workspaceId: WS, kind: "result", ...x })),
+      );
+      const file = await addFile("task", taskId, { name: "a.png", createdAt: day(1) });
+      const note = await addComment(taskId, { html: "<p>With a picture</p>", createdAt: day(6) });
+      const attached = await addFile("comment", note, { name: "b.png", createdAt: day(2) });
+      const inDesc = await addFile("taskdesc", taskId, { name: "c.png", inline: true, createdAt: day(3) });
+      await addFile("task", taskId, { deletedAt: new Date() });
+
+      const res = await getTask(id);
+      expect(res.status).toBe(200);
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
+      const got = (await res.json()) as TaskForRun;
+      expect({ ...got, description: got.description.trim().replace(/\s+/g, " "), blockedReason: got.blockedReason.trim() }).toEqual({
+        name: "Homepage copy",
+        description: "Goal Write the copy & more",
+        blockedReason: "Waiting for the logo",
+        priority: "High",
+        due: "2027-01-05",
+        project: "Website",
+        links: [{ url: "https://example.org/brief", title: "Brief" }],
+        comments: [
+          { author: person[OWNER], at: day(1).toISOString(), text: "First note " },
+          { author: "Yusuf at Noor", at: day(2).toISOString(), text: "Second " },
+          { author: "Claude", at: day(3).toISOString(), text: "Done " },
+          { author: "Former member", at: day(4).toISOString(), text: "Old hand " },
+          { author: person[OWNER], at: day(6).toISOString(), text: "With a picture " },
+        ],
+        subtasks: [{ name: "Headline", status: expect.stringMatching(/^to do$/i) }],
+        earlier: [
+          { stage: "Plan", at: day(2).toISOString(), summary: "The plan", feedback: ["Shorter", "Warmer"] },
+          { stage: expect.stringMatching(/review/i), at: day(3).toISOString(), summary: "", feedback: [] },
+        ],
+        files: [
+          { id: file, name: "a.png", size: PNG.length, type: "image/png" },
+          { id: attached, name: "b.png", size: PNG.length, type: "image/png" },
+          { id: inDesc, name: "c.png", size: PNG.length, type: "image/png" },
+        ],
+      });
+    });
+
+    it("gives no email, token, id of a person or anything of another task", async () => {
+      const { id, taskId } = await working();
+      await db().update(schema.aiRuns).set({ sessionId: "private-session", remoteSessionId: "private-remote", remoteUrl: "https://claude.ai/code/private", leaseToken: "private-lease" }).where(eq(schema.aiRuns.id, id));
+      // A name that is an address, and an account without a name.
+      await db().update(schema.user).set({ name: "yusuf@example.com" }).where(eq(schema.user.id, "demo-yusuf"));
+      await addComment(taskId, { authorId: "demo-yusuf" });
+      await addComment(taskId);
+      await addRun(taskId, { state: "succeeded", leaseUntil: null, finishedAt: new Date(), result: { summary: "Mine", files: [] }, sessionId: "private-old", leaseToken: "private-old-lease" });
+      const other = await working({ name: "Other secret task", descHtml: "<p>Other secret</p>" });
+      await addComment(other.taskId, { html: "<p>Other secret comment</p>" });
+      await addTask({ parentId: other.taskId, name: "Other secret subtask" });
+      await addFile("task", other.taskId, { name: "other-secret.png" });
+      await addRun(other.taskId, { state: "succeeded", leaseUntil: null, finishedAt: new Date(), result: { summary: "Other secret summary", files: [] } });
+
+      const res = await getTask(id, auth("private-lease"));
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      expect(text).toContain("Mine");
+      expect(text).not.toMatch(/@|private|secret|demo-|tsk_|tskr_/i);
+      expect(text).not.toContain(token);
+    });
+
+    it("gives the newest 100 comments, oldest first", async () => {
+      const { id, taskId } = await working();
+      for (let i = 1; i <= 102; i++) await addComment(taskId, { html: `<p>n${i}</p>`, createdAt: new Date(Date.UTC(2026, 0, 1, 0, i)) });
+      const { comments } = await taskOf(id);
+      expect(comments.map((c) => c.text.trim())).toEqual(Array.from({ length: 100 }, (_, i) => `n${i + 3}`));
+    });
+  });
+
+  describe("GET files", () => {
+    it("serves the task's, its comments' and its description's files, as a download does", async () => {
+      const { id, taskId } = await working();
+      const comment = await addComment(taskId);
+      const files = [
+        await addFile("task", taskId),
+        await addFile("comment", comment),
+        await addFile("comment", comment, { inline: true }),
+        await addFile("taskdesc", taskId, { inline: true }),
+      ];
+      for (const file of files) {
+        const res = await getFile(id, file);
+        expect(res.status).toBe(200);
+        expect(new Uint8Array(await res.arrayBuffer())).toEqual(PNG);
+      }
+      const cookie = await cookieFor(OWNER);
+      const person = await downloadRoute.GET(new Request(`https://tasky.test/api/files/${files[0]}`, { headers: { cookie } }), at(files[0]));
+      const res = await getFile(id, files[0]);
+      for (const name of ["content-type", "content-disposition", "content-security-policy", "content-length", "cache-control", "x-content-type-options", "etag"]) {
+        expect(res.headers.get(name), name).toBe(person.headers.get(name));
+        expect(res.headers.get(name), name).toBeTruthy();
+      }
+      const again = await getFile(id, files[0], { ...auth(), "if-none-match": res.headers.get("etag")! });
+      expect(again.status).toBe(304);
+    });
+
+    it("answers 404 for every other file", async () => {
+      const { id, taskId } = await working();
+      const other = await addTask();
+      const otherComment = await addComment(other);
+      const gone = await addComment(taskId, { deletedAt: new Date() });
+      await db().insert(schema.workspaces).values({ id: OTHER_WS, slug: OTHER_WS, name: "Other", ownerId: OWNER });
+      const refused = {
+        "another task's": await addFile("task", other),
+        "another task's description": await addFile("taskdesc", other, { inline: true }),
+        "another task's comment": await addFile("comment", otherComment),
+        "another workspace's": await addFile("task", taskId, { workspaceId: OTHER_WS }),
+        "a deleted comment's": await addFile("comment", gone),
+        "a removed one": await addFile("task", taskId, { deletedAt: new Date() }),
+        "a comment not written yet": await addFile("comment", createId()),
+        "none": createId(),
+        "no id": "..%2Fx",
+      };
+      for (const [what, file] of Object.entries(refused)) expect(await answerOf(await getFile(id, file)), what).toEqual([404, { error: "not_found" }]);
+    });
+  });
+
+  describe("POST files", () => {
+    it("saves an output on the run's task, as the run's", async () => {
+      const { id, taskId } = await working();
+      const other = await addTask();
+      events.length = 0;
+      // Nothing in the address chooses the owner.
+      const res = await upload(id, PNG, { name: "../plan.png", query: { ownerType: "task", ownerId: other, inline: "1" } });
+      expect(res).toMatchObject({ status: 201, body: { id: res.file } });
+      expect(await fileRows(other)).toEqual([]);
+      expect(await fileRows(taskId)).toMatchObject([{ id: res.file, workspaceId: WS, name: "plan.png", size: PNG.length, mime: "image/png", uploadedBy: null, runId: id, ownerType: "task", inline: false }]);
+      expect(await db().select().from(schema.activity).where(eq(schema.activity.taskId, taskId))).toMatchObject([{ type: "attach", to: "plan.png", actorId: null, runId: id }]);
+      expect(events).toEqual([{ event: { type: "file", id: taskId, op: "new" }, to: { places: [{ type: "project", id: WEBSITE }] } }]);
+      const detail = (await loadTaskDetail(db(), (await membershipFor(OWNER, "noor-studio"))!, taskId))!;
+      expect(detail.attachments).toMatchObject([{ id: res.file, addedBy: "", run: { id, startedBy: OWNER } }]);
+      expect(new Uint8Array(await (await getFile(id, res.file)).arrayBuffer())).toEqual(PNG);
+    });
+
+    it("keeps the type, name and size rules, and stores nothing it refuses", async () => {
+      const { id, taskId } = await working();
+      const text = new TextEncoder().encode("plain words");
+      const cases: [string, Uint8Array, Up, number, string][] = [
+        ["html by name", text, { name: "page.html" }, 415, "type_not_allowed"],
+        ["html by bytes", new TextEncoder().encode("<html></html>"), { name: "page.txt" }, 415, "type_not_allowed"],
+        ["over the limit", text, { length: ATTACHMENT_LIMIT + 1 }, 413, "too_large"],
+        ["longer than declared", PNG, { length: 4 }, 400, "upload_failed"],
+        ["no length", text, { length: null }, 411, "length_required"],
+        ["empty", new Uint8Array(), {}, 400, "empty"],
+        ["a bad id", text, { file: "../x" }, 400, "invalid"],
+      ];
+      for (const [what, body, o, status, error] of cases) {
+        const res = await upload(id, body, o);
+        expect([res.status, res.body], what).toEqual([status, { error }]);
+        if (o.file === undefined) expect(await stored(res.file), what).toBe(false);
+      }
+      expect(await fileRows(taskId)).toEqual([]);
+    });
+
+    it("answers 409 for an id that is in use, and keeps the one file", async () => {
+      const { id, taskId } = await working();
+      const first = await upload(id);
+      expect(first.status).toBe(201);
+      expect(await upload(id, PNG, { file: first.file })).toMatchObject({ status: 409, body: { error: "id_conflict" } });
+      // The same call again while the first is still on its way.
+      const file = fid();
+      const both = await Promise.all([upload(id, PNG, { file }), upload(id, PNG, { file })]);
+      expect(both.map((x) => x.status).sort()).toEqual([201, 409]);
+      expect((await fileRows(taskId)).length).toBe(2);
+      for (const x of [first.file, file]) expect(await stored(x)).toBe(true);
+    });
+
+    it("takes 50 files a run, also when they come at once", async () => {
+      const { id, taskId } = await working();
+      // Removed ones count too: the run saved them.
+      await db()
+        .insert(schema.files)
+        .values(Array.from({ length: 48 }, (_, i) => ({ id: fid(), workspaceId: WS, key: `seeded/${RUN}/${id}/${i}`, name: "a", size: 1, mime: "text/plain", ownerType: "task" as const, ownerId: taskId, runId: id, deletedAt: i ? null : new Date() })));
+      const all = await Promise.all(Array.from({ length: 6 }, () => upload(id)));
+      expect(all.map((x) => x.status).sort()).toEqual([201, 201, 409, 409, 409, 409]);
+      for (const x of all) {
+        if (x.status === 409) expect(x.body).toEqual({ error: "too_many_files" });
+        expect(await stored(x.file)).toBe(x.status === 201);
+      }
+      expect((await fileRows(taskId)).length).toBe(50);
+      // Another run of the same task has its own 50.
+      await db().update(schema.aiRuns).set({ state: "succeeded", leaseUntil: null }).where(eq(schema.aiRuns.id, id));
+      expect((await upload(await addRun(taskId))).status).toBe(201);
+    });
+
+    it.each<[string, number, (id: string, taskId: string) => Promise<unknown>]>([
+      ["is cancelled", 409, (id) => mutate("run.cancel", { runId: id })],
+      ["is claimed by someone else", 409, (id) => db().update(schema.aiRuns).set({ leaseToken: "newer" }).where(eq(schema.aiRuns.id, id))],
+      ["is requeued", 409, (id) => db().update(schema.aiRuns).set({ state: "queued", leaseUntil: null }).where(eq(schema.aiRuns.id, id))],
+      ["loses its task", 404, (_id, taskId) => db().update(schema.tasks).set({ deletedAt: new Date() }).where(eq(schema.tasks.id, taskId))],
+    ])("stores nothing when the run %s while the file is on its way", async (_what, status, change) => {
+      const { id, taskId } = await working();
+      let sent = false;
+      const body = new ReadableStream<Uint8Array>(
+        {
+          async pull(c) {
+            if (sent) return c.close();
+            sent = true;
+            // The body is read after the run and its task were checked.
+            await change(id, taskId);
+            c.enqueue(PNG);
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      const res = await upload(id, body, { length: PNG.length });
+      expect(res.status).toBe(status);
+      expect(await fileRows(taskId)).toEqual([]);
+      expect(await stored(res.file)).toBe(false);
+    });
+  });
+
+  it("answers only the runner that holds the run now, on all three calls", async () => {
+    /** Status of the task, a download and an upload. */
+    const calls = async (id: string, file: string, headers: Record<string, string> = auth()) => {
+      const a = await getTask(id, headers);
+      const b = await getFile(id, file, headers);
+      const c = await upload(id, PNG, { headers });
+      const errors = new Set([a.ok ? "" : ((await a.json()) as { error: string }).error, b.ok ? "" : ((await b.json()) as { error: string }).error, c.body.error ?? ""]);
+      return [a.status, b.status, c.status, [...errors].join()];
+    };
+    const setUp = async (over: Partial<typeof schema.aiRuns.$inferInsert> = {}) => {
+      const taskId = await addTask();
+      return { taskId, id: await addRun(taskId, over), file: await addFile("task", taskId) };
+    };
+    const open = [200, 200, 201, ""];
+    const all = (status: number, error: string) => [status, status, status, error];
+    const lost = all(409, "lease_lost");
+
+    const mine = await setUp();
+    expect(await calls(mine.id, mine.file)).toEqual(open);
+    expect(await calls(mine.id, mine.file, auth("other"))).toEqual(lost);
+    expect(await calls(mine.id, mine.file, auth(""))).toEqual(lost);
+    expect(await calls(mine.id, mine.file, auth(null))).toEqual(lost);
+    expect(await calls(mine.id, mine.file, auth("lease", runnerToken()))).toEqual(all(401, "invalid_token"));
+    expect(await calls(mine.id, mine.file, { cookie: await cookieFor(OWNER), "x-lease-token": "lease" })).toEqual(all(401, "invalid_token"));
+    for (const id of [createId(), "a\0b"]) expect(await calls(id, mine.file)).toEqual(all(404, "not_found"));
+
+    // Expired, and nobody has requeued or claimed it: its runner still has it (C9).
+    const late = await setUp({ leaseUntil: new Date(Date.now() - MIN) });
+    expect(await calls(late.id, late.file)).toEqual(open);
+    // S8: the requeue job took it back. The token stays, the lease has ended.
+    await requeueRuns(WS, new Date(), 90);
+    expect(await run(late.id)).toMatchObject({ state: "queued", leaseToken: "lease", leaseUntil: null });
+    expect(await calls(late.id, late.file)).toEqual(lost);
+
+    for (const state of ["succeeded", "failed", "awaiting_input", "awaiting_approval", "canceled"]) {
+      const over = await setUp({ state, leaseUntil: null });
+      expect(await calls(over.id, over.file), state).toEqual(lost);
+    }
+    // Cancelled keeps its lease until the runner has stopped.
+    const stopped = await setUp();
+    await mutate("run.cancel", { runId: stopped.id });
+    expect((await run(stopped.id)).leaseUntil).not.toBeNull();
+    expect(await calls(stopped.id, stopped.file)).toEqual(lost);
+
+    const deleted = await setUp();
+    await db().update(schema.tasks).set({ deletedAt: new Date() }).where(eq(schema.tasks.id, deleted.taskId));
+    expect(await calls(deleted.id, deleted.file)).toEqual(all(404, "not_found"));
+    await db().update(schema.workspaces).set({ deletedAt: new Date() }).where(eq(schema.workspaces.id, WS));
+    expect(await calls(mine.id, mine.file)).toEqual(all(404, "not_found"));
+    await db().update(schema.workspaces).set({ deletedAt: null }).where(eq(schema.workspaces.id, WS));
+
+    delete process.env.RUNNER_TOKEN_HASH;
+    expect(await calls(mine.id, mine.file)).toEqual(all(404, "not_found"));
+  });
+
+  it("refuses the old lease once the run was claimed again", async () => {
+    await db().update(schema.projects).set({ statuses: DEFAULT_STATUSES }).where(eq(schema.projects.id, WEBSITE));
+    await db().insert(schema.projectWorkflows).values({ projectId: WEBSITE, workspaceId: WS, enabled: true });
+    await db().insert(schema.workflowStages).values({ projectId: WEBSITE, workspaceId: WS, statusId: "progress", mode: "ai" });
+    const taskId = await addTask();
+    const id = await addRun(taskId, { state: "queued", leaseUntil: null, nextAt: new Date(0) });
+    const file = await addFile("task", taskId);
+    const { run: job } = await claimRun({ version: "1", want: 1, login: { ok: true, endsAt: null }, usage: null });
+    expect(job!.id).toBe(id);
+    expect((await getTask(id)).status).toBe(409);
+    expect((await getFile(id, file)).status).toBe(409);
+    expect((await upload(id)).status).toBe(409);
+    expect((await getTask(id, auth(job!.lease))).status).toBe(200);
+    expect((await getFile(id, file, auth(job!.lease))).status).toBe(200);
+  });
+
+  const run = async (id: string) => (await db().select().from(schema.aiRuns).where(eq(schema.aiRuns.id, id)))[0];
 });
 
 afterAll(closePool);
