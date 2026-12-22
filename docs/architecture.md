@@ -348,7 +348,7 @@ All tables have `created_at timestamptz default now()`. "ws" means `workspace_id
 | `push_deliveries` | subscription_id, recipient_id, notification_id, attempts, next_at, created_at | PK (subscription_id, notification_id). The queue of pushes to send, written in the notification's own transaction; a row goes once sent, refused or no longer visible to its recipient. |
 | `job_runs` | job, day | PK both; makes once-a-day jobs idempotent |
 
-**AI workflow** (migration `0008`; nothing uses these yet, see [the plan](ai-workflow-implementation-plan.md)):
+**AI workflow** (migration `0008`; stages and settings are used by the status editor and Workflow view; runs start only when `RUNNER_TOKEN_HASH` is set; see [the plan](ai-workflow-implementation-plan.md)):
 
 | Table | Key columns | Notes |
 |---|---|---|
