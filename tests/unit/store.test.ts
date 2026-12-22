@@ -320,6 +320,16 @@ describe("Store: back online", () => {
     expect(w.store.hasUnsaved()).toBe(false);
   });
 
+  it("Retry saving sends the oldest first after a resend failed", async () => {
+    const w = world([false, false, false]);
+    await w.update({ start: "S1", due: "D1" });
+    await w.update({ due: "D2" });
+    await w.store.reconnected([]);
+    await w.store.retry();
+    expect(w.server).toMatchObject({ start: "S1", due: "D2" });
+    expect(w.store.hasUnsaved()).toBe(false);
+  });
+
   it("still counts as unsaved, and stays discarded, while a change is being sent again", async () => {
     const t = manualTransport();
     const store = new Store<S, object>({ names: {} }, {}, t.send);

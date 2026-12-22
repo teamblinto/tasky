@@ -230,7 +230,8 @@ export class Store<S, U> {
     // One being sent again is back in `failed` if it doesn't get through. A
     // request that hangs therefore holds the button until the browser ends it.
     while (this.resending) await this.resending;
-    const again = this.failed.splice(0);
+    // Oldest first: one that failed again went to the end of the list.
+    const again = this.failed.splice(0).sort((a, b) => a.n - b.n);
     this.pending.push(...again);
     this.changed();
     const results = await Promise.all(again.map((m) => this.flush(m, true)));
