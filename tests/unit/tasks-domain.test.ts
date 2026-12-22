@@ -3,7 +3,7 @@
 // (server/tasks.ts); tests/db/tasks.test.ts checks it against Postgres.
 import { describe, expect, it } from "vitest";
 import { nextOccurrence, nextRepeat, normalizeRepeat } from "@/lib/repeat";
-import { mergeTaskResult, TASK_APPLY, TASK_SCHEMAS, validStatusList } from "@/lib/taskMutations";
+import { mergeTaskResult, TASK_APPLY, TASK_SCHEMAS, taskMutation, validStatusList } from "@/lib/taskMutations";
 import {
   canNestUnder,
   DEFAULT_STATUSES,
@@ -281,6 +281,18 @@ describe("optimistic applies (lib/taskMutations.ts)", () => {
     });
     expect(s.tasks.a.status).toBe("todo");
     expect(s.spaces[0].statuses?.map((x) => x.id)).not.toContain("review");
+  });
+  // Own events are skipped: the card must get the run from the answer, or the next move doesn't ask.
+  it("a status change, a new task and a move keep the run the server answers with", () => {
+    const run = { id: "r", state: "queued" as const, wait: null, until: null };
+    const before = snap([task("a", { run: { ...run, id: "old" } })]);
+    for (const [m, after] of [
+      [taskMutation("task.update", { id: "a", patch: { status: "progress" } }), task("a", { status: "progress", run })],
+      [taskMutation("task.create", { id: "b", projectId: "p1", parent: "", name: "New", status: "progress", priority: "Normal", assignee: "me", pm: "me", dept: "", due: "", start: "", startTime: "", time: "", estimate: {}, repeat: null, descHtml: "", links: [] }), task("b", { status: "progress", run })],
+      [taskMutation("task.move", { id: "a", projectId: "p2" }), task("a", { projectId: "p2", run })],
+    ] as const) {
+      expect(m.commit!(before, { tasks: [after], removed: [] }).tasks[after.id].run, m.name).toEqual(run);
+    }
   });
   it("the committed rows replace the optimistic ones", () => {
     const s = mergeTaskResult(snap([task("a"), task("b")]), { tasks: [task("a", { name: "server" })], removed: ["b"] });
