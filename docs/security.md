@@ -188,6 +188,7 @@ The task's project is resolved **by `project_id` only** (F11). Comments, reactio
 | AI run: read its state, result, files, error (code and message) and pending request | proj | proj | proj | proj | `canRun`; by the task's current project, 404 otherwise. Session only, no API tokens |
 | AI run: read its events, usage, model, instruction and Claude app link | proj | proj | proj | — | `canRun`; guests get 404 on the events, and the run without the other fields. The instruction is left out for everyone once the task is in another project than the run started in |
 | AI run: start by putting a task in an AI stage | proj | proj | proj | proj, but it waits for a member's approval | `server/runState.ts`. Also waits when the stage needs approval first. Nothing starts without `RUNNER_TOKEN_HASH` |
+| AI run: start, retry, cancel, approve, ask for changes, answer (`run.start`, `run.cancel`, `run.decide`) | proj | proj | proj | — | `canRun`, by the task's current project, with the role and access read once everything the change needs is locked. A guest of the project gets 403; whoever can't open it gets 404, the same as for an id that doesn't exist. Session only |
 | AI run: cancel by moving or deleting its task | proj | proj | proj | proj | follows "edit task"; changing the workflow or the places cancels too |
 | Space/folder/project share lists | ✓ | ✓ except managers and owner | — | — | `TM:842-855`, `P:402-436` |
 | Project: create, rename, move, delete | ✓ | proj | — | — | `TM:842-855` |
@@ -608,7 +609,10 @@ The plan: [ai-workflow-implementation-plan.md](ai-workflow-implementation-plan.m
 - **What a run did** may quote the task and its files. It is kept for 30 days, read only by members and above of the task's current project, and never sent in a live event. The link to the Claude app is saved only when it is on `https://claude.ai/`.
 - **What Claude writes** is untrusted. Its summary and questions become a comment through the same sanitiser as a person's (§6.6). Only files the run itself made can be part of its result.
 - **Whose rights it uses.** A finished run moves its task on only while the person who started it is a member or above who can open the project. Otherwise a person decides. These changes have no actor, a `run_id`, and an audit row with `via = 'ai'`.
-- **Logs.** `tskr_` tokens are redacted like other tokens (§8.12). The claim's answer holds the lease and the project's instructions, so only the run's id is logged, and of an error only its name and code. Event texts, results and the lease are never logged either.
+- **Who decides.** The first decision on a request counts; a later one gets 409. Approving a guest's run makes the approver its starter, so a guest's rights never carry a run. An answer or a request for changes takes the lease away from the old runner.
+- **What a person writes to Claude** is stored as typed, up to 10,000 characters, and sent to the runner with the next claim. It is never part of a live event, a log line or an audit row.
+- **Who is told.** One person gets a notification when a run waits: whoever started it, else the task's manager or assignee, if they may decide, else the owner. It names the stage and holds nothing Claude wrote. It becomes read when the request is decided or cancelled, and the Inbox and push check access again (F10).
+- **Logs.** `tskr_` tokens are redacted like other tokens (§8.12). The claim's answer holds the lease and the project's instructions, so only the run's id is logged, and of an error only its name and code. Event texts, results, answers and the lease are never logged either.
 
 ---
 

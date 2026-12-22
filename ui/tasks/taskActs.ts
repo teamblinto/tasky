@@ -24,7 +24,7 @@ export function taskActs(getServer: () => Snapshot, mutate: (m: Mutation<Snapsho
     if (!Object.keys(changed).length) return;
     const completing = changed.status === "done" && t.status !== "done";
     const rule = completing ? normalizeRepeat(t.repeat) : null;
-    const args: TaskArgs<"task.update"> = { id, patch: changed, ...(rule && rule.mode !== "reopen" ? { copyId: createId() } : {}) };
+    const args: TaskArgs<"task.update"> = { id, patch: changed, ...(rule && rule.mode !== "reopen" ? { copyId: createId() } : {}), ...(changed.status !== undefined ? { from: t.status } : {}) };
     mutate(taskMutation("task.update", args));
   };
   const removed = () => (((getServer().membership.prefs as { removed?: unknown } | null)?.removed as string[] | undefined) ?? []);

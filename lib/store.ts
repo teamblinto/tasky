@@ -28,9 +28,11 @@ export type Mutation<S> = {
  * `keys`: what it writes, so an older value is never sent over a newer one.
  * `safe`: it may be sent twice. `unsent`: the last try got no answer (network
  * or gateway). `left`: some try may have reached the server. `n`: the order
- * the changes were made in.
+ * the changes were made in. `lost`: some try may have been saved
+ * though no answer came. `moved`: refused, as the task has moved since; sent
+ * again it would be refused again.
  */
-type Pending<S> = Mutation<S> & { clientMutationId: string; n: number; keys: string[]; safe: boolean; unsent?: boolean; left?: boolean };
+type Pending<S> = Mutation<S> & { clientMutationId: string; n: number; keys: string[]; safe: boolean; unsent?: boolean; left?: boolean; lost?: boolean; moved?: boolean };
 
 /**
  * The changes that set plain values, so sending one twice does no harm, and
@@ -65,6 +67,27 @@ function writes(name: string, args: Record<string, unknown>): { keys: string[]; 
   }
 }
 
+/**
+ * A status change that replaces unsaved ones of the same task may find the
+ * task where any of them could have left it: where they started from, or where
+ * they went if they may have arrived. So it takes that over, else "Retry
+ * saving" could never save it. Not once the task was seen elsewhere: then the
+ * older change says nothing about where it is.
+ */
+function takeOver<S>(mutation: Mutation<S>, failed: Pending<S>[], pending: Pending<S>[]): Mutation<S> {
+  type Move = { id: string; patch?: { status?: string }; from?: string | string[] };
+  const { id, patch, from } = mutation.args as Move;
+  if (mutation.name !== "task.update" || patch?.status === undefined || from === undefined) return mutation;
+  const all = new Set([from].flat());
+  for (const old of [...failed, ...pending].sort((a, b) => b.n - a.n)) {
+    const was = old.args as Move;
+    if (old.name !== "task.update" || was.id !== id || was.patch?.status === undefined || was.from === undefined || old.moved) continue;
+    const at = [was.from, ...(old.lost || pending.includes(old) ? [was.patch.status] : [])].flat();
+    if (at.some((x) => all.has(x))) for (const x of at) all.add(x);
+  }
+  return all.size === 1 ? mutation : { ...mutation, args: { ...mutation.args, from: [...all].slice(0, 50) } };
+}
+
 export type SendResult = { ok: true; result: unknown } | { ok: false; status: number; error: string };
 export type Transport = (name: string, args: Record<string, unknown>, clientMutationId: string) => Promise<SendResult>;
 
@@ -72,6 +95,8 @@ export type SyncStatus = {
   /** User-facing reason shown by SyncNotice; null when all is saved. */
   error: string | null;
   errorSource?: "save" | "load";
+  /** Only changes of tasks that have moved since: sending them again can't help. */
+  moved?: boolean;
   /** Changes waiting or refused (SyncNotice's "Discard changes"). */
   pending: number;
 };
@@ -79,6 +104,8 @@ export type SyncStatus = {
 export type View<S, U> = { server: S; ui: U; sync: SyncStatus };
 
 const SAVE_ERROR = "Your latest change couldn’t be saved. Check your connection, then retry.";
+
+const MOVED_ERROR = "The task has moved since you changed it. Discard your change, then try again from where the task is now.";
 
 /** Waits between tries after coming back online. */
 // shortcut: gives up after 18 s and leaves "Retry saving"; wait longer if real reconnects take more.
@@ -125,11 +152,12 @@ export class Store<S, U> {
     if (!this.view) {
       // Refused mutations are rolled back (not applied); Retry re-queues them.
       const server = this.pending.reduce((s, m) => m.apply(s), this.server);
-      const error = this.loadError ?? (this.failed.length ? SAVE_ERROR : null);
+      const moved = !this.loadError && this.failed.length > 0 && this.failed.every((m) => m.moved);
+      const error = this.loadError ?? (moved ? MOVED_ERROR : this.failed.length ? SAVE_ERROR : null);
       this.view = {
         server,
         ui: this.ui,
-        sync: { error, errorSource: this.loadError ? "load" : error ? "save" : undefined, pending: this.pending.length + this.failed.length },
+        sync: { error, errorSource: this.loadError ? "load" : error ? "save" : undefined, ...(moved && { moved }), pending: this.pending.length + this.failed.length },
       };
     }
     return this.view;
@@ -187,7 +215,7 @@ export class Store<S, U> {
 
   /** Applies at once, then sends. Resolves true when the server committed. */
   async mutate(mutation: Mutation<S>): Promise<boolean> {
-    const entry = this.entry(mutation);
+    const entry = this.entry(takeOver(mutation, this.failed, this.pending));
     this.failed = this.failed.filter((m) => !this.superseded(m));
     this.pending.push(entry);
     this.changed();
@@ -221,6 +249,8 @@ export class Store<S, U> {
     // Rolled back from the view until Retry; Discard drops it.
     entry.unsent = UNSENT.has(res.status);
     if (res.error !== "offline") entry.left = true;
+    if (entry.unsent && res.error !== "offline") entry.lost = true;
+    entry.moved = entry.name === "task.update" && res.status === 409 && res.error === "conflict";
     if (!entry.dropOnFail && !this.superseded(entry)) this.failed.push(entry);
     this.changed();
     return false;
@@ -232,11 +262,12 @@ export class Store<S, U> {
     // request that hangs therefore holds the button until the browser ends it.
     while (this.resending) await this.resending;
     // Oldest first: one that failed again went to the end of the list.
-    const again = this.failed.splice(0).sort((a, b) => a.n - b.n);
+    const again = this.failed.filter((m) => !m.moved).sort((a, b) => a.n - b.n);
+    this.failed = this.failed.filter((m) => m.moved);
     this.pending.push(...again);
     this.changed();
     const results = await Promise.all(again.map((m) => this.flush(m, true)));
-    return results.every(Boolean);
+    return results.every(Boolean) && !this.failed.some((m) => m.moved);
   }
 
   /**

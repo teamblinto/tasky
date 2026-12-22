@@ -1,6 +1,7 @@
 // Prototype components/SyncNotice.jsx, markup and copy verbatim. Driven by
-// the client store: a mutation the server refused (or a load failure).
-export type SyncState = { error: string | null; errorSource?: "save" | "load"; pending: number };
+// the client store: a mutation the server refused (or a load failure). Not in
+// the prototype: a task that has moved since, without Retry (differences.md).
+export type SyncState = { error: string | null; errorSource?: "save" | "load"; moved?: boolean; pending: number };
 
 export function SyncNotice({ sync, retry, discard }: { sync: SyncState; retry: () => void; discard: () => void }) {
   if (!sync.error) return null;
@@ -34,13 +35,15 @@ export function SyncNotice({ sync, retry, discard }: { sync: SyncState; retry: (
             Discard changes
           </button>
         )}
-        <button
-          className="h-8 rounded-lg border-0 bg-[#0070C9] px-4 font-sans text-[13px] font-semibold text-white cursor-pointer hover:bg-[#0063B3]"
-          type="button"
-          onClick={retry}
-        >
-          {load ? "Reload workspace" : "Retry saving"}
-        </button>
+        {!sync.moved && (
+          <button
+            className="h-8 rounded-lg border-0 bg-[#0070C9] px-4 font-sans text-[13px] font-semibold text-white cursor-pointer hover:bg-[#0063B3]"
+            type="button"
+            onClick={retry}
+          >
+            {load ? "Reload workspace" : "Retry saving"}
+          </button>
+        )}
       </div>
     </aside>
   );

@@ -4,7 +4,7 @@
 // task's project (security.md F10, §6.7), or a kind the recipient turned
 // off (Settings → Notifications). The Inbox reads them; each new row sends an
 // `inbox` event to its recipient only, and a push to their browsers (push.ts).
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import * as schema from "../db/schema.ts";
 import { formatDate } from "../lib/dateFormat.ts";
 import { createId } from "../lib/ids.ts";
@@ -92,3 +92,23 @@ export async function notifier(tx: Tx, ctx: Pick<MemberCtx, "workspaceId" | "use
 }
 
 export type Notify = Awaited<ReturnType<typeof notifier>>;
+
+/** The dedupe key of the notification about a run's request. */
+export const requestKey = (requestId: string) => `run-request:${requestId}`;
+
+/**
+ * Marks the notifications about these requests of AI runs as read, whoever
+ * has them: nobody is waited for any more. Emits: inbox upd to those people.
+ *
+ * SKIP LOCKED: the Inbox locks a person's rows in any order, so waiting for
+ * one could be a deadlock. A row held there is being read, cleared or removed.
+ */
+export async function readRequestNotes(tx: Tx, emit: Emit, workspaceId: string, requestIds: string[]): Promise<void> {
+  if (!requestIds.length) return;
+  const n = schema.notifications;
+  const about = and(eq(n.workspaceId, workspaceId), inArray(n.dedupeKey, requestIds.map(requestKey)));
+  const rows = await tx.select({ id: n.id }).from(n).where(and(about, isNull(n.readAt))).for("no key update", { skipLocked: true });
+  if (!rows.length) return;
+  const read = await tx.update(n).set({ readAt: new Date() }).where(and(about, inArray(n.id, rows.map((x) => x.id)))).returning({ to: n.recipientId });
+  for (const to of new Set(read.map((x) => x.to))) emit({ type: "inbox", id: to, op: "upd" }, { userId: to });
+}

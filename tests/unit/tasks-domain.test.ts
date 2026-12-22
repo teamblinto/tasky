@@ -23,6 +23,8 @@ import {
 } from "@/lib/tasks";
 import type { Snapshot } from "@/server/snapshot";
 import { wsSettingsOf } from "@/lib/settings";
+import { Store } from "@/lib/store";
+import { taskActs } from "@/ui/tasks/taskActs";
 
 const task = (id: string, over: Partial<Task> = {}): Task => ({
   id,
@@ -284,5 +286,179 @@ describe("optimistic applies (lib/taskMutations.ts)", () => {
     const s = mergeTaskResult(snap([task("a"), task("b")]), { tasks: [task("a", { name: "server" })], removed: ["b"] });
     expect(s.tasks.a.name).toBe("server");
     expect(s.tasks.b).toBeUndefined();
+  });
+});
+
+describe("a status change says where the task was (Retry saving)", () => {
+  it("sends the status shown before it, and nothing for other fields", () => {
+    const sent: Record<string, unknown>[] = [];
+    const acts = taskActs(() => snap([task("a", { status: "review" })]), (m) => void sent.push(m.args));
+    acts.setStatus("a", "done");
+    acts.rename("a", "Other");
+    expect(sent).toEqual([{ id: "a", patch: { status: "done" }, from: "review" }, { id: "a", patch: { name: "Other" } }]);
+    for (const args of sent) expect(TASK_SCHEMAS["task.update"].safeParse(args).success).toBe(true);
+  });
+
+  it("Retry sends the same change, also after a refusal, and Discard ends it", async () => {
+    const sent: unknown[] = [];
+    const store = new Store<Snapshot, object>(snap([task("a", { status: "todo" })]), {}, async (_name, args) => {
+      sent.push(args);
+      return sent.length === 1 ? { ok: false, status: 0, error: "network" } : { ok: false, status: 409, error: "conflict" };
+    });
+    const acts = taskActs(() => store.getView().server, (m) => store.mutate(m));
+    acts.setStatus("a", "review");
+    await expect.poll(() => store.getView().sync.error).toBeTruthy();
+    // Meanwhile somebody moved it on.
+    store.hydrate(snap([task("a", { status: "done" })]));
+    expect(await store.retry()).toBe(false);
+    expect(sent).toEqual([1, 2].map(() => ({ id: "a", patch: { status: "review" }, from: "todo" })));
+    expect(store.getView().server.tasks.a.status).toBe("done");
+    expect(store.getView().sync).toMatchObject({ errorSource: "save", moved: true, pending: 1 });
+    store.discard();
+    expect(store.getView().sync).toMatchObject({ error: null, pending: 0 });
+  });
+
+  /** A store whose sends are answered by hand; the server refuses a status change as server/tasks.ts does in a workflow. */
+  const board = (status = "todo") => {
+    const server = { status };
+    const sent: { args: { patch: { status: string }; from?: string | string[] }; answer: (how: "saved" | "lost" | "arrived" | "offline" | "refused") => void }[] = [];
+    const store = new Store<Snapshot, object>(snap([task("a", { status })]), {}, (_name, args) => new Promise((resolve) => {
+      const a = args as (typeof sent)[number]["args"];
+      sent.push({
+        args: a,
+        answer: (how) => {
+          if (how === "offline") return resolve({ ok: false, status: 0, error: "offline" });
+          if (how === "lost") return resolve({ ok: false, status: 0, error: "network" });
+          if (how === "refused") return resolve({ ok: false, status: 500, error: "server_error" });
+          if (![a.from, a.patch.status].flat().includes(server.status)) return resolve({ ok: false, status: 409, error: "conflict" });
+          server.status = a.patch.status;
+          resolve(how === "arrived" ? { ok: false, status: 0, error: "network" } : { ok: true, result: null });
+        },
+      });
+    }));
+    const moves: Promise<boolean>[] = [];
+    const acts = taskActs(() => store.getView().server, (m) => { const saved = store.mutate(m); moves.push(saved); return saved; });
+    /** Sends the kept changes again; the server gets each. */
+    const retry = async () => {
+      const n = sent.length;
+      const done = store.retry();
+      await expect.poll(() => sent.length).toBeGreaterThan(n);
+      sent.slice(n).forEach((x) => x.answer("saved"));
+      return done;
+    };
+    return { server, sent, store, moves, retry, move: (to: string) => acts.setStatus("a", to), shown: () => store.getView().server.tasks.a.status };
+  };
+
+  it("two quick moves that both got lost: Retry saves the last one", async () => {
+    const b = board();
+    b.move("progress");
+    b.move("review");
+    b.sent.forEach((x) => x.answer("lost"));
+    await Promise.all(b.moves);
+    expect(b.shown()).toBe("todo");
+    expect(await b.retry()).toBe(true);
+    expect(b.sent).toHaveLength(3);
+    expect([b.server.status, b.shown()]).toEqual(["review", "review"]);
+  });
+
+  it("the first arrived without an answer and the second got lost: Retry saves the last one", async () => {
+    const b = board();
+    b.move("progress");
+    b.move("review");
+    b.sent[0].answer("arrived");
+    b.sent[1].answer("lost");
+    await Promise.all(b.moves);
+    expect(b.server.status).toBe("progress");
+    expect(await b.retry()).toBe(true);
+    expect(b.server.status).toBe("review");
+  });
+
+  it("a move after one that got no answer is saved, whether that one had arrived or not", async () => {
+    for (const how of ["arrived", "lost"] as const) {
+      const b = board();
+      b.move("progress");
+      b.sent[0].answer(how);
+      await b.moves[0];
+      b.move("blocked");
+      b.sent[1].answer("offline");
+      await b.moves[1];
+      b.move("review");
+      b.sent[2].answer("saved");
+      expect(await b.moves[2], how).toBe(true);
+      expect(b.server.status).toBe("review");
+      expect(b.store.hasUnsaved()).toBe(false);
+    }
+  });
+
+  it("the second overtakes the first: it is saved, and the first doesn't undo it", async () => {
+    const b = board();
+    b.move("progress");
+    b.move("review");
+    b.sent[1].answer("saved");
+    b.sent[0].answer("saved");
+    await Promise.all(b.moves);
+    expect([b.server.status, b.shown(), b.store.hasUnsaved()]).toEqual(["review", "review", false]);
+  });
+
+  it("a real conflict is still refused after two moves", async () => {
+    const b = board();
+    b.move("progress");
+    b.move("review");
+    b.sent.forEach((x) => x.answer("lost"));
+    await Promise.all(b.moves);
+    b.server.status = "done";
+    expect(await b.retry()).toBe(false);
+    expect(b.server.status).toBe("done");
+  });
+
+  it("takes over nothing from a change that surely didn't arrive, or once the task was seen elsewhere", async () => {
+    // Never left the browser: the task can't be in "progress" because of it.
+    const off = board();
+    off.move("progress");
+    off.sent[0].answer("offline");
+    await off.moves[0];
+    off.move("review");
+    expect(off.sent[1].args.from).toBe("todo");
+    // Refused.
+    const no = board();
+    no.move("progress");
+    no.sent[0].answer("refused");
+    await no.moves[0];
+    no.move("review");
+    expect(no.sent[1].args.from).toBe("todo");
+    // Refused, but an earlier try may have arrived.
+    const maybe = board();
+    maybe.move("progress");
+    maybe.sent[0].answer("lost");
+    await maybe.moves[0];
+    const again = maybe.store.retry();
+    maybe.sent[1].answer("refused");
+    await again;
+    maybe.move("review");
+    expect(maybe.sent[2].args.from).toEqual(["todo", "progress"]);
+    // Somebody moved it, and the person saw that before moving it again.
+    const seen = board();
+    seen.move("progress");
+    seen.sent[0].answer("lost");
+    await seen.moves[0];
+    seen.store.hydrate(snap([task("a", { status: "blocked" })]));
+    seen.move("review");
+    expect(seen.sent[1].args.from).toBe("blocked");
+  });
+
+  it("another task's unsaved move, or another field, plays no part", async () => {
+    const sent: Record<string, unknown>[] = [];
+    const store = new Store<Snapshot, object>(snap([task("a"), task("b")]), {}, async (_n, args) => (sent.push(args), { ok: false, status: 0, error: "network" }));
+    const acts = taskActs(() => store.getView().server, (m) => store.mutate(m));
+    acts.setStatus("b", "progress");
+    acts.rename("a", "Other");
+    acts.setStatus("a", "review");
+    expect(sent[2]).toMatchObject({ id: "a", from: "todo" });
+  });
+
+  it("from may be a status or a list of up to 50", () => {
+    const ok = (from: unknown) => TASK_SCHEMAS["task.update"].safeParse({ id: "a", patch: { status: "done" }, from }).success;
+    expect([undefined, "todo", ["todo"], Array(50).fill("x")].map(ok)).toEqual([true, true, true, true]);
+    expect([[], "", [""], Array(51).fill("x"), ["x".repeat(41)], [1], null].map(ok)).toEqual(Array(7).fill(false));
   });
 });

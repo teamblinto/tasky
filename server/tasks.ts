@@ -387,7 +387,7 @@ const taskCreate = defineMutation({
     // "added subtask “X”" on the parent; creation itself is shown from created_by/at (history.js:236-245).
     if (parent) await record(tx, ctx, [{ taskId: parent.id, type: "subtask", to: t.name, subId: t.id, at: new Date() }]);
     await notifyTaskChange(await notifier(tx, ctx, w.data, emit), w, null, t);
-    await runsAfterStatus(tx, emit, { workspaceId: ctx.workspaceId, before: null, after: t, by: ctx, start: true });
+    await runsAfterStatus(tx, emit, w, { workspaceId: ctx.workspaceId, before: null, after: t, by: ctx, start: true });
     emit(ev("task", t.id, "new"), atProjects(t.projectId));
     if (parent) emit(ev("task", parent.id, "upd"), atProjects(t.projectId));
     return { tasks: await rowsOf(tx, ctx, w, [t.id]), removed: [] };
@@ -405,6 +405,11 @@ const taskUpdate = defineMutation({
     const before = await loadTask(tx, ctx, w, input.id, { lock: true });
     allowTask(ctx, w, "edit", before.projectId);
     const p = input.patch;
+    // Sent late, after the task moved on (lib/taskMutations.ts `from`).
+    if (p.status !== undefined && input.from !== undefined && ![input.from, p.status].flat().includes(before.status)) {
+      const [on] = await tx.select({ id: schema.projectWorkflows.projectId }).from(schema.projectWorkflows).where(and(eq(schema.projectWorkflows.projectId, before.projectId), eq(schema.projectWorkflows.enabled, true)));
+      if (on) throw new HttpError(409, "conflict");
+    }
     // Assigning someone: an active member who can open the project (TM:902-915).
     assertMembers(w, before.projectId, [p.assignee !== before.assignee ? p.assignee : undefined, p.pm !== before.pm ? p.pm : undefined]);
     let after: Task = { ...before, ...(p as Partial<Task>) };
@@ -415,7 +420,7 @@ const taskUpdate = defineMutation({
     after = syncTaskEstimate(withOutOfSprint(after, before, w.sprints), before);
     const { after: saved, copy } = await writeTaskChange(tx, w, emit, before, after, ctx, { copyId: input.copyId });
     // Completing never starts a run, also when the task repeats and reopens.
-    await runsAfterStatus(tx, emit, { workspaceId: ctx.workspaceId, before, after: saved, by: ctx, start: after.status !== "done" });
+    await runsAfterStatus(tx, emit, w, { workspaceId: ctx.workspaceId, before, after: saved, by: ctx, start: after.status !== "done" });
     return { tasks: await rowsOf(tx, ctx, w, [before.id, ...(copy ? [copy.id] : [])]), removed: [] };
   },
 });
@@ -459,7 +464,7 @@ const taskMove = defineMutation({
     // Its subtasks' runs too; only the task itself can start one.
     await cancelRuns(tx, emit, inArray(schema.aiRuns.taskId, ids));
     const after = { ...root, projectId: input.projectId, parent: "", status: statusForPlacement(root.status, list) };
-    await runsAfterStatus(tx, emit, { workspaceId: ctx.workspaceId, before: null, after, by: ctx, start: true });
+    await runsAfterStatus(tx, emit, w, { workspaceId: ctx.workspaceId, before: null, after, by: ctx, start: true });
     return { tasks: await rowsOf(tx, ctx, w, ids), removed: [] };
   },
 });
@@ -480,7 +485,7 @@ const taskSetParent = defineMutation({
     if (parent && !canNestUnder(await projectTree(tx, ctx, t.projectId), t.id, parent.id, w.subtaskLevels)) throw new HttpError(409, "too_deep");
     const after = withParentSprint({ ...t, parent: input.parent }, parent, w.sprints);
     await tx.update(schema.tasks).set(columns(diff(t, after))).where(eq(schema.tasks.id, t.id));
-    await runsAfterStatus(tx, emit, { workspaceId: ctx.workspaceId, before: t, after, by: ctx, start: false });
+    await runsAfterStatus(tx, emit, w, { workspaceId: ctx.workspaceId, before: t, after, by: ctx, start: false });
     emit(ev("task", t.id, "upd"), atProjects(t.projectId));
     return { tasks: await rowsOf(tx, ctx, w, [t.id]), removed: [] };
   },
