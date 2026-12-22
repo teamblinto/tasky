@@ -1,7 +1,7 @@
 // A project's AI workflow: the one save of its status list, project settings
 // and stages (owners and managers), and the read behind the workflow route.
 // docs/ai-workflow-implementation-plan.md.
-import { and, eq } from "drizzle-orm";
+import { and, eq, notInArray } from "drizzle-orm";
 import * as schema from "../db/schema.ts";
 import { createId } from "../lib/ids.ts";
 import { validStatusList } from "../lib/taskMutations.ts";
@@ -10,6 +10,7 @@ import { WORKFLOW_SCHEMAS, type StageMode, type Workflow, type WorkflowStage } f
 import { defineMutation, type Tx } from "./mutation.ts";
 import { canPlace, HttpError } from "./policy.ts";
 import { runnerConfigured } from "./runnerConfig.ts";
+import { cancelRuns } from "./runState.ts";
 import { actorOf, applyStatuses, loadWorld } from "./tasks.ts";
 
 /** The project's saved workflow, or null when it never had one. The caller checks access. */
@@ -24,7 +25,7 @@ export async function loadWorkflow(db: Pick<Tx, "select">, projectId: string): P
   };
 }
 
-/** Saves the whole workflow of one project. Emits: project upd, and task upd for each task reset. */
+/** Saves the whole workflow of one project. Emits: project upd, and task upd for each task reset or whose run is cancelled. */
 const workflowSave = defineMutation({
   name: "workflow.save",
   scope: "workspace",
@@ -72,6 +73,9 @@ const workflowSave = defineMutation({
       targetId: projectId,
       details: { enabled, statuses: list.length, modes, reset: reset.length },
     });
+    // The runs of stages that aren't AI any more: nobody would continue them.
+    const ai = stages.filter((s) => enabled && s.mode === "ai").map((s) => s.statusId);
+    await cancelRuns(tx, emit, and(eq(schema.aiRuns.projectId, projectId), notInArray(schema.aiRuns.statusId, ai)));
     emit({ type: "project", id: projectId, op: "upd" }, { places: [place] });
     return {};
   },

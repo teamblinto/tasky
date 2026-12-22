@@ -702,6 +702,7 @@ All jobs run from one `setInterval(60 s)` in `server.ts`. Each one:
 | Due-date reminders | Settings toggle (TMB:10532) with no generating code | `due-reminders`, daily from 08:00 workspace time: the assignee of an open task due today, and again the day after it was missed | `unique(recipient, dedupe_key)`, `due:<task>:<due>:<day>` |
 | Daily digest | Preference (TMB:10550) with no UI and no generating code | **No job** ([feature-inventory decision 2](feature-inventory.md#open-product-decisions-consolidated)) | — |
 | — (v2 only) | — | Queued pushes left by a failure or a restart, every minute (`server/pushSend.ts`) | Rows are leased with `FOR UPDATE SKIP LOCKED` |
+| — (v2 only) | — | `run-sweep`, every minute: cancels active AI runs that no longer fit their task, stage or workflow, and all of them without a runner (`server/runState.ts`) | Cancelled runs don't match again |
 | — (v2 only) | — | Expired sessions and verifications, daily | Idempotent |
 | — (v2 only) | — | Log docs over 1 MiB, daily | — |
 

@@ -13,6 +13,7 @@ import { todayIn } from "../tasks.ts";
 import { runAuthCleanup, runDocSizeLog, runInboxCap, runTrashPurge } from "./daily.ts";
 import { runDueReminders } from "./due.ts";
 import { runRepeats } from "./repeats.ts";
+import { sweepRuns } from "../runState.ts";
 import { kickPush } from "../pushSend.ts";
 import { dateParts } from "../../lib/dateFormat.ts";
 import { runWorkspacePurge } from "../workspaces.ts";
@@ -30,6 +31,7 @@ export type Job = {
 
 export const JOBS: Job[] = [
   { name: "repeats", daily: false, run: (ws, today, now) => runRepeats(ws, today, now) },
+  { name: "run-sweep", daily: false, run: (ws) => sweepRuns(ws) },
   // After `repeats`, which may have moved a missed task on.
   { name: "due-reminders", daily: true, fromHour: 8, run: (ws, today) => runDueReminders(ws, today) },
   { name: "trash-purge", daily: true, run: (ws, _today, now) => runTrashPurge(ws, now) },
@@ -106,8 +108,8 @@ export async function runJob(job: Job, now = new Date()): Promise<boolean> {
   }
 }
 
-// A test build runs only `repeats`, every 5 s, so the live E2E sees a copy
-// quickly and the daily jobs never purge or trim the frozen seed.
+// A test build runs only the jobs that aren't daily, every 5 s, so the live
+// E2E sees a copy quickly and the daily jobs never purge or trim the frozen seed.
 const TEST_BUILD = process.env.TASKY_TEST_BUILD === "1";
 const EVERY_MS = TEST_BUILD ? 5_000 : 60_000;
 const activeJobs = () => (TEST_BUILD ? JOBS.filter((j) => !j.daily) : JOBS);
