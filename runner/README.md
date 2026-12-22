@@ -8,6 +8,7 @@ It is not complete: today it checks its settings and reports to Tasky, and it cl
 
 - Node 22.18 or later. It runs the TypeScript as it is, so there is no build step.
 - A user that is not root, signed in to Claude.
+- Linux with systemd 254 or later, and a systemd manager for that user that is always there (`loginctl enable-linger`). Without one, runs have no memory or process limit.
 - The root's dependencies installed too (`pnpm install` there): the types shared with Tasky are in `lib/`.
 
 ## Run it
@@ -32,6 +33,12 @@ It refuses to start when one of these is set, also to nothing:
 - `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY`: runs use the user's own Claude login only.
 - `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS`, `DISABLE_GROWTHBOOK`: they break Remote Control.
 
+## Processes
+
+Each run is a systemd scope of its own, `tasky-run-<run id>-<attempt>.scope` in `tasky-runs.slice`, with limits for memory, CPU and processes. When a run ends, everything in its scope is killed. If the runner itself is killed, a run's process that left its process group stays until the runner starts again and empties the slice. So use one runner per user.
+
+A run gets a short, fixed list of environment variables (`src/launch.ts`). It can read all of them: never add one that holds a secret.
+
 ## Updating the Claude Agent SDK
 
 Dependabot leaves `@anthropic-ai/claude-agent-sdk` alone: its version is changed by hand. Set the exact version in `package.json`, check the peer versions it asks for, run `pnpm install`, then the tests, the type check and `pnpm audit --prod`. Before it goes to a server, try a run with it, Remote Control included.
@@ -42,3 +49,5 @@ Dependabot leaves `@anthropic-ai/claude-agent-sdk` alone: its version is changed
 pnpm test
 pnpm typecheck
 ```
+
+The tests that need systemd are left out where `systemd-run --user` doesn't work. `REQUIRE_SYSTEMD=1` makes that a failure.
