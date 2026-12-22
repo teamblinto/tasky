@@ -138,6 +138,18 @@ async function projectTree(tx: Tx, ctx: MemberCtx, projectId: string): Promise<R
   return Object.fromEntries(rows.map((r) => [r.id, { id: r.id, parent: r.parentId ?? "" }]));
 }
 
+/**
+ * Loads a task as loadTask does, holding it and its subtasks until commit.
+ * Locked in `seq` order, as every loop that writes several tasks goes, so two can't deadlock.
+ */
+async function lockSubtree(tx: Tx, ctx: MemberCtx, w: World, id: string): Promise<Task> {
+  const t = await loadTask(tx, ctx, w, id);
+  const ids = subtreeIds(await projectTree(tx, ctx, t.projectId), id);
+  await tx.select({ id: schema.tasks.id }).from(schema.tasks).where(inArray(schema.tasks.id, ids)).orderBy(schema.tasks.seq).for("no key update");
+  // Read again: what was committed while it waited.
+  return loadTask(tx, ctx, w, id);
+}
+
 /** The DB columns for (part of) a store Task. */
 export function columns(t: Partial<Task>): Partial<typeof schema.tasks.$inferInsert> {
   const out: Partial<typeof schema.tasks.$inferInsert> = {};
@@ -241,14 +253,15 @@ async function notifyTaskChange(notify: Notify, w: World, before: Task | null, a
   if (before.due !== after.due) await notify({ ...base, to: after.assignee, kind: "due", text: after.due ? `set the due date to ${after.due}` : "removed the due date" });
 }
 
-/** Who made a change: a person, Claude ("" with its run) or a job (""). */
+/** Who made a change: a person, or "" for nobody: Claude (with its run) or the `repeats` job. */
 export type By = { workspaceId: string; userId: string; runId?: string };
 
 /**
  * Writes a task change and everything that follows from it: completion and
  * its next copy, history, notifications and events. `before` is the task as
- * loaded with `lock`, `after` what was asked for (already checked). Returns
- * the task as saved and its next copy.
+ * loaded with `lock`, `after` what was asked for (already checked). `userId`
+ * "" means Claude here: the notifications say so. Returns the task as saved
+ * and its next copy.
  */
 export async function writeTaskChange(tx: Tx, w: World, emit: Emit, before: Task, after: Task, by: By, opts: { copyId?: string } = {}): Promise<{ after: Task; copy: Task | null }> {
   // What was asked for, before a repeat moves the dates on: what notifications describe.
@@ -387,7 +400,7 @@ const taskMove = defineMutation({
   schema: TASK_SCHEMAS["task.move"],
   run: async ({ ctx, input, tx, emit }): Promise<TaskResult> => {
     const w = await loadWorld(tx, ctx);
-    const root = await loadTask(tx, ctx, w, input.id, { lock: true });
+    const root = await lockSubtree(tx, ctx, w, input.id);
     allowTask(ctx, w, "move", root.projectId, input.projectId);
     if (root.projectId === input.projectId) return { tasks: [], removed: [] };
     const tree = await projectTree(tx, ctx, root.projectId);
@@ -450,7 +463,7 @@ const taskDelete = defineMutation({
   schema: TASK_SCHEMAS["task.delete"],
   run: async ({ ctx, input, tx, emit }): Promise<TaskResult> => {
     const w = await loadWorld(tx, ctx);
-    const root = await loadTask(tx, ctx, w, input.id, { lock: true });
+    const root = await lockSubtree(tx, ctx, w, input.id);
     allowTask(ctx, w, "delete", root.projectId);
     const ids = subtreeIds(await projectTree(tx, ctx, root.projectId), root.id);
     const batch = createId();
@@ -574,7 +587,7 @@ const statusesSet = defineMutation({
 const MAX_TEMPLATES = 50;
 
 /** Changes the workspace's saved status templates (owners and managers, as its own status list). Emits: settings. */
-async function saveTemplates(tx: Tx, ctx: MemberCtx, emit: (e: AppEvent, to: Route) => void, action: string, id: string, change: (saved: StatusTemplate[]) => StatusTemplate[]): Promise<TaskResult> {
+async function saveTemplates(tx: Tx, ctx: MemberCtx, emit: Emit, action: string, id: string, change: (saved: StatusTemplate[]) => StatusTemplate[]): Promise<TaskResult> {
   if (ctx.role !== "owner" && ctx.role !== "manager") throw forbidden();
   const [ws] = await tx.select({ settings: schema.workspaces.settings }).from(schema.workspaces).where(eq(schema.workspaces.id, ctx.workspaceId)).for("update");
   const saved = wsSettingsOf(ws?.settings).statusTemplates;

@@ -638,7 +638,7 @@ export async function writeTaskChange(tx: Tx, w: World, emit: Emit, before: Task
 `Emit` is the type of `defineMutation`'s `emit`. Also:
 
 - `record` and `insertRepeatCopy` take `by`. `record` writes `actorId: by.userId || null` and `runId: by.runId ?? null` on every line, so `activityFor` needs neither.
-- `loadTask` gets `opts?: { lock?: boolean }`. With `lock` it runs `select … for no key update` on the task row before reading. `taskUpdate`, `taskMove`, `taskSetParent` and `taskDelete` use it. `taskSetParent` locks only the task being changed, never the parent.
+- `loadTask` gets `opts?: { lock?: boolean }`. With `lock` it runs `select … for no key update` on the task row before reading. `taskUpdate` and `taskSetParent` use it; `taskSetParent` locks only the task being changed, never the parent. `taskMove` and `taskDelete` use `lockSubtree`, which locks the task and its subtasks in `seq` order in one statement, then reads the task.
 - `notifier`'s `opts` gets `ai?: boolean`, which adds `ai: "1"` to `parts` on every row. `writeTaskChange` passes it when `userId` is `""`.
 - Export `notifyTaskChange` and `World` as needed. No behaviour changes in this task.
 
@@ -697,7 +697,7 @@ export async function cancelRuns(tx: Tx, emit: Emit, where: SQL): Promise<{ id: 
 export async function runsAfterStatus(tx: Tx, w: World, emit: Emit, p: { workspaceId: string; before: Task | null; after: Task; by: { userId: string; role: Role }; start: boolean }): Promise<void>;
 ```
 
-- **Lock order everywhere:** task row, then run row, both `for no key update`.
+- **Lock order everywhere:** task rows in `seq` order, then run rows, all `for no key update`.
 - `remapStatuses` and `deleteProjects` get an `emit` parameter. Pass it at their five calls (`server/places.ts` 220, 276, 309, 376, 413).
 - `cancelRuns` sets `state = 'canceled'`, `finished_at = now()`, and leaves `lease_token` and `lease_until`, so the runner can still stop its process and no other run starts in that folder. Pending requests become `canceled`.
 - "Entered" means `before` is null, or its status, project or parent differs from `after`. A run starts only if `start` is true, the workflow is on, the stage's mode is `ai`, `after.parent === ""` and `runnerConfigured()` is true. Insert with `on conflict do nothing`.

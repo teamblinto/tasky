@@ -20,16 +20,15 @@ import * as schema from "../db/schema.ts";
 import { createId } from "../lib/ids.ts";
 import type { DetailResult } from "../lib/taskDetail.ts";
 import { TRASH_DAYS, TRASH_SCHEMAS, type RestoreResult, type TrashEntry } from "../lib/trash.ts";
-import type { AppEvent, Route } from "./events.ts";
+import type { Route } from "./events.ts";
 import { restoreFiles } from "./files.ts";
-import { defineMutation, type Tx } from "./mutation.ts";
+import { defineMutation, type Emit, type Tx } from "./mutation.ts";
 import { noteRoutes, topPosition, view as noteView } from "./notes.ts";
 import { canComment, canManageTrash, canTask, HttpError, loadAccessData, type MemberCtx, type PlaceData } from "./policy.ts";
 import { loadTasks } from "./snapshot.ts";
 import { loadTaskDetail } from "./taskDetail.ts";
 import { entryOf } from "./time.ts";
 
-type Emit = (event: AppEvent, to: Route) => void;
 type TrashRow = typeof schema.trash.$inferSelect;
 type Db = Pick<Tx, "select">;
 

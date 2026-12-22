@@ -497,6 +497,41 @@ describe.skipIf(!hasDb)("Phase 5: task mutations", () => {
       expect(await res!).toMatchObject({ status: 404, body: { error: "not_found" } });
     });
 
+    // Both wait for the older LAYOUTS, `first` in front, so whoever locks out of `seq` order makes a deadlock (a 500).
+    const crossing = async (first: [string, unknown], second: [string, unknown]) => {
+      const both: ReturnType<typeof call>[] = [];
+      await db().transaction(async (tx) => {
+        await tx.select({ id: schema.tasks.id }).from(schema.tasks).where(eq(schema.tasks.id, LAYOUTS)).for("no key update");
+        both.push(call(OWNER, ...first));
+        await waiting(1);
+        both.push(call(OWNER, ...second));
+        await waiting(2);
+      });
+      return (await Promise.all(both)).map((r) => r.status);
+    };
+    /** A new task under `parent`, with the older LAYOUTS under it. */
+    const newerParent = async (parent: string) => {
+      const t = newTask({ parent });
+      expect((await call(OWNER, "task.create", t)).status).toBe(200);
+      await db().update(schema.tasks).set({ parentId: t.id, sprintId: null }).where(eq(schema.tasks.id, LAYOUTS));
+      return t.id;
+    };
+
+    it("moving a task and its subtask at once: both commit, whatever the age of what is under them", async () => {
+      const sub = await newerParent(DEV);
+      expect(await crossing(["task.move", { id: DEV, projectId: STORE }], ["task.move", { id: sub, projectId: CAMPAIGN }])).toEqual([200, 200]);
+      expect((await row(DEV)).projectId).toBe(STORE);
+      expect(await row(sub)).toMatchObject({ projectId: CAMPAIGN, parentId: null });
+      expect(await row(LAYOUTS)).toMatchObject({ projectId: CAMPAIGN, parentId: sub });
+    });
+
+    it("moving a task while it and its older subtask are put in a sprint: both commit", async () => {
+      const top = await newerParent("");
+      const sprintId = "s3p6v2hz8f";
+      expect(await crossing(["sprint.moveTasks", { ids: [top, LAYOUTS], sprintId }], ["task.move", { id: top, projectId: STORE }])).toEqual([200, 200]);
+      for (const id of [top, LAYOUTS]) expect(await row(id)).toMatchObject({ projectId: STORE, sprintId });
+    });
+
     it("task.setParent doesn't wait for whoever holds the new parent", async () => {
       await db().transaction(async (tx) => {
         await tx.select({ id: schema.tasks.id }).from(schema.tasks).where(eq(schema.tasks.id, PREP)).for("no key update");
