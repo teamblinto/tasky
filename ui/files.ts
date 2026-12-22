@@ -11,7 +11,7 @@ export type UploadTarget = { ownerType: OwnerType; ownerId: string; inline?: boo
 /** What the views need: an upload (the file's id, or null when it was refused) and a detail re-read. */
 export type FileDeps = {
   upload: (target: UploadTarget, body: Blob, name: string) => Promise<string | null>;
-  reloadDetail: (taskId: string) => Promise<void>;
+  reloadDetail: (taskId: string) => Promise<unknown>;
 };
 
 /** A file picked but not uploaded yet: `url` is a blob: URL of it, `thumb` the same for images. */

@@ -11,7 +11,6 @@
 // in the snapshot; the app re-reads it with every full snapshot too.
 // `run` events (the id is the run's) refetch nothing: they go to `run` at once,
 // busy or not, so an open run panel keeps updating while someone types.
-// Nothing publishes `run` yet: browsers learn it one release before the server.
 // A snapshot carries no details: after a (re)connect the app reads the open one again itself.
 // What `refetch` says is left (or all of it, when it throws) is tried again,
 // waiting longer each time, so a failed read doesn't leave the page stale.
@@ -49,6 +48,19 @@ export function latestReads() {
     forget: (key: string) => void latest.delete(key),
   };
 }
+
+/** Who wants to hear of `run` events: an open run panel. A null id: the stream (re)connected. */
+export function runSignals() {
+  const listeners = new Set<(runId: string | null) => void>();
+  return {
+    subscribe(listener: (runId: string | null) => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    emit: (runId: string | null) => listeners.forEach((listener) => listener(runId)),
+  };
+}
+export type RunSignals = ReturnType<typeof runSignals>;
 
 export function liveQueue(opts: { tab: string; busy: () => boolean; refetch: (what: Refetch) => Promise<Refetch | void>; run?: (runId: string) => void; delay?: number }) {
   const delay = opts.delay ?? 100;

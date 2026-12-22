@@ -6,7 +6,7 @@ import { Store } from "@/lib/store";
 import type { Task } from "@/lib/tasks";
 import type { AiRunner, TaskRun } from "@/lib/workflow";
 import type { Snapshot } from "@/server/snapshot";
-import { runLabel } from "@/ui/runs/runValues";
+import { panelTarget, runnerNotice, runOffers, runLabel } from "@/ui/runs/runValues";
 import { taskActs } from "@/ui/tasks/taskActs";
 
 const now = new Date(2026, 11, 22, 10, 0);
@@ -143,5 +143,78 @@ describe("asking before Claude's work is cancelled", () => {
     store.hydrate((s) => ({ ...s, tasks: { ...s.tasks, work: task("work", { status: "review" }) } }));
     asked[0]();
     expect(sent[0].args).toEqual({ id: "work", patch: { status: "done" }, from: "progress" });
+  });
+});
+
+describe("panelTarget: which run the task's panel shows", () => {
+  const old = (id: string, statusId: string) => ({ id, statusId, state: "succeeded" as const, startedBy: "u", createdAt: 1 });
+  const target = (over: Partial<Parameters<typeof panelTarget>[0]>) => panelTarget({ topLevel: true, aiStage: false, status: "progress", run: undefined, runs: [], ...over });
+
+  it("shows nothing without runs and outside an AI stage, and never on a subtask", () => {
+    expect(target({})).toBeNull();
+    expect(target({ runs: null })).toBeNull();
+    expect(target({ topLevel: false, aiStage: true, run: run("running"), runs: [old("r1", "progress")] })).toBeNull();
+  });
+
+  it("waits for the detail before saying that there is no run", () => {
+    expect(target({ aiStage: true, runs: null })).toBeNull();
+    expect(target({ aiStage: true })).toEqual({ runId: null, runs: [] });
+  });
+
+  it("shows the card's run at once, before the detail has it", () => {
+    expect(target({ run: run("running"), runs: null })).toEqual({ runId: "r1", runs: [] });
+    expect(target({ run: run("running", { id: "new" }), runs: [old("r2", "review")] })?.runId).toBe("new");
+  });
+
+  it("in an AI stage shows that stage's newest run, else none", () => {
+    const runs = [old("r3", "review"), old("r2", "progress"), old("r1", "progress")];
+    expect(target({ aiStage: true, runs })?.runId).toBe("r2");
+    expect(target({ aiStage: true, status: "plan", runs })?.runId).toBeNull();
+    expect(target({ aiStage: true, run: run("failed", { id: "r2" }), runs })?.runId).toBe("r2");
+  });
+
+  it("outside an AI stage shows the newest run of all", () => {
+    const runs = [old("r3", "review"), old("r2", "progress")];
+    expect(target({ runs })?.runId).toBe("r3");
+    // The card's run is an older one of the status the task is back in.
+    expect(target({ run: run("failed", { id: "r2" }), runs })?.runId).toBe("r3");
+  });
+});
+
+describe("runOffers: the buttons by state", () => {
+  const request = (kind: "start" | "result" | "input") => ({ id: "q", kind, questions: [], changesLeft: 5 });
+  const member = { member: true, retry: true };
+  const none = { decide: null, cancel: false, retry: false };
+
+  it.each<[TaskRun["state"], ReturnType<typeof request> | null, Partial<ReturnType<typeof runOffers>>]>([
+    ["awaiting_start", request("start"), { decide: "start" }],
+    ["awaiting_approval", request("result"), { decide: "result" }],
+    ["awaiting_input", request("input"), { decide: "input" }],
+    ["queued", null, { cancel: true }],
+    ["running", null, { cancel: true }],
+    ["succeeded", null, {}],
+    ["failed", null, { retry: true }],
+    ["canceled", null, { retry: true }],
+  ])("%s", (state, req, offers) => {
+    expect(runOffers({ state, request: req }, member)).toEqual({ ...none, ...offers });
+  });
+
+  it("offers a guest nothing, and no retry where the task can't start a run", () => {
+    expect(runOffers({ state: "awaiting_approval", request: request("result") }, { member: false, retry: true })).toEqual(none);
+    expect(runOffers({ state: "running", request: null }, { member: false, retry: true })).toEqual(none);
+    expect(runOffers({ state: "failed", request: null }, { member: true, retry: false })).toEqual(none);
+  });
+});
+
+describe("runnerNotice", () => {
+  it("says that the runner is offline or signed out while a run waits for it", () => {
+    for (const state of [null, "queued", "running"] as const) {
+      expect(runnerNotice(runner("offline"), state)).toBe("The AI runner is offline");
+      expect(runnerNotice(runner("login"), state)).toBe("Claude needs to be signed in again. Runs will continue after that.");
+    }
+    expect(runnerNotice(runner("offline"), "awaiting_input")).toBeNull();
+    expect(runnerNotice(runner("offline"), "failed")).toBeNull();
+    expect(runnerNotice(runner("ok"), "queued")).toBeNull();
+    expect(runnerNotice(null, "queued")).toBeNull();
   });
 });

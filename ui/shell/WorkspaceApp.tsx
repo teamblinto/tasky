@@ -11,7 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { pathFromRoute, routeFromPath, sharedNoteFromUrl, splitWorkspacePath, workspaceUrl, type Page, type ShellRoute } from "@/lib/routes";
 import { isTypingTarget, isWidgetTarget } from "@/lib/shortcuts";
 import { shownNotes } from "@/lib/inbox";
-import { latestReads, liveQueue } from "@/lib/live";
+import { latestReads, liveQueue, runSignals } from "@/lib/live";
 import { detailMutation, mergeDetail, type TaskDetail } from "@/lib/taskDetail";
 import { subtreeIds } from "@/lib/tasks";
 import { taskUiFromPrefs } from "@/lib/selectors/tasks";
@@ -268,6 +268,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
    * be opened leaves it. False when the server couldn't answer.
    */
   const [detailReads] = useState(latestReads);
+  const [signals] = useState(runSignals);
   const loadDetail = useCallback(
     async (id: string) => {
       const newest = detailReads.start(id);
@@ -299,6 +300,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     };
     const live = liveQueue({
       tab,
+      run: signals.emit,
       busy: () => document.body.classList.contains("zt-sorting") || isTypingTarget(document.activeElement),
       refetch: async (what) => {
         // The Inbox isn't in the snapshot: read it on its own events and with every full snapshot.
@@ -371,6 +373,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       source.onopen = () => {
         missed = true;
         live.resync();
+        signals.emit(null);
       };
       source.onmessage = (message) => live.push(JSON.parse(message.data as string));
       source.onerror = () => {
@@ -392,7 +395,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       clearTimeout(retry);
       live.stop();
     };
-  }, [slug, store, tab, loadDetail, loadInbox, detailReads]);
+  }, [slug, store, tab, loadDetail, loadInbox, detailReads, signals]);
 
   // Opening the workspace: "/" comes back to it next time (a POST, never a GET side effect).
   // Bookkeeping only: a failure here never shows the SyncNotice.
@@ -696,7 +699,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
   );
   const files = useMemo<FileDeps>(() => ({ upload: (target, body, name) => uploadFile(slug, tab, target, body, name), reloadDetail: loadDetail }), [slug, tab, loadDetail]);
   // A change that would cancel Claude's work, waiting for the person's answer.
-  const [moveAsk, setMoveAsk] = useState<{ go: () => void } | null>(null);
+  const [moveAsk, setMoveAsk] = useState<{ go: () => void; cancelOnly?: boolean } | null>(null);
   const closeMoveAsk = useCallback(() => setMoveAsk(null), []);
   const acts = useMemo(() => taskActs(() => store.getView().server, mutateTask, (go) => setMoveAsk({ go })), [store, mutateTask]);
   const [drafts] = useState(() =>
@@ -746,8 +749,9 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         setTaskLinks: (id, links) => void store.mutate(detailMutation(store.getView().server.me.id, "task.setLinks", { id, links })),
         openTask,
         files,
+        runs: { signals, confirmCancel: (go) => setMoveAsk({ go, cancelOnly: true }) },
       }),
-    [view.server, ui, acts, store, taskAnchor, drag, refs, slug, confirmLeave, openPage, unsavedApi, drafts, openTask, files],
+    [view.server, ui, acts, store, taskAnchor, drag, refs, slug, confirmLeave, openPage, unsavedApi, drafts, openTask, files, signals],
   );
   // ---- Notes (Phase 8) ---------------------------------------------------
   const [noteAnchor, setNoteAnchor] = useState<HTMLElement | null>(null);
@@ -1148,6 +1152,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       </ErrorBoundary>
       {moveAsk && (
         <MoveConfirm
+          cancelOnly={moveAsk.cancelOnly}
           onConfirm={() => {
             closeMoveAsk();
             moveAsk.go();
