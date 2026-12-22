@@ -1,0 +1,393 @@
+// The run panel on a task (differences.md #114) and the question before a change
+// that would cancel Claude's work (#113). The test plays the AI runner through
+// its API. Every test makes its own project with a workflow (Plan and In Review
+// approve after, In Progress doesn't), which is deleted at the end; that
+// cancels what is still running. View choices are put back.
+import { expect, test, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import { fakeRunner } from "../support/runner";
+
+const SLUG = "noor-studio";
+const WEBSITE = "r4x8b3nf6a";
+const GUEST = "demo-ibrahim";
+
+const STATUSES = [
+  { id: "todo", name: "To Do", color: "#9CA3AF", group: "notstarted", builtin: true, locked: true },
+  { id: "e2eplan", name: "Plan", color: "#A855F7", group: "active" },
+  { id: "progress", name: "In Progress", color: "#0091FF", group: "active", builtin: true },
+  { id: "review", name: "In Review", color: "#F59E0B", group: "active", builtin: true },
+  { id: "blocked", name: "Blocked", color: "#EF4444", group: "active", builtin: true },
+  { id: "done", name: "Complete", color: "#22C55E", group: "closed", builtin: true, locked: true },
+];
+const AI: Record<string, { approveAfter: boolean }> = { e2eplan: { approveAfter: true }, progress: { approveAfter: false }, review: { approveAfter: true } };
+
+async function mutate(page: Page, name: string, body: unknown) {
+  const status = await page.evaluate(
+    async ([slug, name, body]) => (await fetch(`/api/w/${slug}/m/${name}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).status,
+    [SLUG, name, body] as const,
+  );
+  expect(status, name).toBe(200);
+}
+
+// What a test made, undone however it ends.
+let contexts: BrowserContext[] = [];
+let cleanups: (() => Promise<unknown>)[] = [];
+test.afterEach(async () => {
+  for (const undo of cleanups.reverse()) await undo();
+  await Promise.all(contexts.map((c) => c.close()));
+  contexts = [];
+  cleanups = [];
+});
+
+async function signedIn(browser: Browser, base: string, as: string, size = { width: 1440, height: 900 }) {
+  const context = await browser.newContext({ viewport: size });
+  contexts.push(context);
+  expect((await context.request.post(`${base}/api/test-auth/sign-in`, { data: { as } })).ok(), `sign in as ${as}`).toBe(true);
+  return { context, page: await context.newPage() };
+}
+
+async function setup(browser: Browser, base: string) {
+  const { context, page } = await signedIn(browser, base, "demo-omar");
+  await page.goto(`${base}/${SLUG}/dashboard`);
+  await expect(page.locator(".zt-aside")).toBeVisible();
+  const read = (await (await context.request.get(`${base}/api/w/${SLUG}/snapshot`)).json()) as { projects?: { id: string; spaceId: string }[]; snapshot?: { projects: { id: string; spaceId: string }[] } };
+  const spaceId = (read.projects ?? read.snapshot!.projects).find((p) => p.id === WEBSITE)!.spaceId;
+  const stamp = Date.now().toString(36).slice(-6);
+  const project = `runp${stamp}x`;
+  await mutate(page, "project.create", { id: project, spaceId, folderId: null, name: `Runs ${stamp}` });
+  cleanups.push(() => mutate(page, "project.delete", { id: project }));
+
+  let made = 0;
+  const addTask = async (status: string) => {
+    const id = `run${made++}${stamp}x`;
+    const name = `Run task ${made} ${stamp}`;
+    await mutate(page, "task.create", {
+      id, projectId: project, parent: "", name, status, priority: "Normal", assignee: "demo-omar", pm: "demo-omar",
+      dept: "", due: "", start: "", startTime: "", time: "", estimate: {}, repeat: null, descHtml: "", links: [],
+    });
+    return { id, name, path: `${base}/${SLUG}/tasks/${id}` };
+  };
+  const useWorkflow = () =>
+    mutate(page, "workflow.save", {
+      projectId: project,
+      enabled: true,
+      statuses: STATUSES,
+      project: { instruction: "", model: null, dailyRunLimit: 20, shell: false, network: "restricted", repoUrl: null },
+      stages: STATUSES.map((s) => ({ statusId: s.id, mode: AI[s.id] ? "ai" : s.id === "blocked" ? "off_path" : "manual", instruction: "", approveBefore: false, approveAfter: !!AI[s.id]?.approveAfter, model: null, limits: {} })),
+    });
+  const task = async (id: string) =>
+    ((await (await context.request.get(`${base}/api/w/${SLUG}/tasks?ids=${id}`)).json()) as { tasks: Record<string, { status: string; parent: string }> }).tasks[id];
+  return { context, page, project, addTask, useWorkflow, task, runner: fakeRunner(context.request, base) };
+}
+
+/** The task's detail and its run panel. */
+function onTask(page: Page) {
+  const detail = page.locator(".zt-task-detail");
+  const panel = detail.getByRole("region", { name: "Claude" });
+  return { detail, panel, state: panel.locator(".zt-run-chip"), button: (name: string) => panel.getByRole("button", { name, exact: true }) };
+}
+const QUEUED = /^(Queued|Waiting for the AI runner)$/;
+const head = (panel: Locator, stage: string) => panel.getByText(`Claude · ${stage}`, { exact: true });
+
+test("a run is followed from the task: question, answer, changes, approval and the next stage", async ({ browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+  const { page, addTask, useWorkflow, runner } = await setup(browser, APP_URL);
+  await useWorkflow();
+  const task = await addTask("todo");
+  await page.goto(task.path);
+  const { detail, panel, state, button } = onTask(page);
+  await expect(detail.getByRole("textbox", { name: "Task name" })).toHaveValue(task.name);
+  await expect(panel).toHaveCount(0);
+
+  await detail.getByRole("button", { name: "Move to Plan", exact: true }).click();
+  await expect(head(panel, "Plan")).toBeVisible();
+  await expect(state).toHaveText(QUEUED);
+  await expect(panel.getByText("Waiting for Claude to start")).toBeVisible();
+
+  let run = await runner.claim(task.id);
+  await expect(state).toHaveText("Claude is working");
+  await runner.say(run, "Reading the task");
+  await expect(panel.getByText("Waiting for Claude to start")).toHaveCount(0);
+
+  await runner.finish(run, { outcome: "needs_input", summary: "", questions: ["Which <b>tone</b>?"] });
+  await expect(state).toHaveText("Claude has a question");
+  await expect(panel.getByRole("list", { name: "Claude’s questions" }).getByRole("listitem")).toHaveText(["Which <b>tone</b>?"]);
+  await expect(button("Answer")).toBeDisabled();
+  await panel.getByRole("textbox", { name: /^Your answer/ }).fill("Friendly");
+  await button("Answer").click();
+  await expect(state).toHaveText(QUEUED);
+
+  run = await runner.claim(task.id);
+  expect(run.next.kind).toBe("answer");
+  expect(run.next.text).toContain("Friendly");
+  await runner.finish(run, { outcome: "completed", summary: "**The plan** is ready", files: [] });
+  await expect(state).toHaveText("Needs approval");
+  await expect(panel.locator(".zt-run-summary strong")).toHaveText("The plan");
+  await expect(panel.getByText("5 of 5 rounds left")).toBeVisible();
+  await expect(button("Request changes")).toBeDisabled();
+  await panel.getByRole("textbox", { name: /^Changes/ }).fill("Shorter, please");
+  await button("Request changes").click();
+  await expect(state).toHaveText(QUEUED);
+
+  run = await runner.claim(task.id);
+  expect(run.next).toEqual({ kind: "changes", text: "Shorter, please" });
+  const fileId = await runner.file(run, "plan.md", "# Plan");
+  await runner.finish(run, { outcome: "completed", summary: "The shorter plan is ready", files: [fileId] });
+  await expect(state).toHaveText("Needs approval");
+  await expect(panel.getByText("4 of 5 rounds left")).toBeVisible();
+  await expect(panel.getByRole("list", { name: "Output files" }).getByRole("link", { name: "plan.md" })).toBeVisible();
+  await button("Approve").click();
+
+  // The next stage, with its own run.
+  await expect(head(panel, "In Progress")).toBeVisible();
+  await expect(state).toHaveText(QUEUED);
+  await button("Earlier runs").click();
+  await panel.getByRole("button", { name: /^Plan · Done · / }).click();
+  await expect(head(panel, "Plan")).toBeVisible();
+  await expect(state).toHaveText("Done");
+  await expect(panel.locator(".zt-run-summary")).toHaveText("The shorter plan is ready");
+  await expect(button("Approve")).toHaveCount(0);
+});
+
+test("start, cancel and retry, and what the panel says about the runner", async ({ browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+  const { page, addTask, useWorkflow, runner } = await setup(browser, APP_URL);
+  // There before the workflow: nothing starts by itself.
+  const task = await addTask("progress");
+  await useWorkflow();
+  await page.goto(task.path);
+  const { panel, state, button } = onTask(page);
+  await expect(panel.getByText("Claude hasn't worked on this stage")).toBeVisible();
+  await button("Start").click();
+  await expect(state).toHaveText(QUEUED);
+  await expect(button("Start")).toHaveCount(0);
+
+  const signedOut = panel.getByText("Claude needs to be signed in again. Runs will continue after that.");
+  cleanups.push(() => runner.health(true));
+  await runner.health(false);
+  await expect(signedOut).toBeVisible();
+  await runner.health(true);
+  await expect(signedOut).toHaveCount(0);
+
+  const asked = page.getByRole("dialog", { name: "Cancel Claude’s work?" });
+  await button("Cancel").click();
+  await asked.getByRole("button", { name: "Keep working" }).click();
+  await expect(asked).toHaveCount(0);
+  await expect(state).toHaveText(QUEUED);
+  await button("Cancel").click();
+  await asked.getByRole("button", { name: "Cancel work" }).click();
+  await expect(state).toHaveText("Cancelled");
+
+  await button("Retry").click();
+  await expect(state).toHaveText(QUEUED);
+  let run = await runner.claim(task.id);
+  await runner.finish(run, { outcome: "failed", code: "claude_error", message: "The work stopped early.", retryable: false });
+  await expect(state).toHaveText("Failed");
+  await expect(panel.getByText("The work stopped early.")).toBeVisible();
+
+  await button("Retry").click();
+  await expect(state).toHaveText(QUEUED);
+  run = await runner.claim(task.id);
+  await runner.finish(run, { outcome: "completed", summary: "Done now", files: [] });
+  await expect(head(panel, "In Review")).toBeVisible();
+});
+
+test("two people decide at once: the second is told and sees the run as it is", async ({ browser }, testInfo) => {
+  test.setTimeout(90_000);
+  const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+  const { page, addTask, useWorkflow, runner } = await setup(browser, APP_URL);
+  await useWorkflow();
+  const task = await addTask("e2eplan");
+  const run = await runner.claim(task.id);
+  await runner.finish(run, { outcome: "completed", summary: "Ready", files: [] });
+
+  // The second person's page hears nothing live, so it still offers to decide.
+  const other = await signedIn(browser, APP_URL, "demo-amina");
+  await other.page.route("**/api/events*", (route) => route.fulfill({ status: 204 }));
+  await other.page.goto(task.path);
+  const second = onTask(other.page);
+  await expect(second.button("Approve")).toBeVisible();
+
+  await page.goto(task.path);
+  const first = onTask(page);
+  await first.button("Stop").click();
+  await expect(first.state).toHaveText("Cancelled");
+
+  await second.button("Approve").click();
+  await expect(second.panel.getByText("Someone else already decided")).toBeVisible();
+  await expect(second.state).toHaveText("Cancelled");
+  await expect(second.button("Approve")).toHaveCount(0);
+});
+
+test("a guest sees state, questions, result and files, but no buttons and no error text", async ({ browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+  const { page, project, addTask, useWorkflow, runner } = await setup(browser, APP_URL);
+  await mutate(page, "access.set", { placeType: "project", placeId: project, guests: [GUEST], removed: [] });
+  await useWorkflow();
+  const task = await addTask("e2eplan");
+  await page.goto(task.path);
+  const mine = onTask(page);
+  const guest = await signedIn(browser, APP_URL, GUEST);
+  await guest.page.goto(task.path);
+  const theirs = onTask(guest.page);
+  await expect(theirs.state).toHaveText(/^(Queued|Waiting for the AI runner)$/);
+  const nothingToPress = async () => {
+    await expect(theirs.panel.getByRole("button")).toHaveCount(0);
+    await expect(theirs.panel.getByRole("textbox")).toHaveCount(0);
+  };
+
+  let run = await runner.claim(task.id);
+  await runner.finish(run, { outcome: "needs_input", summary: "", questions: ["Which colour?"] });
+  await expect(theirs.state).toHaveText("Claude has a question");
+  await expect(theirs.panel.getByRole("listitem")).toHaveText(["Which colour?"]);
+  await nothingToPress();
+
+  await mine.panel.getByRole("textbox", { name: /^Your answer/ }).fill("Blue");
+  await mine.button("Answer").click();
+  await expect(mine.state).toHaveText(QUEUED);
+  run = await runner.claim(task.id);
+  const fileId = await runner.file(run, "colours.txt", "Blue");
+  await runner.finish(run, { outcome: "completed", summary: "Blue it is", files: [fileId] });
+  await expect(theirs.state).toHaveText("Needs approval");
+  await expect(theirs.panel.locator(".zt-run-summary")).toHaveText("Blue it is");
+  await expect(theirs.panel.getByRole("link", { name: "colours.txt" })).toBeVisible();
+  await nothingToPress();
+
+  await mine.panel.getByRole("textbox", { name: /^Changes/ }).fill("Darker");
+  await mine.button("Request changes").click();
+  await expect(mine.state).toHaveText(QUEUED);
+  run = await runner.claim(task.id);
+  await runner.finish(run, { outcome: "failed", code: "claude_error", message: "Internal detail 42", retryable: false });
+  await expect(mine.panel.getByText("Internal detail 42")).toBeVisible();
+  await expect(theirs.state).toHaveText("Failed");
+  await expect(guest.page.getByText("Internal detail 42")).toHaveCount(0);
+  await nothingToPress();
+});
+
+test("the panel keeps up while a comment is being typed", async ({ browser }, testInfo) => {
+  test.setTimeout(90_000);
+  const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+  const { page, addTask, useWorkflow, runner } = await setup(browser, APP_URL);
+  await useWorkflow();
+  const task = await addTask("e2eplan");
+  await page.goto(task.path);
+  const { detail, panel, state } = onTask(page);
+  await expect(state).toHaveText(QUEUED);
+  const composer = detail.locator('[data-rte="dt-comment"]');
+  await composer.click();
+  await composer.pressSequentially("Still writing");
+
+  const run = await runner.claim(task.id);
+  await expect(state).toHaveText("Claude is working");
+  await runner.say(run, "First step");
+  await runner.say(run, "Second step");
+  await expect(panel.getByText("Waiting for Claude to start")).toHaveCount(0);
+  await runner.finish(run, { outcome: "completed", summary: "Ready", files: [] });
+  await expect(state).toHaveText("Needs approval");
+  await expect(composer).toBeFocused();
+  await expect(composer).toHaveText("Still writing");
+});
+
+test("on a phone the panel's buttons are stacked, at least 44 px high", async ({ browser }, testInfo) => {
+  test.setTimeout(90_000);
+  const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+  const { page, addTask, useWorkflow, runner } = await setup(browser, APP_URL);
+  await useWorkflow();
+  const task = await addTask("e2eplan");
+  const run = await runner.claim(task.id);
+  await runner.finish(run, { outcome: "completed", summary: "Ready to check on a phone", files: [] });
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(task.path);
+  const { panel, button } = onTask(page);
+  await expect(button("Stop")).toBeVisible();
+  let under = 0;
+  for (const name of ["Approve", "Request changes", "Stop"]) {
+    const box = (await button(name).boundingBox())!;
+    expect(box.height, name).toBeGreaterThanOrEqual(44);
+    expect(box.y, name).toBeGreaterThanOrEqual(under);
+    expect(box.x, name).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width, name).toBeLessThanOrEqual(390);
+    under = box.y + box.height;
+  }
+  expect((await panel.boundingBox())!.width).toBeGreaterThan(300);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await panel.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("run-panel-phone.png") });
+});
+
+test("a change that would cancel Claude's work asks first, also from Convert to subtask", async ({ browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+  const { context, page, project, addTask, useWorkflow, task: read, runner } = await setup(browser, APP_URL);
+  await useWorkflow();
+  const parent = await addTask("todo");
+  const task = await addTask("e2eplan");
+
+  type Prefs = { mtView?: Record<string, string> };
+  const snapshot = (await (await context.request.get(`${APP_URL}/api/w/${SLUG}/snapshot`)).json()) as { membership?: { prefs: Prefs | null }; snapshot?: { membership: { prefs: Prefs | null } } };
+  const mtView = (snapshot.membership ?? snapshot.snapshot!.membership).prefs?.mtView ?? {};
+  cleanups.push(() => mutate(page, "me.prefs", { prefs: { mtView } }));
+  await mutate(page, "me.prefs", { prefs: { mtView: { ...mtView, project: "workflow" } } });
+  await page.goto(`${APP_URL}/${SLUG}/projects/${project}`);
+
+  // The chip on a card, and on a list row.
+  const card = page.locator(`main [data-task-id="${task.id}"]`);
+  await expect(card.locator(".zt-run-chip")).toHaveText(QUEUED);
+  await runner.claim(task.id);
+  await expect(card.locator(".zt-run-chip")).toHaveText("Claude is working");
+  await page.screenshot({ path: testInfo.outputPath("run-chip-card.png") });
+  const chosen = page.waitForResponse((r) => r.url().includes("/m/me.prefs"));
+  await page.getByRole("button", { name: "List view" }).click();
+  expect((await chosen).ok()).toBe(true);
+  await expect(card.locator(".zt-run-chip")).toHaveText("Claude is working");
+  await page.screenshot({ path: testInfo.outputPath("run-chip-row.png") });
+
+  await card.getByText(task.name, { exact: true }).click();
+  const { detail, panel, state } = onTask(page);
+  await expect(state).toHaveText("Claude is working");
+  const asked = page.getByRole("dialog", { name: "Cancel Claude’s work?" });
+  const onwards = detail.getByRole("button", { name: "Move to In Progress", exact: true });
+
+  await onwards.click();
+  await page.keyboard.press("Escape");
+  await expect(asked).toHaveCount(0);
+  await expect(detail).toBeVisible();
+  await onwards.click();
+  await asked.getByRole("button", { name: "Keep working" }).click();
+  await expect(asked).toHaveCount(0);
+  await expect(state).toHaveText("Claude is working");
+  expect((await read(task.id)).status).toBe("e2eplan");
+
+  await onwards.click();
+  await asked.getByRole("button", { name: "Move and cancel" }).click();
+  await expect(head(panel, "In Progress")).toBeVisible();
+  await expect(state).toHaveText(QUEUED);
+  expect((await read(task.id)).status).toBe("progress");
+
+  // "Convert to subtask" closes its own dialog before the question opens.
+  const convert = async () => {
+    await detail.getByRole("button", { name: "Task options" }).click();
+    await page.getByRole("menuitem", { name: "Convert to subtask" }).click();
+    await page.getByRole("dialog", { name: "Convert to subtask" }).getByRole("button", { name: parent.name }).click();
+    await expect(asked).toBeVisible();
+    await expect(asked.getByRole("button", { name: "Keep working" })).toBeFocused();
+  };
+  await convert();
+  await page.keyboard.press("Escape");
+  await expect(asked).toHaveCount(0);
+  await expect(detail).toBeVisible();
+  await convert();
+  await asked.getByRole("button", { name: "Keep working" }).click();
+  await expect(asked).toHaveCount(0);
+  await expect(state).toHaveText(QUEUED);
+  expect((await read(task.id)).parent).toBe("");
+
+  await convert();
+  await asked.getByRole("button", { name: "Move and cancel" }).click();
+  // A subtask has no panel.
+  await expect(panel).toHaveCount(0);
+  await expect.poll(async () => (await read(task.id)).parent).toBe(parent.id);
+});

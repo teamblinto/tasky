@@ -1,5 +1,5 @@
-// The status editor's AI workflow (differences.md #110), with no AI runner set
-// up, as on the live server: turn it on, edit and save, reopen, copy it to a
+// The status editor's AI workflow (differences.md #110), with an AI runner set
+// up (tests/e2e/support/app-server.mjs): turn it on, edit and save, reopen, copy it to a
 // second project, a failed load and save, a phone width, and a member. The two
 // projects it makes are deleted at the end.
 // Then the Workflow view (differences.md #111). It puts the view each person
@@ -64,7 +64,7 @@ test("a workflow is set up, saved, reopened and copied", async ({ browser }, tes
   const checkValues = async () => {
     expect(await names()).toEqual(final);
     await editor.getByRole("button", { name: "Stage settings for In Progress" }).click();
-    await expect(fields.getByRole("combobox", { name: "Mode", exact: true })).toHaveValue("manual");
+    await expect(fields.getByRole("combobox", { name: "Mode", exact: true })).toHaveValue("ai");
     await expect(fields.getByRole("textbox", { name: "Instruction" })).toHaveValue("Ship it");
     await expect(fields.getByRole("combobox", { name: "Approval" })).toHaveValue("both");
     await expect(fields.getByRole("combobox", { name: "Model" })).toHaveValue("opus");
@@ -102,8 +102,8 @@ test("a workflow is set up, saved, reopened and copied", async ({ browser }, tes
   expect(await names()).toEqual(final);
 
   await editor.getByRole("button", { name: "Stage settings for In Progress" }).click();
-  await expect(fields.getByRole("option", { name: "AI", exact: true })).toBeDisabled();
-  await expect(fields.getByText("Available once the AI runner is connected")).toBeVisible();
+  await expect(fields.getByRole("option", { name: "AI", exact: true })).toBeEnabled();
+  await expect(fields.getByRole("combobox", { name: "Mode", exact: true })).toHaveValue("ai");
   await expect(fields.getByRole("textbox", { name: "Instruction" })).toHaveValue("Do the work in the approved plan. Save the outputs");
   await fields.getByRole("textbox", { name: "Instruction" }).fill("Ship it");
   await fields.getByRole("combobox", { name: "Approval" }).selectOption("both");
@@ -243,9 +243,9 @@ test("the Workflow view: set up, columns, drag, keys and a phone; a member witho
   expect((await saved).ok()).toBe(true);
   await expect(editor).toBeHidden();
 
-  // The columns, in list order, with their modes. No AI runner: those stages are manual.
+  // The columns, in list order, with their modes.
   const headers = page.locator("main .zt-bcol > div:first-child");
-  await expect(headers).toHaveText([/^To Do2Manual$/, /^Plan0Manual$/, /^In Progress0Manual$/, /^In Review0Manual$/, /^Blocked0Off path$/, /^Complete0Manual$/]);
+  await expect(headers).toHaveText([/^To Do2Manual$/, /^Plan0AI$/, /^In Progress0AI$/, /^In Review0AI$/, /^Blocked0Off path$/, /^Complete0Manual$/]);
   await expect(page.getByRole("button", { name: /^Group and sort/ })).toHaveCount(0);
   // The member's open page follows.
   await expect(member.page.getByRole("button", { name: "Workflow view" })).toHaveAttribute("aria-pressed", "true");

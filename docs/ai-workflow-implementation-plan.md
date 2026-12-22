@@ -1204,7 +1204,7 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 - **Head:** stage, `runLabel`, who started it, time spent, and **Open in Claude** (new tab, `rel="noopener noreferrer"`) when `remote.url` is set. If `remote.state` is `unavailable`: "Not available in the Claude app".
 - **Decision:** for `start`, **Approve** and **Stop**. For `result`, the summary, output files, **Approve**, **Request changes** (with a text and "3 of 5 rounds left") and **Stop**. For `input`, the questions, a text field, **Answer** and **Stop**.
 - **Feed** (members and above): messages, tool rows grouped by `toolId`, progress, files, and messages from the Claude app marked as such. Thinking is collapsed. All text is shown as plain text; use the existing sanitiser only for the summary, which comes as a comment. Usage is one line at the end: tokens and "about $0.42 of work", with the note that it is an estimate. Below it, Claude's limit from `aiRunner.usage`: "Claude limit: 62% used, resets at 14:00", for the window with the highest percentage.
-- **Cancel** while active, with a confirmation. **Retry** on `failed` and `canceled`. **Start** if the task is in an AI stage without a run.
+- **Cancel** while active, with a confirmation. While the run waits for a decision, **Stop** does this and Cancel is not shown. **Retry** on `failed` and `canceled`. **Start** if the task is in an AI stage without a run.
 - Buttons are disabled while a request is on its way. New feed items are announced politely (`aria-live="polite"`) only for state changes, not for every line.
 
 | State | What shows |
@@ -1212,10 +1212,10 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 | Loading | "Loading Claude's work…" with the head from the snapshot already visible |
 | No run yet | "Claude hasn't worked on this stage" and **Start** |
 | No events yet | "Waiting for Claude to start" |
-| Load error | "Couldn't load this run" and **Try again**. The decision buttons still work |
+| Load error | "Couldn't load this run" and **Try again**. What was read before stays, with its decision buttons; a run never read offers **Cancel** while active |
 | `already_decided` | "Someone else already decided" and reload |
 | Runner offline or login needed | "The AI runner is offline" or "Claude needs to be signed in again. Runs will continue after that." |
-| Guest | State, why and until when it waits, result, files, the error (code and message) and the pending request with its questions. No feed, usage, model, instruction, link or buttons |
+| Guest | State, why it waits, result, files and the pending request with its questions. No error text (only "Failed"), feed, usage, model, instruction, link or buttons |
 | Mobile | In the detail's main tab, full width, buttons stacked and at least 44 px high, the feed scrolls with the page |
 
 - E2E servers get `RUNNER_TOKEN_HASH` for a fixed test token. The test plays the runner through the API.
