@@ -166,6 +166,22 @@ describe("status editor: workflow", () => {
     expect(sedDirty(e.ui().sed)).toBe(false);
   });
 
+  it("opened by Set up workflow, turns the switch on once loaded", async () => {
+    const e = editor();
+    e.act.setUi({ sed: openStatusEditor(e.snapshot, { type: "project", id: "a" }, { turnOn: true }) });
+    await loadWorkflow(e.act, "a");
+    expect(e.v().wf!.on).toBe(true);
+    expect(e.v().inherit).toBe(false);
+    expect(sedDirty(e.ui().sed)).toBe(true);
+    // As the switch clicked by hand: off again, and it inherits as before.
+    e.v().wf!.toggle();
+    expect(e.ui().sed!.custom).toBe(false);
+    expect(sedDirty(e.ui().sed)).toBe(false);
+    e.v().wf!.toggle();
+    expect(await e.v().save()).toBe(true);
+    expect(e.sent[0].body).toMatchObject({ projectId: "a", enabled: true });
+  });
+
   it("sends statuses.set for a project whose workflow stays off", async () => {
     const e = editor();
     await e.open();

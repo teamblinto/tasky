@@ -10,6 +10,7 @@ import { DEFAULT_STATUSES, effectiveStatuses, normalizeStatusList, type Status, 
 import type { Snapshot } from "../../server/snapshot.ts";
 import { personalOf } from "../settings.ts";
 import { PRIORITY_COLORS, TEAM_COLORS } from "../../ui/palette.ts";
+import type { StageMode } from "../workflow.ts";
 
 export type ListPage = "mytasks" | "managing" | "project";
 
@@ -30,7 +31,7 @@ export type TaskUi = {
   page: string;
   projectId: string | null;
   mtGroupBy: Partial<Record<ListPage, string>>;
-  mtView: Partial<Record<ListPage, "list" | "board">>;
+  mtView: Partial<Record<ListPage, "list" | "board" | "workflow">>;
   mtSubMode: string;
   mtSubOpen: Record<string, boolean>;
   mtClosed: Record<string, boolean>;
@@ -456,6 +457,8 @@ export type TaskGroupVals = {
   adding: boolean;
   showAdd: boolean;
   patch: Partial<Task> | null;
+  /** Workflow view: the column's stage mode; "" elsewhere. */
+  modeLabel: string;
 };
 
 export type GroupOption = { id: string; label: string; short: string };
@@ -467,9 +470,12 @@ export type TaskListVals = {
   show: boolean;
   groups: TaskGroupVals[];
   boardGroups: TaskGroupVals[];
-  view: "list" | "board";
+  view: "list" | "board" | "workflow";
+  /** Columns show (Board and Workflow views). */
   isBoard: boolean;
   isList: boolean;
+  /** Workflow view of a project without a workflow, for someone who can set one up. */
+  workflowSetup: boolean;
   boardDrag: boolean;
   boardByStatus: boolean;
   openCount: number;
@@ -534,6 +540,20 @@ export function listPageOf(ui: Pick<TaskUi, "page">): ListPage | null {
   return ui.page === "mytasks" || ui.page === "managing" || ui.page === "project" ? ui.page : null;
 }
 
+const MODE_LABELS: Record<StageMode, string> = { ai: "AI", manual: "Manual", off_path: "Off path" };
+
+/**
+ * A project page's Workflow view: whether its workflow is on, whether this
+ * person can set one up (they can edit the statuses), and so whether the view
+ * is offered.
+ */
+export function workflowAccess(s: Snapshot, projectId: string) {
+  const project = s.projects.find((x) => x.id === projectId);
+  const on = !!project?.workflow?.enabled;
+  const canSetUp = !!project && !on && (s.membership.role === "owner" || s.membership.role === "manager");
+  return { on, canSetUp, offered: on || canSetUp };
+}
+
 /** The filter object a list page reads. */
 export function listFilters(ui: TaskUi, page: ListPage): FilterState {
   return (page === "project" ? ui.pjFilters : page === "managing" ? ui.mgFilters : ui.mtFilters) ?? LIST_FILTERS;
@@ -556,7 +576,15 @@ export function selectTaskList(s: Snapshot, ui: TaskUi, today: string, ctx = tas
   const statusById = Object.fromEntries(statuses.map((x) => [x.id, x]));
   const circles = c.circles(statuses);
 
-  let groupBy = ui.mtGroupBy[page] || "status";
+  // Workflow is a project page's view. Without a workflow to show or set up, it shows the Board.
+  const stored = ui.mtView[page];
+  const workflow = page === "project" && stored === "workflow" ? workflowAccess(s, projectId!) : null;
+  const view = workflow?.offered ? "workflow" : stored === "board" || workflow ? "board" : "list";
+  const columns = view === "workflow";
+  const workflowSetup = columns && !!workflow?.canSetUp;
+  const stages = columns ? s.projects.find((x) => x.id === projectId)?.workflow?.stages : undefined;
+
+  let groupBy = columns ? "status" : ui.mtGroupBy[page] || "status";
   const options = GROUP_OPTS.filter(([id]) => !((id === "assignee" && page === "mytasks") || (id === "manager" && page === "managing") || (id === "project" && page === "project")));
   let current = options.find((o) => o[0] === groupBy);
   if (!current) {
@@ -594,8 +622,9 @@ export function selectTaskList(s: Snapshot, ui: TaskUi, today: string, ctx = tas
   let groupings: Grouping[];
   if (groupBy === "status") {
     groupings = groupedStatuses
-      .filter((o) => o.ids.some(statusOn))
-      .map((o) => ({ key: "st-" + o.id, label: o.label, bg: o.bg, fg: o.fg, test: (t) => o.ids.includes(t.status), patch: { status: o.id }, statusIds: o.ids, keepEmpty: page === "project" && o.id !== "done" }));
+      // The Workflow view shows every stage, whatever the filter hides.
+      .filter((o) => columns || o.ids.some(statusOn))
+      .map((o) => ({ key: "st-" + o.id, label: o.label, bg: o.bg, fg: o.fg, test: (t) => o.ids.includes(t.status), patch: { status: o.id }, statusIds: o.ids, keepEmpty: columns || (page === "project" && o.id !== "done") }));
   } else if (groupBy === "due") {
     const bucket = (t: Task) => (t.status === "done" ? "done" : !t.due ? "none" : t.due < c.today ? "overdue" : t.due === c.today ? "today" : "upcoming");
     groupings = (
@@ -801,10 +830,10 @@ export function selectTaskList(s: Snapshot, ui: TaskUi, today: string, ctx = tas
       adding,
       showAdd: page === "project" && !!o.patch && !adding,
       patch: o.patch,
+      modeLabel: columns && !workflowSetup ? MODE_LABELS[stages?.[o.statusIds![0]] ?? "manual"] : "",
     };
   });
   const groups = all.filter((g) => g.keep);
-  const view = ui.mtView[page] === "board" ? "board" : "list";
   const groupActive = groupBy !== "status";
   const active = filterActive(f, true, page === "project");
   const doneOn = statusOn("done");
@@ -817,8 +846,9 @@ export function selectTaskList(s: Snapshot, ui: TaskUi, today: string, ctx = tas
     groups,
     boardGroups: all.filter((g) => g.keep || g.boardKeep),
     view,
-    isBoard: view === "board",
-    isList: view !== "board",
+    isBoard: view !== "list" && !workflowSetup,
+    isList: view === "list",
+    workflowSetup,
     boardDrag: ["status", "priority", "assignee", "dept"].includes(groupBy),
     boardByStatus: groupBy === "status",
     openCount: open.length,

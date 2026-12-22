@@ -174,6 +174,8 @@ export type SedWorkflow = {
   /** The read worked, but the list the editor opened with is older than the workflow. */
   behind: boolean;
   enabled: boolean;
+  /** Opened by "Set up workflow": the switch goes on once it has loaded. */
+  turnOn: boolean;
   /** It was on when opened, so turning it off is saved with `workflow.save` too. */
   wasOn: boolean;
   project: WorkflowProject;
@@ -212,7 +214,7 @@ export type UiState = Omit<TaskUi, "page" | "projectId" | "mtView"> & {
   projectNotes: boolean;
   /** Each project's last tab (the prototype's projTab). */
   projectTabs: Record<string, "tasks" | "notes">;
-  /** List or board, per list page (mtView). */
+  /** List, board or (project page) workflow, per list page (mtView). */
   mtView: TaskUi["mtView"];
   collapsed: boolean;
   favSecOpen: boolean;

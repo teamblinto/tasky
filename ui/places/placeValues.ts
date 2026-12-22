@@ -9,7 +9,9 @@ import { createId } from "@/lib/ids";
 import { nameTaken, placeMutation, type PlaceArgs, type PlaceMutationName } from "@/lib/places";
 import type { ShellRoute } from "@/lib/routes";
 import type { Mutation } from "@/lib/store";
+import { workflowAccess } from "@/lib/selectors/tasks";
 import type { Snapshot } from "@/server/snapshot";
+import type { ViewId } from "@/ui/tasks/ViewSwitch";
 import type { UiState } from "@/ui/shell/viewModel";
 import { loadWorkflow, openStatusEditor, statusEditorValues } from "./statusEditorValues";
 
@@ -653,14 +655,17 @@ export function placeValues(s: Snapshot, ui: UiState, act: PlaceActs) {
     })),
   };
   const openProject = ui.page === "project" ? project(ui.projectId) : undefined;
+  const offered = !!openProject && workflowAccess(s, openProject.id).offered;
+  const stored = ui.mtView.project;
   const pjv = {
     show: !!openProject,
     notesOn: !!openProject && ui.projectNotes,
     name: openProject?.name ?? "",
-    view: ui.mtView.project === "board" ? ("board" as const) : ("list" as const),
-    setView: (view: "list" | "board") => act.setUi({ mtView: { ...act.getUi().mtView, project: view }, menu: null }),
+    workflow: offered,
+    view: (stored === "workflow" ? (offered ? "workflow" : "board") : stored === "board" ? "board" : "list") as ViewId,
+    setView: (view: ViewId) => act.setUi({ mtView: { ...act.getUi().mtView, project: view }, menu: null }),
     pickNotes: () => openProject && setProjectTab(openProject.id, "notes"),
-    pickView: (view: "list" | "board") => {
+    pickView: (view: ViewId) => {
       if (!openProject) return;
       act.setUi({ mtView: { ...act.getUi().mtView, project: view } });
       setProjectTab(openProject.id, "tasks");

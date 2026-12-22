@@ -6,7 +6,7 @@
 // verbatim. Used by the task list (MyTasksView) and the project page.
 import { Fragment } from "react";
 
-export type ViewId = "list" | "board";
+export type ViewId = "list" | "board" | "workflow";
 
 /** The task list's view (the prototype's `v.mt`). */
 export type ViewSwitchMt = {
@@ -18,6 +18,8 @@ export type ViewSwitchMt = {
 export type ViewSwitchPj = {
   show: boolean;
   notesOn: boolean;
+  /** The Workflow view's button shows: the workflow is on, or this person can set one up. */
+  workflow: boolean;
   pickNotes: () => void;
   pickView: (view: ViewId) => void;
 };
@@ -35,11 +37,23 @@ const OPTS = [
       </Fragment>
     ),
   },
+  {
+    id: "workflow" as const,
+    label: "Workflow view",
+    icon: (
+      <Fragment>
+        <rect x="3" y="3" width="6" height="6" rx="1.5" />
+        <rect x="15" y="15" width="6" height="6" rx="1.5" />
+        <path d="M9 6h5a4 4 0 0 1 4 4v5" />
+      </Fragment>
+    ),
+  },
 ];
 
 /**
- * List / Board, and on a project page a separate Notes button first. While
- * the notes show, List / Board are unselected and take you back to the tasks.
+ * List / Board (and Workflow), and on a project page a separate Notes button
+ * first. While the notes show, the views are unselected and take you back to
+ * the tasks.
  */
 export function ViewSwitch({ mt, pj }: { mt: ViewSwitchMt; pj?: ViewSwitchPj }) {
   const notesOn = !!(pj?.show && pj.notesOn);
@@ -71,7 +85,7 @@ export function ViewSwitch({ mt, pj }: { mt: ViewSwitchMt; pj?: ViewSwitchPj }) 
         </button>
       )}
       <span className="shrink-0 [height:32px] box-border flex items-center [gap:2px] [padding:2px] [border-radius:8px] [background:#F1F3F5]" role="group" aria-label="View">
-        {OPTS.map((o) => {
+        {OPTS.filter((o) => o.id !== "workflow" || (!!pj?.show && pj.workflow)).map((o) => {
           const on = current === o.id;
           return (
             <button

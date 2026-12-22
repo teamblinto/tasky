@@ -3,6 +3,7 @@
 // per pause, only the keys that changed, the rest on leaving.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PREF_KEYS } from "@/lib/settings";
+import { taskUiFromPrefs } from "@/lib/selectors/tasks";
 import { TIME_VIEWS_UI } from "@/lib/selectors/timeViews";
 import { layoutFromPrefs, PREF_UI, startPrefsSync } from "@/ui/shell/prefsSync";
 import type { UiState } from "@/ui/shell/viewModel";
@@ -36,6 +37,11 @@ describe("prefs sync", () => {
       projectTabs: { p: "notes" },
     });
     expect(layoutFromPrefs(null)).toEqual({ closed: {}, fdSecClosed: false, pjSecClosed: false, projectTabs: {} });
+  });
+  it("still loads an old stored view, and the workflow view", () => {
+    expect(taskUiFromPrefs({ mtView: { project: "board", mytasks: "list" } }).mtView).toEqual({ project: "board", mytasks: "list" });
+    expect(taskUiFromPrefs({ mtView: { project: "workflow" } }).mtView).toEqual({ project: "workflow" });
+    expect(taskUiFromPrefs({ mtView: "board" }).mtView).toEqual({});
   });
   it("sends one merge of only the changed keys after a pause, and what is left on stop", () => {
     const store = fakeStore({});
