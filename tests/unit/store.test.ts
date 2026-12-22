@@ -42,6 +42,24 @@ describe("Store", () => {
     expect(renders).toBeGreaterThanOrEqual(2);
   });
 
+  it("tells of each change the server took, also one sent again with Retry", async () => {
+    const t = manualTransport();
+    const store = new Store<S, object>({ names: {} }, {}, t.send);
+    const saved: string[] = [];
+    const stop = store.onCommit((name) => void saved.push(name));
+    const answer = async (done: Promise<boolean>, ok: boolean) => {
+      t.calls.at(-1)!.resolve(ok ? { ok: true, result: null } : { ok: false, status: 500, error: "server_error" });
+      await done;
+    };
+    await answer(store.mutate(rename("a", "x")), false);
+    expect(saved).toEqual([]);
+    await answer(store.retry(), true);
+    expect(saved).toEqual([rename("a", "x").name]);
+    stop();
+    await answer(store.mutate(rename("a", "y")), true);
+    expect(saved).toHaveLength(1);
+  });
+
   it("returns the same view object until something changes", () => {
     const store = new Store<S, { x: number }>({ names: {} }, { x: 1 }, manualTransport().send);
     expect(store.getView()).toBe(store.getView());

@@ -12,12 +12,13 @@ import type { UiState } from "@/ui/shell/viewModel";
 export function useInbox(store: Store<Snapshot, UiState>, slug: string, server: Snapshot, ui: UiState, loadDetail: (taskId: string) => Promise<unknown>) {
   const loadInbox = useCallback(async () => {
     const res = await fetch(`/api/w/${encodeURIComponent(slug)}/inbox`, { cache: "no-store" });
-    // Signed out or removed: the snapshot refetch handles it; anything else retries on the next event.
-    if (!res.ok) return;
+    // Signed out or removed: the snapshot refetch handles it; anything else is tried again (lib/live.ts).
+    if (!res.ok) return false;
     const { inbox } = (await res.json()) as { inbox: InboxNote[] };
     store.hydrate((s) => ({ ...s, inbox }));
+    return true;
   }, [slug, store]);
-  useEffect(() => void loadInbox(), [loadInbox]);
+  useEffect(() => void loadInbox().catch(() => undefined), [loadInbox]);
 
   const openId = ui.page === "inbox" ? ui.inboxId : null;
   const open = openId ? shownNotes(server).find((n) => n.id === openId) : undefined;

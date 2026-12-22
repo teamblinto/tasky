@@ -136,6 +136,7 @@ export class Store<S, U> {
   private listeners = new Set<() => void>();
   private view: View<S, U> | null = null;
   private readStale?: (taskIds: string[]) => void;
+  private committed = new Set<(name: string) => void>();
 
   constructor(
     server: S,
@@ -166,6 +167,15 @@ export class Store<S, U> {
     }
     return this.view;
   };
+
+  /** Hears the name of each change the server takes, also one sent again. */
+  onCommit(listener: (name: string) => void) {
+    this.committed.add(listener);
+    return () => void this.committed.delete(listener);
+  }
+
+  /** The server's state, without the changes it hasn't answered yet. */
+  saved = (): S => this.server;
 
   /**
    * Who reads tasks again that may not be as the server has them: a change was
@@ -250,6 +260,7 @@ export class Store<S, U> {
       // returned it: keep it applied by folding it in.
       else this.server = entry.apply(this.server);
       this.changed();
+      this.committed.forEach((listener) => listener(entry.name));
       return true;
     }
     if (res.status === 409 && res.error === "id_conflict" && mayRegenerate && entry.regenerate) {

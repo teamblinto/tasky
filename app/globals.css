@@ -3397,7 +3397,19 @@ button:disabled {
   flex-wrap: wrap;
   gap: 8px;
 }
+.zt-run-feed {
+  max-height: 360px;
+  overflow-y: auto;
+}
 @media (max-width: 767px) {
+  .zt-run-feed {
+    max-height: none;
+    overflow: visible;
+  }
+  .zt-run-thinking {
+    min-height: 44px;
+    line-height: 44px;
+  }
   .zt-run-actions {
     flex-direction: column;
     align-items: stretch;

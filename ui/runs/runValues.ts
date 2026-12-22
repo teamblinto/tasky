@@ -2,7 +2,8 @@
 import { formatDateTime, formatTime, type DateFormatPrefs } from "@/lib/dateFormat";
 import type { RunState } from "@/lib/runner";
 import type { TaskDetail } from "@/lib/taskDetail";
-import { ACTIVE_STATES, type AiRunner, type RunView, type TaskRun } from "@/lib/workflow";
+import type { Task } from "@/lib/tasks";
+import { ACTIVE_STATES, type AiRunner, type RunEventsPage, type RunView, type TaskRun } from "@/lib/workflow";
 
 export type RunTone = "blue" | "amber" | "red" | "grey";
 export type RunLabel = { text: string; tone: RunTone };
@@ -21,13 +22,17 @@ const LABELS: Record<Exclude<TaskRun["state"], "queued">, RunLabel> = {
   canceled: { text: "Cancelled", tone: "grey" },
 };
 
+/** When a limit lifts: the time, with the date on another day. */
+function resetTime(at: Date, now: Date, prefs: DateFormatPrefs): string {
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  return at.toDateString() === now.toDateString() ? formatTime(at, prefs) : formatDateTime(at, prefs, { style: "short", weekday: false, today });
+}
+
 /** "Waiting for Claude limit", with when it goes on if that is known and still ahead. */
 function limitText(until: string | null, now: Date, prefs: DateFormatPrefs): string {
   const at = until ? new Date(until) : null;
   if (!at || at <= now) return "Waiting for Claude limit";
-  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  const time = at.toDateString() === now.toDateString() ? formatTime(at, prefs) : formatDateTime(at, prefs, { style: "short", weekday: false, today });
-  return `Waiting for Claude limit, resumes at ${time}`;
+  return `Waiting for Claude limit, resumes at ${resetTime(at, now, prefs)}`;
 }
 
 export function runLabel(run: TaskRun, runner: AiRunner | null, now: Date, prefs?: DateFormatPrefs): RunLabel {
@@ -75,4 +80,107 @@ export function runnerNotice(runner: AiRunner | null, state: RunState | null): s
   if (runner?.state === "offline") return "The AI runner is offline";
   if (runner?.state === "login") return "Claude needs to be signed in again. Runs will continue after that.";
   return null;
+}
+
+/** The person's own change of where the task is, which the server hasn't answered yet. `saved` is the server's task. */
+export function movingTask(saved: Task | undefined, shown: Task): boolean {
+  return !saved || saved.status !== shown.status || saved.parent !== shown.parent || saved.projectId !== shown.projectId;
+}
+
+type ToolState = "started" | "done" | "failed";
+type TextKind = "message" | "thinking" | "note" | "human" | "progress";
+/** One row of the feed; `key` is the `seq` of its first event. `stopped`: its end never came. */
+export type FeedItem = { key: number } & (
+  | { kind: TextKind; text: string }
+  | { kind: "tool"; label: string; detail: string; state: ToolState | "stopped" }
+  | { kind: "file"; name: string; fileId: string | null; reason?: string }
+);
+type ToolRow = Extract<FeedItem, { kind: "tool" }>;
+/** `count`: the events taken in. `tools`: where each tool id's newest row is. `open`: the rows still at it. */
+export type Feed = { count: number; items: FeedItem[]; tools: ReadonlyMap<string, number>; open: ReadonlySet<number> };
+export const EMPTY_FEED: Feed = { count: 0, items: [], tools: new Map(), open: new Set() };
+const TEXT_KINDS: ReadonlySet<string> = new Set<TextKind>(["message", "thinking", "note", "human", "progress"]);
+
+/**
+ * The feed with what is new of `events` (all of a run's, in `seq` order). A
+ * tool call has one row, where it first appears. Claude says nothing while a
+ * call runs, so one still open when it does was cut off (a lost runner, a
+ * restart). A kind this tab doesn't know gives no row. Rows that don't change
+ * stay the same objects, so only new and changed ones are drawn again.
+ */
+export function addToFeed(feed: Feed, events: RunEventsPage["events"]): Feed {
+  const from = events.length < feed.count ? EMPTY_FEED : feed;
+  const items = [...from.items];
+  const tools = new Map(from.tools);
+  const open = new Set(from.open);
+  for (const event of events.slice(from.count)) {
+    const key = event.seq;
+    if (event.kind === "file") {
+      items.push({ key, kind: event.kind, ...(event.payload as { name: string; fileId: string | null; reason?: string }) });
+    } else if (event.kind === "tool") {
+      const { toolId, label, detail, state } = event.payload as { toolId: string; label: string; detail: string; state: ToolState };
+      let at = tools.get(toolId);
+      let row = at === undefined ? undefined : (items[at] as ToolRow);
+      // The id again after its call ended: another call.
+      if (state === "started" && (row?.state === "done" || row?.state === "failed")) row = undefined;
+      if (!row) {
+        at = items.length;
+        tools.set(toolId, at);
+        items.push({ key, kind: "tool", label, detail, state });
+      } else {
+        // An empty label or detail keeps the one there is.
+        items[at!] = { ...row, label: label || row.label, detail: detail || row.detail, state };
+      }
+      if (state === "started") open.add(at!);
+      else open.delete(at!);
+    } else if (TEXT_KINDS.has(event.kind)) {
+      if (event.kind === "message" || event.kind === "thinking") {
+        for (const at of open) items[at] = { ...(items[at] as ToolRow), state: "stopped" };
+        open.clear();
+      }
+      items.push({ key, kind: event.kind, text: (event.payload as { text: string }).text });
+    }
+  }
+  return { count: events.length, items, tools, open };
+}
+
+/** How many rows show at first, and how many more each "Show earlier" adds. */
+export const FEED_ROWS = 50;
+
+/** The first row shown: `from` is the key of the one held there, null for the newest ones. */
+export function feedStart(items: FeedItem[], from: number | null): number {
+  if (from === null) return Math.max(0, items.length - FEED_ROWS);
+  return Math.max(0, items.findIndex((item) => item.key >= from));
+}
+
+/**
+ * Where the task was when the person moved it with something typed for its
+ * run: it ends what was asked, so nobody else decided. A move that fails leaves
+ * the task where it was, and is forgotten.
+ */
+export function ownMove(from: string | undefined, moving: boolean, place: string): string | undefined {
+  if (moving) return from ?? place;
+  return from === place ? undefined : from;
+}
+
+/** What a run used, or null without numbers. Tokens are all of them, cached ones too. */
+export function usageLine(usage: RunView["usage"]): string | null {
+  if (!usage) return null;
+  const tokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+  const parts = [
+    tokens > 0 && `${tokens.toLocaleString("en-US")} tokens`,
+    usage.usd >= 0.005 && `about $${usage.usd.toFixed(2)} of work (an estimate)`,
+  ].filter(Boolean);
+  return parts.join(" · ") || null;
+}
+
+/** Claude's limit, of the fullest window. A window that has reset since it was read says nothing. */
+export function limitLine(runner: AiRunner | null, now: Date, prefs?: DateFormatPrefs): string | null {
+  const [window] = (runner?.usage ?? [])
+    .map((w) => ({ percent: w.percent, at: w.resetsAt ? new Date(w.resetsAt) : null }))
+    .filter((w) => (w.percent !== null || w.at) && (!w.at || w.at > now))
+    .sort((a, b) => (b.percent ?? -1) - (a.percent ?? -1));
+  if (!window) return null;
+  const parts = [window.percent !== null && `${Math.round(window.percent)}% used`, window.at && `resets at ${resetTime(window.at, now, prefs)}`];
+  return `Claude limit: ${parts.filter(Boolean).join(", ")}`;
 }

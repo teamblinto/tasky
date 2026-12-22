@@ -84,7 +84,8 @@ async function setup(browser: Browser, base: string) {
 function onTask(page: Page) {
   const detail = page.locator(".zt-task-detail");
   const panel = detail.getByRole("region", { name: "Claude" });
-  return { detail, panel, state: panel.locator(".zt-run-chip"), button: (name: string) => panel.getByRole("button", { name, exact: true }) };
+  const feed = panel.getByRole("group", { name: "What Claude did" });
+  return { detail, panel, feed, rows: feed.getByRole("listitem"), state: panel.locator(".zt-run-chip"), button: (name: string) => panel.getByRole("button", { name, exact: true }) };
 }
 const QUEUED = /^(Queued|Waiting for the AI runner)$/;
 const head = (panel: Locator, stage: string) => panel.getByText(`Claude · ${stage}`, { exact: true });
@@ -100,7 +101,16 @@ test("a run is followed from the task: question, answer, changes, approval and t
   await expect(detail.getByRole("textbox", { name: "Task name" })).toHaveValue(task.name);
   await expect(panel).toHaveCount(0);
 
+  // Until the server answers the move, there is nothing to start yet.
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  await page.route("**/m/task.update", async (route) => {
+    await held;
+    await route.continue();
+  });
   await detail.getByRole("button", { name: "Move to Plan", exact: true }).click();
+  await expect(button("Start")).toBeDisabled();
+  answer();
   await expect(head(panel, "Plan")).toBeVisible();
   await expect(state).toHaveText(QUEUED);
   await expect(panel.getByText("Waiting for Claude to start")).toBeVisible();
@@ -148,6 +158,8 @@ test("a run is followed from the task: question, answer, changes, approval and t
   await expect(state).toHaveText("Done");
   await expect(panel.locator(".zt-run-summary")).toHaveText("The shorter plan is ready");
   await expect(button("Approve")).toHaveCount(0);
+  // An older run shows what it did too.
+  await expect(panel.getByRole("group", { name: "What Claude did" }).getByRole("listitem")).toHaveText(["Reading the task"]);
 });
 
 test("start, cancel and retry, and what the panel says about the runner", async ({ browser }, testInfo) => {
@@ -249,6 +261,158 @@ test("two people decide at once: the second is told and sees the run as it is", 
   await expect(second.button("Approve")).toHaveCount(0);
 });
 
+test("your own move ends what was asked, without saying someone else decided", async ({ browser }, testInfo) => {
+  test.setTimeout(90_000);
+  const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+  const { page, addTask, useWorkflow, runner } = await setup(browser, APP_URL);
+  await useWorkflow();
+  const task = await addTask("review");
+  const run = await runner.claim(task.id);
+  await runner.finish(run, { outcome: "completed", summary: "Ready", files: [] });
+  await page.goto(task.path);
+  const { detail, panel, state } = onTask(page);
+  await panel.getByRole("textbox", { name: /^Changes/ }).fill("Half a thought");
+  await detail.getByRole("button", { name: "Move to Complete", exact: true }).click();
+  await page.getByRole("dialog", { name: "Cancel Claude’s work?" }).getByRole("button", { name: "Move and cancel" }).click();
+  await expect(state).toHaveText("Cancelled");
+  await expect(panel.getByRole("textbox", { name: "What you typed" })).toHaveValue("Half a thought");
+  await expect(panel.getByText("Someone else already decided")).toHaveCount(0);
+});
+
+test("the feed follows the run batch by batch, then its usage and Claude's limit", async ({ browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+  const { page, addTask, useWorkflow, runner } = await setup(browser, APP_URL);
+  await useWorkflow();
+  const task = await addTask("e2eplan");
+  const run = await runner.claim(task.id);
+  // Read with the page: a new number alone doesn't reach an open one.
+  cleanups.push(() => runner.health(true, []));
+  await runner.health(true, [
+    { window: "week", percent: 10, resetsAt: null },
+    { window: "five_hour", percent: 62, resetsAt: new Date(Date.now() + 2 * 3_600_000).toISOString() },
+  ]);
+  await page.goto(task.path);
+  const { panel, feed, rows } = onTask(page);
+  await expect(panel.getByText("Waiting for Claude to start")).toBeVisible();
+  await expect(panel.getByText(/^Claude limit: 62% used, resets at /)).toBeVisible();
+  await expect(feed).toHaveCount(0);
+
+  await runner.send(run, [
+    { kind: "message", payload: { text: "Reading <b>the</b> task" } },
+    { kind: "thinking", payload: { text: "Which way round" } },
+    { kind: "tool", payload: { toolId: "t1", label: "Read a file", detail: "notes.md", state: "started" } },
+  ]);
+  await expect(rows).toHaveText(["Reading <b>the</b> task", /^Thinking/, "Read a file · Runningnotes.md"]);
+  await expect(feed.getByText("Which way round")).toBeHidden();
+  await feed.getByText("Thinking", { exact: true }).click();
+  await expect(feed.getByText("Which way round")).toBeVisible();
+
+  await runner.send(
+    run,
+    [
+      { kind: "tool", payload: { toolId: "t1", label: "Read a file", detail: "notes.md", state: "done" } },
+      { kind: "tool", payload: { toolId: "t2", label: "Search the web", detail: "", state: "failed" } },
+      { kind: "progress", payload: { text: "Half way there" } },
+      { kind: "human", payload: { text: "Add a line about rain" } },
+      { kind: "file", payload: { name: "huge.mov", fileId: null, reason: "Too large" } },
+    ],
+    { sessionId: "e2e-session", usd: 0.42, input: 1000, output: 200, cacheRead: 30_000, cacheWrite: 34 },
+  );
+  await expect(rows).toHaveText([
+    "Reading <b>the</b> task",
+    /^Thinking/,
+    "Read a file · Donenotes.md",
+    "Search the web · Failed",
+    "Half way there",
+    "From the Claude appAdd a line about rain",
+    "File: huge.mov · Too large",
+  ]);
+  await expect(panel.getByText("31,234 tokens · about $0.42 of work (an estimate)")).toBeVisible();
+  // Pictures with the usage and limit lines in view, on a computer and a phone.
+  for (const [name, width, height] of [
+    ["run-feed-desktop.png", 1440, 900],
+    ["run-feed-lines-phone.png", 390, 844],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    await panel.getByText(/^Claude limit:/).evaluate((el) => el.scrollIntoView({ block: "end" }));
+    await expect(panel.getByText(/of work/)).toBeInViewport();
+    await page.screenshot({ path: testInfo.outputPath(name) });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  // Not announced: only the state is.
+  await expect(panel.locator('[aria-live] li, [role="log"]')).toHaveCount(0);
+
+  // A long feed follows its end, until it is scrolled away from it.
+  const fromEnd = () => feed.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+  const many = (from: string) => runner.say(run, ...Array.from({ length: 40 }, (_, i) => `${from} ${i}`));
+  await many("Step");
+  await expect(feed.getByText("Step 39")).toBeVisible();
+  await expect.poll(fromEnd).toBeLessThan(2);
+  const body = page.locator(".zt-task-detail .zt-task-body");
+  const at = await body.evaluate((el) => el.scrollTop);
+  await feed.evaluate((el) => {
+    el.scrollTop = 0;
+    el.dispatchEvent(new Event("scroll"));
+  });
+  await many("Later");
+  await expect(rows.filter({ hasText: "Later 39" })).toHaveCount(1);
+  expect(await feed.evaluate((el) => el.scrollTop)).toBe(0);
+  expect(await body.evaluate((el) => el.scrollTop)).toBe(at);
+});
+
+test("a long feed shows the newest 50 rows, and more with Show earlier", async ({ browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+  const { page, addTask, useWorkflow, runner } = await setup(browser, APP_URL);
+  await useWorkflow();
+  const task = await addTask("e2eplan");
+  const run = await runner.claim(task.id);
+  const steps = (from: number, count: number) => runner.say(run, ...Array.from({ length: count }, (_, i) => `Step ${from + i}.`));
+  await steps(0, 60);
+  await steps(60, 60);
+  await page.goto(task.path);
+  const { panel, feed, rows, button } = onTask(page);
+  const earlier = button("Show earlier");
+  await expect(rows).toHaveCount(50);
+  await expect(rows.first()).toHaveText("Step 70.");
+
+  // Opening "Thinking" at the end stays put while more arrives.
+  await runner.send(run, [{ kind: "thinking", payload: { text: "A long thought. ".repeat(200) } }]);
+  await expect(rows.last()).toHaveText(/^Thinking/);
+  await feed.getByText("Thinking", { exact: true }).click();
+  const at = await feed.evaluate((el) => el.scrollTop);
+  await steps(120, 1);
+  await expect(rows.last()).toHaveText("Step 120.");
+  expect(await feed.evaluate((el) => el.scrollTop)).toBe(at);
+
+  // On a computer, then on a phone: the row that was first stays where it was.
+  for (const [width, height] of [
+    [1440, 900],
+    [390, 844],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.reload();
+    await expect(rows).toHaveCount(50);
+    await earlier.scrollIntoViewIfNeeded();
+    const first = panel.getByText((await rows.first().textContent())!, { exact: true });
+    const y = (await first.boundingBox())!.y;
+    await earlier.click();
+    await expect(rows).toHaveCount(100);
+    expect(Math.abs((await first.boundingBox())!.y - y), `row kept at ${width}`).toBeLessThan(2);
+    await expect(feed).toBeFocused();
+  }
+
+  await earlier.click();
+  await expect(rows).toHaveCount(122);
+  await expect(earlier).toHaveCount(0);
+  await expect(feed).toBeFocused();
+  // New rows take away none of what was opened.
+  await steps(121, 1);
+  await expect(rows).toHaveCount(123);
+  await expect(rows.first()).toHaveText("Step 0.");
+});
+
 test("a guest sees state, questions, result and files, but no buttons and no error text", async ({ browser }, testInfo) => {
   test.setTimeout(120_000);
   const { APP_URL } = testInfo.project.metadata as Record<string, string>;
@@ -259,6 +423,8 @@ test("a guest sees state, questions, result and files, but no buttons and no err
   await page.goto(task.path);
   const mine = onTask(page);
   const guest = await signedIn(browser, APP_URL, GUEST);
+  const askedFor: string[] = [];
+  guest.page.on("request", (request) => askedFor.push(new URL(request.url()).pathname));
   await guest.page.goto(task.path);
   const theirs = onTask(guest.page);
   await expect(theirs.state).toHaveText(/^(Queued|Waiting for the AI runner)$/);
@@ -268,6 +434,8 @@ test("a guest sees state, questions, result and files, but no buttons and no err
   };
 
   let run = await runner.claim(task.id);
+  await runner.send(run, [{ kind: "message", payload: { text: "A step for members" } }], { sessionId: "e2e-guest", usd: 0.1, input: 10, output: 10, cacheRead: 0, cacheWrite: 0 });
+  await expect(mine.rows).toHaveText(["A step for members"]);
   await runner.finish(run, { outcome: "needs_input", summary: "", questions: ["Which colour?"] });
   await expect(theirs.state).toHaveText("Claude has a question");
   await expect(theirs.panel.getByRole("listitem")).toHaveText(["Which colour?"]);
@@ -293,6 +461,11 @@ test("a guest sees state, questions, result and files, but no buttons and no err
   await expect(theirs.state).toHaveText("Failed");
   await expect(guest.page.getByText("Internal detail 42")).toHaveCount(0);
   await nothingToPress();
+  // No feed, usage or limit, and none of it asked for.
+  await expect(theirs.feed).toHaveCount(0);
+  await expect(theirs.panel.getByText(/A step for members|of work|Claude limit/)).toHaveCount(0);
+  expect(askedFor.filter((path) => /\/runs\/[^/]+$/.test(path)).length).toBeGreaterThan(0);
+  expect(askedFor.filter((path) => /\/runs\/[^/]+\/events$/.test(path))).toEqual([]);
 });
 
 test("the panel keeps up while a comment is being typed", async ({ browser }, testInfo) => {
@@ -311,12 +484,15 @@ test("the panel keeps up while a comment is being typed", async ({ browser }, te
   const run = await runner.claim(task.id);
   await expect(state).toHaveText("Claude is working");
   await runner.say(run, "First step");
+  await expect(panel.getByText("First step")).toBeVisible();
+  await composer.pressSequentially(" this");
   await runner.say(run, "Second step");
-  await expect(panel.getByText("Waiting for Claude to start")).toHaveCount(0);
+  await expect(panel.getByText("Second step")).toBeVisible();
+  await expect(composer).toBeFocused();
   await runner.finish(run, { outcome: "completed", summary: "Ready", files: [] });
   await expect(state).toHaveText("Needs approval");
   await expect(composer).toBeFocused();
-  await expect(composer).toHaveText("Still writing");
+  await expect(composer).toHaveText("Still writing this");
 });
 
 test("on a phone the panel's buttons are stacked, at least 44 px high", async ({ browser }, testInfo) => {
@@ -326,6 +502,17 @@ test("on a phone the panel's buttons are stacked, at least 44 px high", async ({
   await useWorkflow();
   const task = await addTask("e2eplan");
   const run = await runner.claim(task.id);
+  await runner.send(
+    run,
+    [
+      { kind: "message", payload: { text: `A long address: https://example.com/${"averylongpart".repeat(12)}` } },
+      { kind: "tool", payload: { toolId: "p1", label: "Read a file", detail: "a/".repeat(80), state: "done" } },
+      { kind: "human", payload: { text: "Keep it short" } },
+      { kind: "thinking", payload: { text: "Short it is" } },
+    ],
+    { sessionId: "e2e-phone", usd: 0.42, input: 900, output: 100, cacheRead: 0, cacheWrite: 0 },
+  );
+  await runner.say(run, ...Array.from({ length: 20 }, (_, i) => `Step ${i}`));
   await runner.finish(run, { outcome: "completed", summary: "Ready to check on a phone", files: [] });
 
   await page.setViewportSize({ width: 390, height: 844 });
@@ -345,6 +532,12 @@ test("on a phone the panel's buttons are stacked, at least 44 px high", async ({
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await panel.scrollIntoViewIfNeeded();
   await page.screenshot({ path: testInfo.outputPath("run-panel-phone.png") });
+  // The feed wraps and scrolls with the page, not in a box of its own.
+  const { feed } = onTask(page);
+  expect(await feed.evaluate((el) => [el.scrollWidth - el.clientWidth, el.scrollHeight - el.clientHeight])).toEqual([0, 0]);
+  expect((await feed.getByText("Thinking", { exact: true }).boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await feed.evaluate((el) => el.scrollIntoView({ block: "start" }));
+  await page.screenshot({ path: testInfo.outputPath("run-feed-phone.png") });
 });
 
 test("a change that would cancel Claude's work asks first, also from Convert to subtask", async ({ browser }, testInfo) => {
