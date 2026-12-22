@@ -1,5 +1,6 @@
 // Plays the AI runner through its API (lib/runner.ts), for the run panel's
-// E2E tests. One run at a time: `claim` must get the task the test made.
+// E2E tests. One run at a time, of the task the test made: a claim takes
+// whatever is queued, so `claim` ends what other tests left there.
 import { expect, type APIRequestContext } from "@playwright/test";
 import type { ClaimReply, FinishBody, RunJob, RunState } from "../../../lib/runner";
 import { RUNNER_TOKEN } from "./runner-token.mjs";
@@ -16,7 +17,11 @@ export function fakeRunner(request: APIRequestContext, base: string) {
     /** Reports how the runner is, asking for no run. */
     health: (login: boolean) => report(0, login),
     async claim(taskId: string): Promise<RunJob> {
-      const { run } = await report(1);
+      let { run } = await report(1);
+      for (let left = 0; run && run.taskId !== taskId && left < 20; left++) {
+        await this.finish(run, { outcome: "failed", code: "claude_error", message: "Left by another test.", retryable: false });
+        ({ run } = await report(1));
+      }
       expect(run?.taskId, "the claimed run's task").toBe(taskId);
       seq = run!.nextSeq;
       return run!;

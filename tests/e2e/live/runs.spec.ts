@@ -52,13 +52,14 @@ async function setup(browser: Browser, base: string) {
   const read = (await (await context.request.get(`${base}/api/w/${SLUG}/snapshot`)).json()) as { projects?: { id: string; spaceId: string }[]; snapshot?: { projects: { id: string; spaceId: string }[] } };
   const spaceId = (read.projects ?? read.snapshot!.projects).find((p) => p.id === WEBSITE)!.spaceId;
   const stamp = Date.now().toString(36).slice(-6);
-  const project = `runp${stamp}x`;
+  // Ids have exactly 10 characters (lib/ids.ts).
+  const project = `rnp${stamp}x`;
   await mutate(page, "project.create", { id: project, spaceId, folderId: null, name: `Runs ${stamp}` });
   cleanups.push(() => mutate(page, "project.delete", { id: project }));
 
   let made = 0;
   const addTask = async (status: string) => {
-    const id = `run${made++}${stamp}x`;
+    const id = `rn${made++}${stamp}x`;
     const name = `Run task ${made} ${stamp}`;
     await mutate(page, "task.create", {
       id, projectId: project, parent: "", name, status, priority: "Normal", assignee: "demo-omar", pm: "demo-omar",
@@ -193,6 +194,31 @@ test("start, cancel and retry, and what the panel says about the runner", async 
   await expect(head(panel, "In Review")).toBeVisible();
 });
 
+test("an earlier run can be looked at and left again in a stage without a run", async ({ browser }, testInfo) => {
+  test.setTimeout(90_000);
+  const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+  const { page, addTask, useWorkflow } = await setup(browser, APP_URL);
+  await useWorkflow();
+  const parent = await addTask("todo");
+  const task = await addTask("e2eplan");
+  // A subtask starts nothing: back as a task it is in an AI stage Claude hasn't worked on.
+  await mutate(page, "task.setParent", { id: task.id, parent: parent.id });
+  await mutate(page, "task.update", { id: task.id, patch: { status: "progress" } });
+  await mutate(page, "task.setParent", { id: task.id, parent: "" });
+  await page.goto(task.path);
+  const { panel, state, button } = onTask(page);
+  await expect(panel.getByText("Claude hasn't worked on this stage")).toBeVisible();
+  await button("Earlier runs").click();
+  await panel.getByRole("button", { name: /^Plan · Cancelled · / }).click();
+  await expect(head(panel, "Plan")).toBeVisible();
+  await expect(button("Start")).toHaveCount(0);
+  await button("Back to this stage").click();
+  await button("Start").click();
+  await expect(head(panel, "In Progress")).toBeVisible();
+  await expect(state).toHaveText(QUEUED);
+  await expect(button("Start")).toHaveCount(0);
+});
+
 test("two people decide at once: the second is told and sees the run as it is", async ({ browser }, testInfo) => {
   test.setTimeout(90_000);
   const { APP_URL } = testInfo.project.metadata as Record<string, string>;
@@ -208,14 +234,17 @@ test("two people decide at once: the second is told and sees the run as it is", 
   await other.page.goto(task.path);
   const second = onTask(other.page);
   await expect(second.button("Approve")).toBeVisible();
+  await second.panel.getByRole("textbox", { name: /^Changes/ }).fill("Make it blue");
 
   await page.goto(task.path);
   const first = onTask(page);
   await first.button("Stop").click();
   await expect(first.state).toHaveText("Cancelled");
 
-  await second.button("Approve").click();
+  await second.button("Request changes").click();
   await expect(second.panel.getByText("Someone else already decided")).toBeVisible();
+  // What was typed stays, to copy.
+  await expect(second.panel.getByRole("textbox", { name: "What you typed" })).toHaveValue("Make it blue");
   await expect(second.state).toHaveText("Cancelled");
   await expect(second.button("Approve")).toHaveCount(0);
 });
