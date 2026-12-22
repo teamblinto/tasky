@@ -190,9 +190,13 @@ const meSettings = defineMutation({
   run: async ({ ctx, input, tx, emit }) => {
     if (!Object.keys(input).length) throw invalid();
     if (typeof input.avatar === "string") await assertFile(tx, ctx, input.avatar, "avatar", ctx.userId);
+    const { notif, ...rest } = input;
+    const merged = sql`${schema.memberships.profile} || ${JSON.stringify(rest)}::jsonb`;
+    // `notif` merges one level deeper: a tab that doesn't know a switch can't change it.
+    const profile = notif ? sql`${merged} || jsonb_build_object('notif', coalesce(${schema.memberships.profile}->'notif', '{}'::jsonb) || ${JSON.stringify(notif)}::jsonb)` : merged;
     await tx
       .update(schema.memberships)
-      .set({ profile: sql`${schema.memberships.profile} || ${JSON.stringify(input)}::jsonb` })
+      .set({ profile })
       .where(and(eq(schema.memberships.workspaceId, ctx.workspaceId), eq(schema.memberships.userId, ctx.userId)));
     const seen = "name" in input || "title" in input || "avatar" in input;
     emit(ev("member", ctx.userId, "upd"), seen ? "workspace" : { userId: ctx.userId });

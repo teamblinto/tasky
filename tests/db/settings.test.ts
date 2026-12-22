@@ -377,6 +377,12 @@ describe.skipIf(!hasDb)("Phase 9: settings and members", () => {
       await call(GUEST, "me.settings", { time24: true });
       expect(events).toEqual([{ event: { type: "member", id: GUEST, op: "upd" }, to: { userId: GUEST } }]);
     });
+    it("a save that doesn't send a notification switch keeps it (an older tab)", async () => {
+      const older = { assign: true, mention: false, like: true, comment: true, due: true, status: false };
+      expect((await call(MEMBER, "me.settings", { notif: { ...older, approval: false } })).status).toBe(200);
+      expect((await call(MEMBER, "me.settings", { title: "Lead", notif: { ...older, mention: true } })).status).toBe(200);
+      expect((await membership(MEMBER)).profile).toMatchObject({ title: "Lead", notif: { mention: true, approval: false } });
+    });
     it("preferences merge and emit nothing", async () => {
       await call(MEMBER, "me.prefs", { prefs: { showDone: true } });
       await call(MEMBER, "me.prefs", { prefs: { mtView: "board" } });

@@ -18,6 +18,7 @@ import type { TaskContext } from "@/lib/selectors/tasks";
 import type { ShellRoute } from "@/lib/routes";
 import type { Mutation } from "@/lib/store";
 import {
+  AI_NAME,
   commentSnippet,
   describeActivity,
   detailMutation,
@@ -26,6 +27,7 @@ import {
   showsActivity,
   type ActivityIcon,
   type DetailArgs,
+  type DetailComment,
   type DetailFile,
   type DetailMutationName,
   type TaskDetail,
@@ -114,6 +116,9 @@ export function focusComposer(selector: string) {
 const DT_COMPOSER = '[data-rte="dt-comment"]';
 /** The Inbox conversation's composer (InboxView.jsx `ib-reply`, Phase 10). */
 export const IB_COMPOSER = '[data-rte="ib-reply"]';
+
+/** How Claude shows as an author: name, initials, avatar colours. */
+export const AI_PERSON = [AI_NAME, "C", "#F3F4F6", "#374151"] as const;
 
 /** A sent comment's file (TaskyModel.js:2467-2471 fileRow): images get a thumbnail. */
 const fileRow = (f: DetailFile) => {
@@ -438,6 +443,8 @@ export function detailValues(
     project: (pid: string) => server.projects.find((p) => p.id === pid)?.name || "",
   };
   const fullDate = (dt: Date) => formatDateTime(dt, prefs);
+  const startedBy = (run: DetailComment["run"]) => (run ? `Started by ${nameOf(run.startedBy)}` : "");
+  const authorOf = (c: DetailComment) => (c.run ? AI_PERSON : ctx.person(c.author));
   const comments = detail?.comments ?? [];
   const posOf = new Map(comments.map((c, i) => [c.id, i]));
   const likedByLabel = (likes: string[]) => {
@@ -448,7 +455,7 @@ export function detailValues(
   };
   const cmEdit = ui.cmEdit && ui.cmEdit.taskId === id ? ui.cmEdit : null;
   const commentRows = comments.map((c, ix) => {
-    const av = ctx.person(c.author);
+    const av = authorOf(c);
     const editing = !!cmEdit && cmEdit.cid === c.id;
     const menuOn = cm?.cid === c.id;
     const liked = c.likes.includes(me);
@@ -458,6 +465,7 @@ export function detailValues(
     return {
       id: c.id,
       who: av[0],
+      startedBy: startedBy(c.run),
       initials: av[1],
       avBg: av[2],
       avFg: av[3],
@@ -531,22 +539,22 @@ export function detailValues(
       isReply: !!c.replyTo,
       replyFound: at >= 0,
       replyGone: !!c.replyTo && at < 0,
-      replyWho: at >= 0 ? ctx.person(comments[at].author)[0] : "",
+      replyWho: at >= 0 ? authorOf(comments[at])[0] : "",
       replySnippet: at >= 0 ? commentSnippet(comments[at].html) : "",
-      replyJumpLabel: at >= 0 ? `Go to ${ctx.person(comments[at].author)[0]}'s comment` : "",
+      replyJumpLabel: at >= 0 ? `Go to ${authorOf(comments[at])[0]}'s comment` : "",
       replyJump: (e?: Ev) => {
         stop(e);
         if (at >= 0) flashComment(commentAnchorId(id, at));
       },
     };
   });
-  type FeedItem = { key: string; at: number; order: number; idx?: number; event?: { icon: ActivityIcon; actor: string; text: string; id: string; type: string; time: string; timeTooltip: string; timeISO: string | undefined } };
+  type FeedItem = { key: string; at: number; order: number; idx?: number; event?: { icon: ActivityIcon; actor: string; startedBy: string; text: string; id: string; type: string; time: string; timeTooltip: string; timeISO: string | undefined } };
   const feed: FeedItem[] = [];
   comments.forEach((c, idx) => feed.push({ key: `c:${c.id}`, idx, at: c.createdAt, order: feed.length }));
   for (const a of detail?.activity ?? []) {
     if (!showsActivity(a)) continue;
     const line = describeActivity(a, fmt);
-    if (line) feed.push({ key: `h:${a.id}`, at: a.at, order: feed.length, event: { ...line, id: a.id, type: a.type, ...relativeTime(a.at, now, fullDate) } });
+    if (line) feed.push({ key: `h:${a.id}`, at: a.at, order: feed.length, event: { ...line, startedBy: startedBy(a.run), id: a.id, type: a.type, ...relativeTime(a.at, now, fullDate) } });
   }
   feed.sort((x, y) => x.at - y.at || x.order - y.order);
   const creator = detail?.createdBy ? server.people.find((p) => p.id === detail.createdBy) : undefined;
@@ -908,7 +916,7 @@ export function detailValues(
     },
     sendBg: isRichTextEmpty(draft) && !pending.length ? "#9CC7EA" : "#0070C9",
     replying: replyAt >= 0,
-    replyWho: replyAt >= 0 ? ctx.person(comments[replyAt].author)[0] : "",
+    replyWho: replyAt >= 0 ? authorOf(comments[replyAt])[0] : "",
     replySnippet: replyAt >= 0 ? commentSnippet(comments[replyAt].html) : "",
     cancelReply,
     pendingFiles: pending.map((f) => ({

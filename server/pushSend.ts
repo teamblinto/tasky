@@ -11,6 +11,7 @@ import * as schema from "../db/schema.ts";
 import { formatDate } from "../lib/dateFormat.ts";
 import { workspaceUrl } from "../lib/routes.ts";
 import { personalOf } from "../lib/settings.ts";
+import { AI_NAME } from "../lib/taskDetail.ts";
 import { logLine } from "./log.ts";
 import { activeRoles, loadAccessData, notificationRecipient, type PlaceData, type Role } from "./policy.ts";
 import { pushKey } from "./push.ts";
@@ -96,7 +97,8 @@ function payloadOf(r: Row, w: World): PushPayload | null {
   const role = w.roles.get(r.sub.userId);
   const p = (r.note.parts ?? {}) as Record<string, string | undefined>;
   const base = { id: r.note.id, ws: r.slug, at: r.note.createdAt.getTime() };
-  const actor = w.people.get(r.note.actorId ?? "")?.name || "Someone";
+  const actor = p.ai ? AI_NAME : w.people.get(r.note.actorId ?? "")?.name || "Someone";
+  if (r.note.kind === "runner") return role ? { ...base, title: "Tasky AI", body: p.pre ?? "", url: workspaceUrl(r.slug, "/inbox") } : null;
   if (p.sprintId) {
     const name = w.sprints.get(p.sprintId);
     return role && name ? { ...base, title: name, body: `${actor} ${p.pre ?? ""}`, url: workspaceUrl(r.slug, "/sprints") } : null;

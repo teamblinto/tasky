@@ -471,6 +471,20 @@ describe.skipIf(!hasDb)("MCP", () => {
   });
 
   describe("tools", () => {
+    it("get_task names what a run made Claude, with who started it", async () => {
+      const { client } = await connect(OWNER);
+      const [t] = await db().select().from(schema.tasks).where(and(eq(schema.tasks.workspaceId, WS), isNull(schema.tasks.deletedAt))).limit(1);
+      const base = { workspaceId: WS, taskId: t.id, runId: "zzrun00001" };
+      await db().insert(schema.aiRuns).values({ id: base.runId, workspaceId: WS, projectId: t.projectId, taskId: t.id, statusId: "progress", state: "succeeded", startedBy: OWNER });
+      await db().insert(schema.comments).values({ ...base, id: "zzcomment1", html: "<p>Done</p>", text: "Done" });
+      await db().insert(schema.activity).values({ ...base, id: "zzactivity", type: "attach", to: "out.txt", at: new Date() });
+      await db().insert(schema.files).values({ id: "zzrunfile1", workspaceId: WS, key: "zzrunfile1", name: "out.txt", size: 1, mime: "text/plain", ownerType: "task", ownerId: t.id, runId: base.runId });
+      const got = await ok<{ comments: { id: string }[]; history: { change: string; to: unknown }[]; attachments: { id: string }[] }>(client, "get_task", { task_id: t.id });
+      const claude = { name: "Claude", started_by: { id: OWNER } };
+      expect(got.comments.find((c) => c.id === "zzcomment1")).toMatchObject({ author: claude });
+      expect(got.attachments.find((f) => f.id === "zzrunfile1")).toMatchObject({ added_by: claude });
+      expect(got.history.find((h) => h.to === "out.txt")).toMatchObject({ by: "Claude", started_by: expect.any(String) as string });
+    });
     it("tasks: create, subtask, update, complete, move, delete, undo, Trash", async () => {
       const { client } = await connect(OWNER);
       const s = await snapOf(OWNER);

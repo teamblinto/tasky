@@ -12,7 +12,7 @@ import type { ShellRoute } from "@/lib/routes";
 import { taskContext } from "@/lib/selectors/tasks";
 import type { Mutation } from "@/lib/store";
 import type { Snapshot } from "@/server/snapshot";
-import { flashComment, IB_COMPOSER, focusComposer, type DtVals } from "@/ui/tasks/detailValues";
+import { AI_PERSON, flashComment, IB_COMPOSER, focusComposer, type DtVals } from "@/ui/tasks/detailValues";
 import type { UiState } from "@/ui/shell/viewModel";
 
 type Ev = { stopPropagation?: () => void; preventDefault?: () => void } | undefined | null;
@@ -41,6 +41,8 @@ const BUILTIN: Record<string, { c: string; f: string; l: string }> = {
   done: { c: "#16A34A", f: "#16A34A", l: "Complete" },
 };
 const FORMER_ROW = { name: "Former member", ini: "?", bg: "#F3F4F6", fg: "#6B7280" };
+const CLAUDE = { name: AI_PERSON[0], ini: AI_PERSON[1], bg: AI_PERSON[2], fg: AI_PERSON[3] };
+const RUNNER = { name: "Tasky", ini: "T", bg: "#F3F4F6", fg: "#374151" };
 const REMINDER = { name: "Reminder", ini: "!", bg: "#FEF3C7", fg: "#92400E" };
 const FORMER_MSG = { name: "Former member", ini: "?", bg: "#DBEAFE", fg: "#1E40AF" };
 
@@ -66,7 +68,9 @@ export function inboxValues(server: Snapshot, ui: UiState, d: InboxDeps) {
   const circles: Record<string, { c: string; f: string; l: string }> = { ...BUILTIN };
   for (const s of ctx.statusList()) if (!(BUILTIN[s.id] && BUILTIN[s.id].c === s.color && BUILTIN[s.id].l === s.label)) circles[s.id] = { c: s.color, f: s.id === "done" ? s.color : "transparent", l: s.label };
   const people = new Map(server.people.map((p) => [p.id, p]));
-  const personOf = ({ who: uid, reminder }: InboxNote, fallback: typeof FORMER_ROW) => {
+  const personOf = ({ who: uid, reminder, ai, runner }: InboxNote, fallback: typeof FORMER_ROW) => {
+    if (runner) return RUNNER;
+    if (ai) return CLAUDE;
     if (reminder) return REMINDER;
     if (!uid || !people.has(uid)) return fallback;
     const [name, ini, bg, fg] = ctx.person(uid);
@@ -85,6 +89,8 @@ export function inboxValues(server: Snapshot, ui: UiState, d: InboxDeps) {
   /** Opens a conversation, marking it read (`B`, Base:12309-12318). */
   const openNote = (n: InboxNote) => {
     if (!n.read) mark([n.id], { read: true });
+    // The runner's has nothing to open.
+    if (n.runner) return;
     // A sprint has no conversation: its page opens instead.
     d.open(n.sprintId ? { page: "sprints" } : { page: "inbox", inboxId: n.id });
   };
@@ -98,14 +104,17 @@ export function inboxValues(server: Snapshot, ui: UiState, d: InboxDeps) {
     items: items.map((u, p) => {
       const h = personOf(u, FORMER_ROW);
       const task = server.tasks[u.taskId];
-      const name = (u.sprintId ? server.sprints.find((s) => s.id === u.sprintId)?.name : task?.name) ?? "Task";
+      const name = (u.sprintId ? server.sprints.find((s) => s.id === u.sprintId)?.name : u.runner ? "Tasky AI" : task?.name) ?? "Task";
       const status = task?.status ?? "todo";
-      const j = circles[status] ?? circles.todo;
+      // No task, so no status circle.
+      const j = u.runner ? { c: "transparent", f: "transparent", l: "" } : (circles[status] ?? circles.todo);
       const read = u.read;
       const cleared = u.cleared;
       return {
         id: u.id,
         task: name,
+        /** Nothing to open, so the row shows all of its text. */
+        wrap: !!u.runner,
         aria: `${name}, ${h.name} ${u.pre}${u.hl} ${u.post}`,
         who: h.name,
         initials: h.ini,
@@ -178,7 +187,7 @@ export function inboxValues(server: Snapshot, ui: UiState, d: InboxDeps) {
   });
 
   // ---- The conversation (`cv`, Base:12420-12615) ---------------------------------
-  const cur = ui.inboxId ? notes.find((n) => n.id === ui.inboxId && !n.sprintId) : undefined;
+  const cur = ui.inboxId ? notes.find((n) => n.id === ui.inboxId && !n.sprintId && !n.runner) : undefined;
   let cv: ReturnType<typeof conversation> | { open: false } = { open: false };
   function conversation(kt: (typeof notes)[number]) {
     const task = server.tasks[kt.taskId];
@@ -186,7 +195,7 @@ export function inboxValues(server: Snapshot, ui: UiState, d: InboxDeps) {
     const st = circles[task?.status ?? "todo"] ?? circles.todo;
     // Previous / Next walk the current tab's list (plus this one).
     const ids = new Set(shown.map((n) => n.id));
-    const list = notes.filter((n) => !n.sprintId && (ids.has(n.id) || n.id === kt.id));
+    const list = notes.filter((n) => !n.sprintId && !n.runner && (ids.has(n.id) || n.id === kt.id));
     const at = list.findIndex((n) => n.id === kt.id);
     const go = (n: InboxNote | undefined) => n && openNote(n);
     const th = d.threadOf(kt.taskId);
