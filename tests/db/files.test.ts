@@ -15,6 +15,7 @@ import { SEED_WORKSPACE_ID, seedToRows, type SeedFile } from "@/db/seed/mapping"
 import { ATTACHMENT_LIMIT, INLINE_IMAGE_LIMIT } from "@/lib/files";
 import type { DetailResult, TaskDetail } from "@/lib/taskDetail";
 import type { Routed } from "@/server/events";
+import { objectsOf } from "./bucketObjects";
 
 const hasDb = !!process.env.DATABASE_URL;
 const hasS3 = !!process.env.S3_ENDPOINT;
@@ -91,7 +92,7 @@ const row = async (id: string) => (await db().select().from(schema.files).where(
 /** Nothing stored: no row and no object. */
 async function nothingStored(id: string) {
   expect(await row(id)).toBeUndefined();
-  expect(await getObject(fileKey(SEED_WORKSPACE_ID, id))).toBeNull();
+  expect(await objectsOf(SEED_WORKSPACE_ID, id)).toEqual([]);
 }
 /** A stream of `total` bytes that starts like a PNG. */
 function pngStream(total: number): ReadableStream<Uint8Array> {
@@ -127,7 +128,7 @@ describe.skipIf(!hasDb || !hasS3)("Phase 7: files (SEC-19)", () => {
     const up = await upload(MEMBER, PNG, { name: "shot.png" });
     expect(up.res.status).toBe(200);
     expect(up.body).toEqual({ id: up.id });
-    expect(await row(up.id)).toMatchObject({ workspaceId: SEED_WORKSPACE_ID, key: `ws/${SEED_WORKSPACE_ID}/${up.id}`, name: "shot.png", size: PNG.length, mime: "image/png", uploadedBy: MEMBER, ownerType: "task", ownerId: DEV, inline: false });
+    expect(await row(up.id)).toMatchObject({ workspaceId: SEED_WORKSPACE_ID, key: expect.stringMatching(new RegExp(`^ws/${SEED_WORKSPACE_ID}/${up.id}-[0-9a-z]{10}$`)), name: "shot.png", size: PNG.length, mime: "image/png", uploadedBy: MEMBER, ownerType: "task", ownerId: DEV, inline: false });
     // The task's history and its live event (ids only, to the project).
     const [line] = await db().select().from(schema.activity).where(and(eq(schema.activity.taskId, DEV), eq(schema.activity.type, "attach")));
     expect(line).toMatchObject({ actorId: MEMBER, to: "shot.png" });
@@ -231,6 +232,36 @@ describe.skipIf(!hasDb || !hasS3)("Phase 7: files (SEC-19)", () => {
       expect((await upload(OWNER, PNG, { id: "Not-An-Id" })).res.status).toBe(400);
       expect((await upload(OWNER, PNG, { ownerType: "project" })).res.status).toBe(400);
     });
+    it("two uploads at once under one id: one is saved, with its own bytes", async () => {
+      const id = fid();
+      let arrived = 0;
+      let go = () => {};
+      const both = new Promise<void>((resolve) => (go = resolve));
+      /** A body that waits until both uploads are past the id check. */
+      const body = (bytes: Uint8Array) =>
+        new ReadableStream<Uint8Array>(
+          {
+            async pull(ctl) {
+              if (++arrived === 2) go();
+              await both;
+              ctl.enqueue(bytes);
+              ctl.close();
+            },
+          },
+          { highWaterMark: 0 },
+        );
+      const sent = [text("the first one"), text("and the second, which is longer")];
+      const ups = await Promise.all(sent.map((bytes) => upload(OWNER, body(bytes), { id, name: "a.txt", length: bytes.length })));
+      expect(ups.map((x) => x.res.status).sort()).toEqual([200, 409]);
+      const winner = sent[ups.findIndex((x) => x.res.status === 200)];
+      expect((await row(id)).size).toBe(winner.length);
+      const res = await download(OWNER, id);
+      expect(res.status).toBe(200);
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(winner);
+      // The other attempt took only its own object with it.
+      expect(await objectsOf(SEED_WORKSPACE_ID, id)).toEqual([(await row(id)).key]);
+    });
+
     it("an id in use is a 409 (R3)", async () => {
       const up = await upload(OWNER, PNG);
       expect((await upload(OWNER, PNG, { id: up.id })).res.status).toBe(409);
@@ -329,7 +360,7 @@ describe.skipIf(!hasDb || !hasS3)("Phase 7: files (SEC-19)", () => {
       expect(events.map((e) => e.event)).toEqual([{ type: "file", id: TEMPLATES, op: "del" }]);
       expect((await download(OWNER, a.id)).status).toBe(404);
       // The object stays until the owner is purged.
-      expect(await getObject(fileKey(SEED_WORKSPACE_ID, a.id))).not.toBeNull();
+      expect(await getObject((await row(a.id)).key)).not.toBeNull();
       expect((await call(MEMBER, "file.remove", { id: a.id })).status).toBe(404);
 
       const back = await call(OWNER, "file.restore", { batch });

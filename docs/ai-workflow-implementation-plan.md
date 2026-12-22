@@ -847,7 +847,7 @@ Every row happens in one transaction together with the listed data. "Events" are
 | S14 | `awaiting_approval` → `succeeded` | Approve | Member or above | Request `approved`, `finished_at`, then **advance** |
 | S15 | `awaiting_approval` → `queued` | Request changes, at most 5 per run | Member or above | Request `changes` with the text, `attempt` 0, `next_at` now, token cleared |
 | S16 | Any active → `canceled` | Cancel, or a path in P1-9 | Member or above; anyone for a P1-9 path | Pending request `canceled`. The lease stays until the runner confirms or it expires. When the runner says `canceled` for a run nobody cancelled: `finished_at`, lease ended, and the `error` `claude_error`, "The runner stopped this run." |
-| S17 | `failed`, `canceled` → a **new** run, `queued` | Retry | Member or above | New row that copies `session_id`, the `remote_*` columns and `usage.last`. If the last decision on the old run is an `answered` or `changes` request that Claude never got, copy it too, so the text isn't lost. Not when it was decided over 30 days ago: the purge has taken the events that would show whether Claude had it. The old runner may still be working when Retry is pressed, so the **first claim** of the new run decides again, once no other run of the task holds a lease: the text isn't sent when any run that was given this same decision saved an event after it, nor when the copy is over 30 days old by then. That claim also takes the old run's session, `remote_*` columns and `usage.last` again, as it may have reported newer ones |
+| S17 | `failed`, `canceled` → a **new** run, `queued` | Retry | Member or above | New row that copies `session_id`, the `remote_*` columns and `usage.last`. If the last decision on the old run is an `answered` or `changes` request that Claude never got, copy it too, so the text isn't lost. Not when it was decided over 30 days ago: the purge has taken the events that would show whether Claude had it. The old runner may still be working when Retry is pressed, so the **first claim** of the new run decides again, once no other run of the task holds a lease: the text isn't sent when any run that was given this same decision saved an event after it, nor when the copy is over 30 days old by then. That claim also takes the session, `remote_*` columns and `usage.last` again from the newest run before it that was claimed (retries in between never ran), as it may have reported newer ones |
 
 "Lease ended" means `lease_until` is null and `lease_token` stays, so a repeated finish is recognised. It applies to S9, S10, S12 and S13. "Token cleared" means both are null, so an old runner can't touch the run again.
 
@@ -924,7 +924,7 @@ type FinishReply = { state: RunState };
 type TaskForRun = {
   name: string; description: string; blockedReason: string; priority: string; due: string; project: string;
   links: { url: string; title: string }[];
-  comments: { author: string; at: string; text: string }[];        // newest 100
+  comments: { author: string; at: string; text: string; guest?: true }[];   // newest 100; guest: a guest wrote it
   subtasks: { name: string; status: string }[];
   earlier: { stage: string; at: string; summary: string; feedback: string[] }[];
   files: { id: string; name: string; size: number; type: string }[];
@@ -963,7 +963,7 @@ The runner removes secrets first and cuts texts after that. A token cut in half 
 - Events: `(run_id, seq)` with `on conflict do nothing`.
 - Finish: after S9, S10, S12 and S13 the same token gets the run's current state and changes nothing. After S6 and S7 the token is gone, so a repeat gets 409. For the runner, 409 on a finish means there is nothing more to do.
 - A finish or events for a run that was only requeued (S8) are accepted, so work isn't thrown away after a network drop.
-- Files: the id is chosen by the runner. 409 `id_conflict` means the file is already saved, and the runner treats it as success.
+- Files: the id is chosen by the runner. 409 `id_conflict` means the file is already saved, and the runner treats it as success. A repeat that fails leaves the saved file alone.
 - Claim: if the reply is lost, the run's lease expires and it is requeued. That costs one attempt.
 
 **Leases.** 60 seconds. The runner calls `events` at least every 5 seconds, so a cancel is noticed quickly. An expired lease that nobody has requeued can still be renewed with its token (C9).
@@ -1150,11 +1150,11 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 
 **Changes**
 
-- `runForLease(request, runId)`: `requireRunner`, then the lease token must match and `lease_until` must not be null. The task and files calls use it.
-- `loadTaskForRun(runId): Promise<TaskForRun>`: descriptions and comments as plain text (`richTextToPlain`), author names but never emails. `earlier` lists the task's finished runs with their summary and the texts of `changes` requests.
+- `runForLease(request, runId)`: `requireRunner`, then the lease token must match, `lease_until` must not be null and the run must be `running` (a cancelled run keeps its lease, S16, but reads and saves nothing): 409 `lease_lost`. A deleted task or workspace gives 404. An expired lease that the requeue job hasn't taken still counts (C9). The task and files calls use it, and a saved file checks it again in the transaction that adds its row.
+- `loadTaskForRun(runId): Promise<TaskForRun>`: descriptions and comments as plain text that keeps the structure (`runText`, `server/runText.ts`: a line for each block, `- ` before bullet and checklist items and `1. `, `2. ` before numbered ones, indented when nested, `[x]` or `[ ]` for checklist items, code in backticks, and a link's address after a label that says something else), author names but never emails. A guest's comment has `guest: true`. `earlier` lists the task's finished runs with their summary and the texts of `changes` requests. An author who left is "Former member", and one whose name is an address is "Someone". `files` lists what `GET files` serves: a picture in a text (inline, or a description's) only while the description or a live comment refers to it.
 - `GET files`: the file must belong to the task (`owner_type` `task`), to one of its live comments, or to its description. Otherwise 404. Use the same headers as `handleDownload`; move the shared part into a helper rather than copying it.
 - `POST files`: give `storeUpload` a fifth parameter `opts?: { runId: string }`. With it, only `ctx.workspaceId` is read, so change the type of `ctx` to allow that. Then: owner is always the run's task, `canFile` is skipped, `uploaded_by` is null, `run_id` is set, and the history line has no actor and the `run_id`. All type, name and size rules stay.
-- At most 50 files per run, else 409 `too_many_files`.
+- At most 50 files per run, else 409 `too_many_files`. Removed files count. The run's row is held while they are counted, so files that come at once can't pass the limit.
 
 **T3 Code to reuse:** none.
 **Tests:** DB with the bucket: another task's file gives 404; a deleted comment's file gives 404; a finished run gives 409; `.html` gives 415; the same id twice gives 409 and one file; the file shows on the task with `run`; uploads by people work as before (`files.test.ts`).

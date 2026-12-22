@@ -124,8 +124,8 @@ export type TaskForRun = {
   due: string;
   project: string;
   links: { url: string; title: string }[];
-  /** The newest 100. */
-  comments: { author: string; at: string; text: string }[];
+  /** The newest 100. `guest`: written by a guest of the workspace. */
+  comments: { author: string; at: string; text: string; guest?: true }[];
   subtasks: { name: string; status: string }[];
   earlier: { stage: string; at: string; summary: string; feedback: string[] }[];
   files: { id: string; name: string; size: number; type: string }[];

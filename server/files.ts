@@ -2,8 +2,12 @@
 // S3-compatible bucket (R2 in production, MinIO in dev and CI) reached only
 // through S3_* and aws4fetch. Uploads and downloads stream through the
 // server; the bucket is never public and the client never supplies a URL.
-// Keys are `ws/<workspaceId>/<fileId>`. Logs carry the file id and size only.
-import { and, eq, isNull } from "drizzle-orm";
+// Each upload attempt has its own object key, `ws/<workspaceId>/<fileId>-<random>`
+// (older rows: without the random part), saved on the row: read the row's,
+// never build one. Logs carry the file id and size only.
+// The AI runner reads and saves a run's files here too, with its own token and
+// the run's lease instead of a session (server/runs.ts says which files).
+import { and, count, eq, isNull, ne } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { createId, ID_PATTERN } from "../lib/ids.ts";
@@ -25,6 +29,8 @@ import { publish, type AppEvent, type Route, type Routed } from "./events.ts";
 import { logLine } from "./log.ts";
 import { appOrigin, defineMutation, type Tx } from "./mutation.ts";
 import { canFile, HttpError, loadAccessData, membershipFor, type FileOwner, type MemberCtx } from "./policy.ts";
+import { failed } from "./runnerRoute.ts";
+import { filesOfTask, holdRun, runForLease, type HeldRun } from "./runs.ts";
 import { loadTaskDetail } from "./taskDetail.ts";
 
 type Db = Pick<ReturnType<typeof getDb>, "select">;
@@ -174,6 +180,9 @@ function counted(head: Uint8Array, done: boolean, reader: ReadableStreamDefaultR
 // POST /api/w/:ws/files?ownerType=&ownerId=&id=&name=[&inline=1]
 // ---------------------------------------------------------------------------
 
+/** How many files one AI run may save. */
+const MAX_RUN_FILES = 50;
+
 export type Upload = { ownerType: OwnerType; ownerId: string; id: string; name: string; inline: boolean; size: number; body: ReadableStream<Uint8Array> };
 
 /**
@@ -182,10 +191,21 @@ export type Upload = { ownerType: OwnerType; ownerId: string; id: string; name: 
  * its size against the limit. On any failure nothing is stored. `inTx` runs
  * in the transaction that adds the file's row. Emits: file new (the task's
  * id) to the task's project, for a task's attachments.
+ *
+ * With `opts.run`, an AI run saves an output: it is an attachment of the run's
+ * task whatever `u` says, made by no person, so no role is asked. Instead the
+ * run's lease must still hold when the row is added, and the run may save
+ * `MAX_RUN_FILES` files. Type, name and size rules are the same.
  */
-export async function storeUpload(ctx: MemberCtx, u: Upload, tab: string | null, inTx?: (tx: Tx) => Promise<void>): Promise<void> {
+export async function storeUpload(ctx: MemberCtx, u: Upload, tab: string | null, inTx?: (tx: Tx) => Promise<void>): Promise<void>;
+export async function storeUpload(ctx: Pick<MemberCtx, "workspaceId">, u: Upload, tab: string | null, inTx: undefined, opts: { run: HeldRun }): Promise<void>;
+export async function storeUpload(ctx: Pick<MemberCtx, "workspaceId">, u: Upload, tab: string | null, inTx?: (tx: Tx) => Promise<void>, opts?: { run: HeldRun }): Promise<void> {
   if (!storage()) throw new HttpError(503, "storage_unavailable");
-  const { ownerType, ownerId, id, inline } = u;
+  const run = opts?.run;
+  // Null for a run's file; the overloads give everyone else a whole MemberCtx.
+  const person = run ? null : (ctx as MemberCtx);
+  const { ownerType, ownerId, inline } = run ? { ownerType: "task" as const, ownerId: run.taskId, inline: false } : u;
+  const { id } = u;
   const name = cleanFileName(u.name);
   if (!OWNER_TYPES.includes(ownerType) || !OWNER_ID.test(ownerId) || !ID_PATTERN.test(id)) throw new HttpError(400, "invalid");
   if (blockedName(name)) throw new HttpError(415, "type_not_allowed");
@@ -194,7 +214,7 @@ export async function storeUpload(ctx: MemberCtx, u: Upload, tab: string | null,
   const owner = await resolveOwner(db, ctx.workspaceId, ownerType, ownerId);
   if (!owner) throw new HttpError(404, "not_found");
   const data = await loadAccessData(ctx.workspaceId);
-  if (!canFile({ role: ctx.role, userId: ctx.userId }, "write", owner, data)) throw new HttpError(403, "forbidden");
+  if (person && !canFile({ role: person.role, userId: person.userId }, "write", owner, data)) throw new HttpError(403, "forbidden");
 
   const { limit, imagesOnly } = uploadRule(ownerType, inline);
   if (!Number.isSafeInteger(u.size) || u.size < 0) throw new HttpError(411, "length_required");
@@ -202,6 +222,12 @@ export async function storeUpload(ctx: MemberCtx, u: Upload, tab: string | null,
   if (!u.size) throw new HttpError(400, "empty");
   const [taken] = await db.select({ id: schema.files.id }).from(schema.files).where(eq(schema.files.id, id));
   if (taken) throw new HttpError(409, "id_conflict");
+  // Not counting this id: a repeat of a file that is being saved meets it, and is told so.
+  const checkRoom = async (from: Db) => {
+    if (run && (await from.select({ n: count() }).from(schema.files).where(and(eq(schema.files.runId, run.id), ne(schema.files.id, id))))[0].n >= MAX_RUN_FILES) throw new HttpError(409, "too_many_files");
+  };
+  // Before the body is read and stored; counted again, with the run held, when the row is added.
+  await checkRoom(db);
 
   const { head, done, rest } = await readHead(u.body);
   const mime = sniff(head, done, imagesOnly);
@@ -209,33 +235,51 @@ export async function storeUpload(ctx: MemberCtx, u: Upload, tab: string | null,
     await rest.cancel().catch(() => undefined);
     throw new HttpError(415, "type_not_allowed");
   }
-  const key = fileKey(ctx.workspaceId, id);
+  // Its own key: of two attempts under one id, the one that fails removes only what it stored.
+  const key = fileKey(ctx.workspaceId, `${id}-${createId()}`);
+  const drop = () => deleteObject(key).catch(() => undefined);
   let tooLarge = false;
   try {
     await putObject(key, counted(head, done, rest, Math.min(u.size, limit), () => (tooLarge = true)), u.size, mime);
   } catch {
-    await deleteObject(key).catch(() => undefined);
+    await drop();
     throw tooLarge ? new HttpError(413, "too_large") : new HttpError(400, "upload_failed");
   }
 
   const taskId = owner.type === "pending" || inline ? null : await taskOfOwner(db, ownerType, ownerId);
   try {
     await db.transaction(async (tx) => {
-      await tx.insert(schema.files).values({ id, workspaceId: ctx.workspaceId, key, name, size: u.size, mime, uploadedBy: ctx.userId, ownerType, ownerId, inline });
+      if (run) {
+        // The run is held from here on, so files that come at once are counted one after another.
+        await holdRun(tx, run);
+        await checkRoom(tx);
+      }
+      const by = person?.userId ?? null;
+      await tx.insert(schema.files).values({ id, workspaceId: ctx.workspaceId, key, name, size: u.size, mime, uploadedBy: by, ownerType, ownerId, inline, runId: run?.id });
       // "attached <name>" in the task's history (feature-inventory §2.10).
       if (owner.type === "task") {
-        await tx.insert(schema.activity).values({ id: createId(), workspaceId: ctx.workspaceId, taskId: ownerId, actorId: ctx.userId, type: "attach", to: name, at: new Date() });
+        await tx.insert(schema.activity).values({ id: createId(), workspaceId: ctx.workspaceId, taskId: ownerId, actorId: by, type: "attach", to: name, at: new Date(), runId: run?.id });
       }
       await inTx?.(tx);
     });
   } catch (error) {
-    await deleteObject(key).catch(() => undefined);
+    await drop();
     throw (error as { cause?: { code?: string } })?.cause?.code === "23505" ? new HttpError(409, "id_conflict") : error;
   }
   if (taskId && "projectId" in owner) {
     const events: Routed[] = [{ event: { type: "file", id: taskId, op: "new" }, to: { places: [{ type: "project", id: owner.projectId as string }] } }];
     publish(ctx.workspaceId, events, tab);
   }
+}
+
+/** The file an upload request carries. `declared` is its Content-Length, NaN without one. */
+function uploaded(request: Request): Pick<Upload, "id" | "name" | "size" | "body"> & { declared: number } {
+  const q = new URL(request.url).searchParams;
+  const length = request.headers.get("content-length");
+  const declared = length ? Number(length) : NaN;
+  // No body at all is an empty file, refused as such.
+  const body = request.body ?? new ReadableStream<Uint8Array>({ start: (c) => c.close() });
+  return { id: q.get("id") ?? "", name: q.get("name") ?? "", size: request.body || !declared ? declared : 0, body, declared };
 }
 
 /** An upload from the app: session, exact Origin, membership, a declared length, then storeUpload. */
@@ -253,12 +297,9 @@ export async function handleUpload(request: Request, slug: string): Promise<Resp
     if (!ctx) throw new HttpError(403, "forbidden");
 
     const q = new URL(request.url).searchParams;
-    id = q.get("id") ?? "";
-    const length = request.headers.get("content-length");
-    const declared = length ? Number(length) : NaN;
-    // No body at all is an empty file, refused as such.
-    const body = request.body ?? new ReadableStream<Uint8Array>({ start: (c) => c.close() });
-    const upload: Upload = { ownerType: q.get("ownerType") as OwnerType, ownerId: q.get("ownerId") ?? "", id, name: q.get("name") ?? "", inline: q.get("inline") === "1", size: request.body || !declared ? declared : 0, body };
+    const { declared, ...file } = uploaded(request);
+    id = file.id;
+    const upload: Upload = { ...file, ownerType: q.get("ownerType") as OwnerType, ownerId: q.get("ownerId") ?? "", inline: q.get("inline") === "1" };
     if (Number.isSafeInteger(declared)) size = declared;
     await storeUpload(ctx, upload, request.headers.get("x-tab-id"));
     status = 200;
@@ -303,24 +344,74 @@ export async function handleDownload(request: Request, id: string): Promise<Resp
   try {
     const user = await getSessionUser(request.headers);
     if (!user) throw new HttpError(401, "unauthenticated");
-    const file = await readableFile(user.id, id);
-
-    const object = await getObject(file.key, request.headers.get("if-none-match"));
-    if (!object) throw new HttpError(404, "not_found");
-    const etag = object.headers.get("etag");
-    const inline = INLINE_TYPES.has(file.mime);
-    const headers: Record<string, string> = {
-      ...SAFE,
-      "content-type": file.mime === "text/plain" ? "text/plain; charset=utf-8" : inline || SERVED_TYPES.has(file.mime) ? file.mime : "application/octet-stream",
-      "content-disposition": contentDisposition(file.name, inline),
-      // Opened on its own, the file runs nothing.
-      "content-security-policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox",
-      ...(etag ? { etag } : {}),
-    };
-    if (object.status === 304) return new Response(null, { status: 304, headers });
-    return new Response(object.body, { status: 200, headers: { ...headers, "content-length": String(file.size) } });
+    return await serveFile(request, await readableFile(user.id, id));
   } catch (error) {
     return fail(error);
+  }
+}
+
+/** The file's bytes, for whoever was found to be allowed to read it. */
+async function serveFile(request: Request, file: FileRow): Promise<Response> {
+  const object = await getObject(file.key, request.headers.get("if-none-match"));
+  if (!object) throw new HttpError(404, "not_found");
+  const etag = object.headers.get("etag");
+  const inline = INLINE_TYPES.has(file.mime);
+  const headers: Record<string, string> = {
+    ...SAFE,
+    "content-type": file.mime === "text/plain" ? "text/plain; charset=utf-8" : inline || SERVED_TYPES.has(file.mime) ? file.mime : "application/octet-stream",
+    "content-disposition": contentDisposition(file.name, inline),
+    // Opened on its own, the file runs nothing.
+    "content-security-policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox",
+    ...(etag ? { etag } : {}),
+  };
+  if (object.status === 304) return new Response(null, { status: 304, headers });
+  return new Response(object.body, { status: 200, headers: { ...headers, "content-length": String(file.size) } });
+}
+
+// ---------------------------------------------------------------------------
+// GET and POST /api/runner/runs/:id/files
+// ---------------------------------------------------------------------------
+
+/** One file of the run's task, with the headers of a download. 404 for any other. */
+export async function handleRunDownload(request: Request, runId: string): Promise<Response> {
+  const started = Date.now();
+  try {
+    const run = await runForLease(request, runId);
+    if (!storage()) throw new HttpError(503, "storage_unavailable");
+    const id = new URL(request.url).searchParams.get("id") ?? "";
+    const [file] = ID_PATTERN.test(id) ? await getDb().select().from(schema.files).where(and(eq(schema.files.id, id), filesOfTask(run))) : [];
+    if (!file) throw new HttpError(404, "not_found");
+    return await serveFile(request, file);
+  } catch (error) {
+    return failed(error, "run file", started, { run: runId });
+  }
+}
+
+/** An output of a run: the runner chose its id, the raw body is the file. */
+export async function handleRunUpload(request: Request, runId: string): Promise<Response> {
+  const started = Date.now();
+  let status = 500;
+  let size = 0;
+  let id = "";
+  // Logged only from here: before that, the id in the address is anyone's text.
+  let held: { run?: string } = {};
+  try {
+    const run = await runForLease(request, runId);
+    held = { run: run.id };
+    const { declared, ...file } = uploaded(request);
+    id = file.id;
+    if (Number.isSafeInteger(declared)) size = declared;
+    await storeUpload(run, { ...file, ownerType: "task", ownerId: run.taskId, inline: false }, null, undefined, { run });
+    status = 201;
+    return Response.json({ id }, { status, headers: SAFE });
+  } catch (error) {
+    // Don't leave the runner's body half-read.
+    await request.body?.cancel().catch(() => undefined);
+    const response = failed(error, "run upload", started, held);
+    status = response.status;
+    return response;
+  } finally {
+    logLine({ level: "info", msg: "run file upload", ...held, id, size, status, ms: Date.now() - started });
   }
 }
 

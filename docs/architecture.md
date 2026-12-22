@@ -664,7 +664,7 @@ Requirements: [security.md §4](security.md#4-authentication-with-better-auth). 
 
 Requirements: [security.md §8.7](security.md#87-file-uploads).
 
-- **Bucket:** a private R2 bucket. Keys are `ws/<workspaceId>/<fileId>`. No public URLs. The client never supplies a URL.
+- **Bucket:** a private R2 bucket. Each upload attempt has its own object key, `ws/<workspaceId>/<fileId>-<random>`, saved in `files.key`; reads and purges use the row's key (older and seeded rows have no random part). No public URLs. The client never supplies a URL.
 - **Upload:** `POST /api/w/:ws/files?ownerType=&ownerId=` with the raw body, streamed through the server to the bucket.
   - The policy checks that the user can edit the owner (task, comment, note, task description, logo or avatar).
   - The server sniffs the magic bytes against a type allowlist and enforces the size limit while streaming.
@@ -725,6 +725,8 @@ While it works, the runner calls `POST /api/runner/runs/:id/events` at least eve
 3. tells the task's current project after the commit, with ids only: `run` when something is new, `task` when the card changes.
 4. answers `cancel: true` when the run was cancelled meanwhile, or given up at its third lost lease.
 
+To do the work, the runner reads `GET /api/runner/runs/:id/task` and `GET .../files?id=`, and saves outputs with `POST .../files`. All three need the lease of a running run and reach that run's task only ([security.md §8.15](security.md#815-ai-runs)).
+
 When a run ends, the runner calls `POST /api/runner/runs/:id/finish` (`finishRun`). One transaction saves everything that follows:
 - **done:** the result, a comment by Claude, and the task moves to its next stage, where the next run starts for the same person (`advance`). It waits for approval instead when the stage asks for it, or when that person is a guest, left, or can't open the project any more.
 - **a question:** the questions as a request and a comment.
@@ -733,7 +735,7 @@ When a run ends, the runner calls `POST /api/runner/runs/:id/finish` (`finishRun
 
 The same finish again gets the run's state and changes nothing. A run that went back to the queue has no lease any more, so there a repeat gets 409.
 
-Lock order for everything that touches runs: places, workspace, workflow, tasks by `seq`, runs (`server/runState.ts`). The claim and `run-requeue` lock with `SKIP LOCKED`, so they never wait for another change. Saving events waits for its run while it holds nothing else. Finishing takes the whole order from the workspace on. While a project's workflow is being saved, its runs are passed over until the next call.
+Lock order for everything that touches runs: places, workspace, workflow, tasks by `seq`, runs (`server/runState.ts`). Saving a run's file takes the workspace, the task and the run. The claim and `run-requeue` lock with `SKIP LOCKED`, so they never wait for another change. Saving events waits for its run while it holds nothing else. Finishing takes the whole order from the workspace on. While a project's workflow is being saved, its runs are passed over until the next call.
 
 ---
 
