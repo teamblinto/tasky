@@ -13,7 +13,6 @@
 # Deploys keep the data (named volumes), back the database up before migrating, and never seed it.
 # A production deploy is a `production` environment with its own values (and
 # required reviewers), plus a trigger change below.
-# It doesn't wait for CI (ci.yml): a red check doesn't block a test deploy.
 name: Deploy
 
 on:
@@ -33,6 +32,11 @@ env:
   IMAGE: ghcr.io/${{ github.repository }}
 
 jobs:
+  # A failed or cancelled CI run skips the deploy job (it `needs` this one).
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
   build:
     name: Build and push image
     runs-on: ubuntu-24.04
@@ -65,7 +69,7 @@ jobs:
 
   deploy:
     name: Deploy (${{ inputs.environment || 'test' }})
-    needs: build
+    needs: [ci, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment:

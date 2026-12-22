@@ -389,9 +389,9 @@ Prepare `~/trial/work/me/note.txt`, `~/trial/work/other/secret.txt`, `~/runner/.
 
 **Changes**
 
-- `ci.yml`: replace the `push` trigger with `workflow_call:` and keep `pull_request:`. Leaving `push` in would start two CI runs in the same concurrency group (`ci-${{ github.ref }}`), and one would cancel the other. Update the file's first comment.
+- `ci.yml`: replace the `push` trigger with `workflow_call:` and keep `pull_request:`. Leaving `push` in would start two CI runs in the same concurrency group (`ci-${{ github.ref }}`), and one would hold up or cancel the other. Set `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`, so a run on `main` that may be deploying is never cancelled. Update the file's first comment.
 - `deploy.yml`: add a job `ci` with `uses: ./.github/workflows/ci.yml`, and change the deploy job to `needs: [ci, build]`. Remove the comment "It doesn't wait for CI".
-- `docs/deploy.md`: replace the matching sentence. Add that a newer push cancels the older push's CI, so only the newest version deploys.
+- `docs/deploy.md`: replace the matching sentence. Add that runs on `main` don't cancel a started one, only the newest waits, the newest push deploys last, and re-running an old run can roll the site back.
 
 **T3 Code to reuse:** none.
 **Tests:** on a branch, add a failing unit test and start the workflow with **Run workflow** on that branch. Expect `ci` to fail and `deploy` to be skipped. Remove the test. No automated test.
