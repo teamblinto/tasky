@@ -114,3 +114,32 @@ describe("who wrote it: Claude for a run", () => {
     expect(lines).toEqual([["Claude", "Started by Omar"], ["", ""], ["Former member", ""]]);
   });
 });
+
+describe("the arrow in a project with a workflow", () => {
+  const label = (enabled: boolean) => {
+    const server = {
+      me: { id: "me", name: "Omar" },
+      membership: { role: "owner" },
+      workspace: { id: "w" },
+      people: [],
+      projects: [{ id: "p1", workflow: { enabled, stages: { blocked: "off_path" } } }],
+      spaces: [],
+      folders: [],
+      sprints: [],
+      projectMembers: {},
+      settings: { depts: [], work: {}, subtaskLevels: 3 },
+      time: { entries: {} },
+      tasks: { t1: { id: "t1", name: "Task", status: "review", priority: "Normal", projectId: "p1", parent: "", assignee: "", pm: "", dept: "", due: "", start: "", time: "", startTime: "", estimate: {}, repeat: null } },
+      details: {},
+    } as unknown as Snapshot;
+    const ui = { detailId: "t1", page: "inbox", menu: null, cDrafts: {}, cFiles: {}, cNext: {}, cReply: null, cmEdit: null, subNew: { assignee: "", priority: "Normal", due: "" }, subDraft: "", textDrafts: {} };
+    const deps = { getUi: () => ui, getServer: () => server, today: "2026-12-22", drafts: { value: (_t: string, _f: string, saved: string) => saved } };
+    const helpers = { openField: () => () => {}, openDate: () => () => {}, linkForm: () => ({}), linkRow: () => ({}) };
+    const { dt } = detailValues(server, ui as never, deps as never, taskContext(server, "2026-12-22"), helpers as never);
+    return dt.open ? dt.nextLabel : "closed";
+  };
+  it("skips what is off the path only while the workflow is on", () => {
+    expect(label(true)).toBe("Move to Complete");
+    expect(label(false)).toBe("Move to Blocked");
+  });
+});

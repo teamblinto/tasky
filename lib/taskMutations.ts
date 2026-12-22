@@ -258,6 +258,7 @@ export const TASK_APPLY: { [N in TaskMutationName]: (s: S, a: TaskArgs<N>) => S 
     for (const id of subtreeIds(s.tasks, a.id)) {
       const x = tasks[id];
       tasks[id] = { ...x, projectId: a.projectId, parent: id === a.id ? "" : x.parent, status: statusForPlacement(x.status, list) };
+      delete tasks[id].run; // a move cancels the run
     }
     return { ...s, tasks, projectStats: recount(s, tasks) };
   },
@@ -299,6 +300,7 @@ export const TASK_APPLY: { [N in TaskMutationName]: (s: S, a: TaskArgs<N>) => S 
     for (const t of Object.values(next.tasks)) {
       if (!projectStatuses(places, t.projectId).some((x) => x.id === t.status)) {
         tasks[t.id] = { ...t, status: "todo" };
+        delete tasks[t.id].run;
         changed = true;
       }
     }

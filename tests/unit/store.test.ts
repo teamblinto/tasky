@@ -3,7 +3,7 @@
 // R3 id conflict (409 → regenerate the id, retry once).
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { httpTransport, Store, type Mutation, type SendResult, type Transport } from "@/lib/store";
-import { applyTaskPatch } from "@/lib/taskMutations";
+import { applyTaskPatch, TASK_APPLY } from "@/lib/taskMutations";
 
 type S = { names: Record<string, string> };
 type Call = { name: string; args: Record<string, unknown>; resolve: (r: SendResult) => void };
@@ -391,5 +391,12 @@ describe("a task's run state", () => {
     expect(patch({ name: "B" }).run).toEqual(run);
     expect(patch({ status: "todo" }).run).toEqual(run);
     expect(patch({ status: "nope" }).run).toEqual(run);
+  });
+  it("goes when the task moves project, or its status is deleted", () => {
+    const moved = TASK_APPLY["task.move"](s, { id: "t1", projectId: "p2" } as never).tasks.t1;
+    expect("run" in moved).toBe(false);
+    const gone = TASK_APPLY["statuses.set"]({ ...s, tasks: { t1: { ...s.tasks.t1, status: "gone" } }, projects: [{ id: "p1", statuses: null }] } as unknown as S, { placeType: "project", placeId: "p1", statuses: null } as never).tasks.t1;
+    expect(gone.status).toBe("todo");
+    expect("run" in gone).toBe(false);
   });
 });

@@ -119,7 +119,7 @@ export const TASK_COLUMNS = {
   completedAt: schema.tasks.completedAt,
   pmEstimate: schema.tasks.pmEstimate,
   pmEstimateDays: schema.tasks.pmEstimateDays,
-  run: sql<TaskRun | null>`(select case when r.state <> 'succeeded' then jsonb_build_object('id', r.id, 'state', r.state, 'wait', r.wait_reason, 'until', case when r.wait_reason is not null then r.next_at end) end from ${schema.aiRuns} r where r.task_id = ${schema.tasks}.id and r.status_id = ${schema.tasks}.status order by r.created_at desc limit 1)`,
+  run: sql<TaskRun | null>`(select case when r.state <> 'succeeded' then jsonb_build_object('id', r.id, 'state', r.state, 'wait', case when r.state = 'queued' then r.wait_reason end, 'until', case when r.state = 'queued' and r.wait_reason is not null then r.next_at end) end from ${schema.aiRuns} r where r.task_id = ${schema.tasks}.id and r.status_id = ${schema.tasks}.status order by r.created_at desc limit 1)`,
 };
 
 /** Live tasks of `projectIds` (optionally only `ids`), keyed by id. The caller passes visible projects only. */

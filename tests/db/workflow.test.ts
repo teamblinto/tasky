@@ -431,6 +431,9 @@ describe.skipIf(!hasDb)("workflow.save and the workflow read", () => {
     expect(await run()).toEqual({ id: queued, state: "queued", wait: "retry", until: at(30).toISOString() });
     const byIds = await get<{ tasks: Snapshot["tasks"] }>(OWNER, tasksRoute, `tasks?ids=${PLAN}`);
     expect(byIds.body.tasks[PLAN].run?.id).toBe(queued);
+    // Cancelling leaves wait_reason on the row; only a queued run is waiting.
+    await db().update(schema.aiRuns).set({ state: "canceled" }).where(eq(schema.aiRuns.id, queued));
+    expect(await run()).toEqual({ id: queued, state: "canceled", wait: null, until: null });
     await db().update(schema.aiRuns).set({ state: "running", waitReason: null }).where(eq(schema.aiRuns.id, queued));
     expect(await run()).toEqual({ id: queued, state: "running", wait: null, until: null });
     await db().update(schema.aiRuns).set({ state: "succeeded" }).where(eq(schema.aiRuns.id, queued));
