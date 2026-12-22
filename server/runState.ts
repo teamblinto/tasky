@@ -26,6 +26,10 @@ const g = schema.workflowStages;
  * Keeps a project's workflow, and its workspace, as they are until commit.
  * For a change that may start a run: call it before anything is read, so the
  * change sees what was committed while it waited.
+ *
+ * It locks the workflow before the workspace, the reverse of the order above.
+ * That is harmless while nobody who holds the workspace `for update` (deleting
+ * it, settings saves) waits for a workflow.
  */
 export async function holdWorkflow(tx: Tx, workspaceId: string, projectId: string | SQL): Promise<void> {
   if (!runnerConfigured()) return;

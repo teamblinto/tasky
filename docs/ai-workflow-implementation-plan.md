@@ -695,15 +695,17 @@ The whole request must stay under the 256 KB body limit in `server/mutation.ts`;
 ```ts
 /** Cancels matching active runs and their pending requests. Emits task upd. Returns the cancelled runs. */
 export async function cancelRuns(tx: Tx, emit: Emit, where: SQL | undefined): Promise<{ id: string; taskId: string }[]>;
-/** Call after a task's status, project or parent was written, with the task row locked. Cancels the run of the stage it left, then starts one when the task just entered an AI stage. */
 /** Before anything else in a change that may start a run (P2-4 and P2-5 too): keeps the project's workflow as it is until commit. */
 export async function holdWorkflow(tx: Tx, workspaceId: string, projectId: string | SQL): Promise<void>;
+/** Before a change takes a run, unless the change already holds the workspace: keeps it from being deleted until commit. */
+export async function holdWorkspace(tx: Tx, workspaceId: string): Promise<void>;
 /** In a change that takes stages away, after writing place rows and before locking tasks: waits for whoever holds the workflows. */
 export async function lockWorkflows(tx: Tx, workspaceId: string, projectIds: string[]): Promise<void>;
+/** Call after a task's status, project or parent was written, with the task row locked. Cancels the run of the stage it left, then starts one when the task just entered an AI stage. */
 export async function runsAfterStatus(tx: Tx, emit: Emit, p: { workspaceId: string; before: Task | null; after: Task; by: { userId: string; role: Role }; start: boolean }): Promise<void>;
 ```
 
-- **Lock order everywhere:** the place rows the change writes (space, folder, project), then the workspace row (`for key share`), then the `project_workflows` row (`for key share` to start a run, `for update` to change stages), then task rows in `seq` order, then run rows, both `for no key update`.
+- **Lock order everywhere:** the place rows the change writes (space, folder, project), then the workspace row (`for key share`, `holdWorkspace`), then the `project_workflows` row (`for key share` to start a run, `for update` to change stages), then task rows in `seq` order, then run rows, both `for no key update`. `holdWorkflow` takes the workflow before the workspace, which is harmless while nobody who holds the workspace `for update` waits for a workflow. P2-5's `run.cancel` must call `holdWorkspace` first, because its audit row needs the workspace after the run is locked.
 - `remapStatuses` and `deleteProjects` get an `emit` parameter. Pass it at their five calls (`server/places.ts` 220, 276, 309, 376, 413).
 - `cancelRuns` sets `state = 'canceled'`, `finished_at = now()`, and leaves `lease_token` and `lease_until`, so the runner can still stop its process and no other run starts in that folder. Pending requests become `canceled`.
 - "Entered" means `before` is null, or its status, project or parent differs from `after`. A run starts only if `start` is true, the workflow is on, the stage's mode is `ai`, `after.parent === ""` and `runnerConfigured()` is true. Insert with `on conflict do nothing`.
