@@ -549,6 +549,7 @@ Cross-Origin-Opener-Policy: same-origin
 
 ### 8.9 Secrets
 - Kept in the host's secret store as env vars: `BETTER_AUTH_SECRET`, the Google client secret, DB URL, bucket keys, and the HRMS key.
+- `RUNNER_TOKEN_HASH` holds only hashes of the AI runner's token (§8.15). The token itself is kept on the runner.
 - Nothing goes in the repo or the image.
 - Separate values per environment.
 - Rotate when a developer with access leaves. Rotating `BETTER_AUTH_SECRET` signs everyone out, which is acceptable.
@@ -594,6 +595,14 @@ How it works: [mcp.md](mcp.md). The caller is a language model that can be misle
 - **Limits.** 120 calls a minute per person and app; 5 MB per request; 400,000 characters per answer.
 - **Audit.** Each change writes a row with `via = 'mcp'`, the tool and the app, never the content.
 - **Prompt injection** can't be ruled out: text in a task may tell the model to do something. What limits it: the person's own permissions, view-only connections, tools marked read-only or destructive so the app can ask first, Trash and undo for most deletes, and nothing that hands out a token, exports or deletes a workspace.
+
+### 8.15 AI runs
+The plan: [ai-workflow-implementation-plan.md](ai-workflow-implementation-plan.md). Who may start and cancel a run is in §5.
+- **One switch.** Without a hash in `RUNNER_TOKEN_HASH`, no run is created and the runner's routes answer 404.
+- **The runner's own credential.** The routes under `/api/runner/` accept `Authorization: Bearer tskr_…` (32 random bytes) and nothing else: no session cookie and no API token (`requireRunner`, `server/runnerAuth.ts`). The token is accepted nowhere else.
+- **Stored as hashes.** Tasky keeps one or two SHA-256 hashes and compares them in constant time. Two let the token change without a gap.
+- **Limits.** 600 calls a minute.
+- **Logs.** `tskr_` tokens are redacted like other tokens (§8.12).
 
 ---
 

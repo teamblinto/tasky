@@ -11,7 +11,8 @@
 #            CREATOR_EMAILS (comma-separated: who may create a workspace),
 #            VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY (optional: push notifications),
 #            BACKUP_S3_ENDPOINT, BACKUP_S3_BUCKET, BACKUP_S3_KEY,
-#            BACKUP_S3_SECRET (optional: nightly backups, backup.yml)
+#            BACKUP_S3_SECRET (optional: nightly backups, backup.yml),
+#            RUNNER_TOKEN_HASH (optional: AI runs)
 # BACKUP_IMAGE, like APP_IMAGE, is set by this workflow in the host's .env.
 # Deploys keep the data (named volumes), back the database up before migrating, and never seed it.
 # A production deploy is a `production` environment with its own values (and
@@ -129,11 +130,12 @@ jobs:
           BACKUP_S3_BUCKET: ${{ secrets.BACKUP_S3_BUCKET }}
           BACKUP_S3_KEY: ${{ secrets.BACKUP_S3_KEY }}
           BACKUP_S3_SECRET: ${{ secrets.BACKUP_S3_SECRET }}
+          RUNNER_TOKEN_HASH: ${{ secrets.RUNNER_TOKEN_HASH }}
         run: |
           umask 077
           {
             echo "COMPOSE_PROJECT=tasky-${{ inputs.environment || 'test' }}"
-            for k in APP_IMAGE APP_HOST TASKY_ENV POSTGRES_PASSWORD S3_SECRET BETTER_AUTH_SECRET GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY BACKUP_IMAGE BACKUP_S3_ENDPOINT BACKUP_S3_BUCKET BACKUP_S3_KEY BACKUP_S3_SECRET; do
+            for k in APP_IMAGE APP_HOST TASKY_ENV POSTGRES_PASSWORD S3_SECRET BETTER_AUTH_SECRET GOOGLE_CLIENT_ID GOOGLE_CLIENT_SECRET VAPID_PUBLIC_KEY VAPID_PRIVATE_KEY BACKUP_IMAGE BACKUP_S3_ENDPOINT BACKUP_S3_BUCKET BACKUP_S3_KEY BACKUP_S3_SECRET RUNNER_TOKEN_HASH; do
               printf '%s=%s\n' "$k" "${!k}"
             done
           } > deploy.env

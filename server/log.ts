@@ -8,8 +8,8 @@ import { format } from "node:util";
 export type LogFields = Record<string, string | number | boolean | null>;
 
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
-/** API tokens (tsk_…), bearer values and Better Auth cookies (name=value). */
-const SECRET = /\btsk_[A-Za-z0-9_-]+|\b(Bearer)\s+[^\s"',;]+|((?:__Secure-)?better-auth\.[a-z_]+)=[^\s"',;]+/gi;
+/** API tokens (tsk_…), runner tokens (tskr_…), bearer values and Better Auth cookies (name=value). */
+const SECRET = /\btskr?_[A-Za-z0-9_-]+|\b(Bearer)\s+[^\s"',;]+|((?:__Secure-)?better-auth\.[a-z_]+)=[^\s"',;]+/gi;
 
 /** Emails, tokens and session cookies scrubbed from text we didn't write (security.md §8.12). */
 export function redact(text: string): string {

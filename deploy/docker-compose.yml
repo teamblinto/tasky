@@ -62,6 +62,8 @@ services:
       # Push notifications; empty turns them off (docs/deploy.md).
       VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
       VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+      # AI runs; empty turns them off (docs/deploy.md).
+      RUNNER_TOKEN_HASH: ${RUNNER_TOKEN_HASH:-}
     depends_on:
       db: { condition: service_healthy }
       minio: { condition: service_healthy }
