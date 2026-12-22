@@ -205,3 +205,84 @@ describe("latestReads", () => {
     expect([old(), next()]).toEqual([false, true]);
   });
 });
+
+describe("liveQueue: a refetch that didn't get through", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  /** `answer` says what each try leaves to do; it throws for a request that never got there. */
+  function setup(answer: (what: Refetch, n: number) => Refetch | void) {
+    const calls: Refetch[] = [];
+    const live = liveQueue({
+      tab: "mine",
+      busy: () => false,
+      refetch: async (what) => {
+        calls.push(what);
+        return answer(what, calls.length);
+      },
+    });
+    return { calls, live };
+  }
+
+  it("tries what is left again, waiting longer each time, at most a minute", async () => {
+    const { calls, live } = setup((what, n) => (n < 8 ? what : undefined));
+    live.resync();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(calls).toEqual(["snapshot"]);
+    let n = 1;
+    for (const wait of [5_000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000]) {
+      await vi.advanceTimersByTimeAsync(wait - 1);
+      expect(calls).toHaveLength(n);
+      await vi.advanceTimersByTimeAsync(101);
+      expect(calls).toHaveLength(++n);
+    }
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(calls).toHaveLength(8);
+  });
+
+  it.each<[string, Refetch]>([
+    ["the snapshot", "snapshot"],
+    ["places", "places"],
+    ["tasks", { tasks: ["a"] }],
+    ["details", { details: ["a"] }],
+    ["notes", { notes: ["a"] }],
+  ])("tries %s again as it was", async (_name, left) => {
+    const { calls, live } = setup((_what, n) => (n === 1 ? left : undefined));
+    live.resync();
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(calls).toEqual(["snapshot", left]);
+  });
+
+  it("takes a request that threw as not done, and starts over with the wait after a success", async () => {
+    const { calls, live } = setup((_what, n) => {
+      if (n === 1 || n === 3) throw new Error("offline");
+    });
+    live.push(ev("project"));
+    await vi.advanceTimersByTimeAsync(5_200);
+    expect(calls).toEqual(["places", "places"]);
+    live.push(ev("comment"));
+    await vi.advanceTimersByTimeAsync(5_200);
+    expect(calls.slice(2)).toEqual([{ details: ["p8w4n1zr6t"] }, { details: ["p8w4n1zr6t"] }]);
+  });
+
+  it("stop() drops a retry, also of a read still on its way", async () => {
+    let release!: () => void;
+    const calls: Refetch[] = [];
+    const live = liveQueue({
+      tab: "mine",
+      busy: () => false,
+      refetch: async (what) => {
+        calls.push(what);
+        if (calls.length > 1) await new Promise<void>((r) => (release = r));
+        return what;
+      },
+    });
+    live.resync();
+    await vi.advanceTimersByTimeAsync(5_200);
+    expect(calls).toHaveLength(2);
+    live.stop();
+    release();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(calls).toHaveLength(2);
+  });
+});
