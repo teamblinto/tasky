@@ -25,7 +25,7 @@ export async function loadWorkflow(db: Pick<Tx, "select">, projectId: string): P
   };
 }
 
-/** Saves the whole workflow of one project. Emits: project upd, and task upd for each task reset or whose run is cancelled or no longer waits for the daily limit. */
+/** Saves the whole workflow of one project. Emits: project upd, task upd for each task reset or whose run is cancelled or no longer waits for the daily limit, and run upd for those runs. */
 const workflowSave = defineMutation({
   name: "workflow.save",
   scope: "workspace",
@@ -85,8 +85,12 @@ const workflowSave = defineMutation({
       .where(and(eq(r.projectId, projectId), eq(r.state, "queued"), eq(r.waitReason, "daily_limit")))
       .orderBy(schema.tasks.seq)
       .for("no key update", { of: r });
-    const released = await tx.update(r).set({ nextAt: new Date(), waitReason: null }).where(inArray(r.id, waiting)).returning({ taskId: r.taskId });
-    for (const { taskId } of released) emit({ type: "task", id: taskId, op: "upd" }, { places: [place] });
+    const released = await tx.update(r).set({ nextAt: new Date(), waitReason: null }).where(inArray(r.id, waiting)).returning({ id: r.id, taskId: r.taskId });
+    for (const { id, taskId } of released) {
+      emit({ type: "task", id: taskId, op: "upd" }, { places: [place] });
+      // An open run panel reads the run again.
+      emit({ type: "run", id, op: "upd" }, { places: [place] });
+    }
     emit({ type: "project", id: projectId, op: "upd" }, { places: [place] });
     return {};
   },

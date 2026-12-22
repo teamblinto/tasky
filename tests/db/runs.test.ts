@@ -634,7 +634,9 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
       const { id, forAll } = await full();
       const res = await get(GUEST, id);
       expect([res.status, res.cache]).toEqual([200, "private, no-store"]);
-      expect(res.body).toEqual({ run: forAll });
+      // Without the error's words: a guest sees only that the run failed.
+      expect(res.body).toEqual({ run: { ...forAll, error: null } });
+      expect(JSON.stringify(res.body)).not.toContain("Lost");
     });
 
     it.each(["usage", "model", "instruction", "remote"])("leaves %s out for a guest", async (field) => {
