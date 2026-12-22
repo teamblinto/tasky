@@ -659,6 +659,7 @@ ${cv.task ?? ""}
                               <span className="min-w-0 truncate text-[13px] font-semibold text-[#111827]">
                                 {t.who}
                               </span>
+                              {!!t.startedBy && <span className="min-w-0 truncate text-[12px] text-[#6B7280]">{t.startedBy}</span>}
                               <time
                                 className="ml-auto shrink-0 text-[12px] text-[#9CA3AF] whitespace-nowrap"
                                 dateTime={t.timeISO}

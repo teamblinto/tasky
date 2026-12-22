@@ -12,6 +12,7 @@ import { formatDuration } from "../../../lib/estimates.ts";
 import { fileUrl } from "../../../lib/files.ts";
 import { NOTE_COLORS } from "../../../lib/notes.ts";
 import { richTextToPlain } from "../../../lib/richText.ts";
+import { AI_NAME, type DetailRun } from "../../../lib/taskDetail.ts";
 import { isValidWorkspaceSlug } from "../../../lib/routes.ts";
 import { personalOf } from "../../../lib/settings.ts";
 import { noteMatches, searchSnapshot } from "../../../lib/search.ts";
@@ -32,7 +33,8 @@ async function taskDetail(ws: Workspace, id: string) {
   const t = findTask(s, id);
   const d = await loadTaskDetail(undefined, ws.ctx, id);
   if (!d) throw new ToolError(`No task ${id} that this person can see.`);
-  const file = (f: { id: string; name: string; size: number; type: string; addedBy: string }) => ({ id: f.id, name: f.name, size: f.size, type: f.type, added_by: person(s, f.addedBy), url: appOrigin() + fileUrl(f.id) });
+  const by = (uid: string, run?: DetailRun) => (run ? { name: AI_NAME, started_by: person(s, run.startedBy) } : person(s, uid));
+  const file = (f: { id: string; name: string; size: number; type: string; addedBy: string; run?: DetailRun }) => ({ id: f.id, name: f.name, size: f.size, type: f.type, added_by: by(f.addedBy, f.run), url: appOrigin() + fileUrl(f.id) });
   return compact({
     ...taskView(ws, s, t),
     description_html: d.desc,
@@ -46,8 +48,8 @@ async function taskDetail(ws: Workspace, id: string) {
     followers: d.followers.map((f) => person(s, f)),
     created_by: person(s, d.createdBy),
     created_at: iso(d.createdAt),
-    comments: d.comments.map((c) => compact({ id: c.id, author: person(s, c.author), at: iso(c.createdAt), edited: c.edited || undefined, reply_to: c.replyTo, html: c.html, likes: c.likes.map((l) => person(s, l)?.name), files: c.files.map(file) })),
-    history: d.activity.slice(-30).map((a) => compact({ at: iso(a.at), by: person(s, a.actor)?.name, change: a.type, from: a.from, to: a.to })),
+    comments: d.comments.map((c) => compact({ id: c.id, author: by(c.author, c.run), at: iso(c.createdAt), edited: c.edited || undefined, reply_to: c.replyTo, html: c.html, likes: c.likes.map((l) => person(s, l)?.name), files: c.files.map(file) })),
+    history: d.activity.slice(-30).map((a) => compact({ at: iso(a.at), by: by(a.actor, a.run)?.name, started_by: a.run && person(s, a.run.startedBy)?.name, change: a.type, from: a.from, to: a.to })),
   });
 }
 

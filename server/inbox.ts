@@ -33,12 +33,12 @@ export async function loadInbox(db: Db = getDb(), ctx: MemberCtx): Promise<Inbox
     })
     .from(schema.notifications)
     .leftJoin(schema.tasks, and(eq(schema.tasks.id, schema.notifications.taskId), isNull(schema.tasks.deletedAt)))
-    .where(and(eq(schema.notifications.workspaceId, ctx.workspaceId), eq(schema.notifications.recipientId, ctx.userId), or(isNotNull(schema.tasks.id), eq(schema.notifications.kind, "sprint"))))
+    .where(and(eq(schema.notifications.workspaceId, ctx.workspaceId), eq(schema.notifications.recipientId, ctx.userId), or(isNotNull(schema.tasks.id), inArray(schema.notifications.kind, ["sprint", "runner"]))))
     .orderBy(desc(schema.notifications.createdAt), asc(schema.notifications.seq))
     .limit(READ_LIMIT);
   const data = await loadAccessData(ctx.workspaceId, db);
   const notes = rows
-    .filter((r) => r.kind === "sprint" || (r.projectId !== null && notificationRecipient(ctx.role, ctx.userId, r.projectId, data)))
+    .filter((r) => r.kind === "sprint" || r.kind === "runner" || (r.projectId !== null && notificationRecipient(ctx.role, ctx.userId, r.projectId, data)))
     .map((r): InboxNote => {
       const p = (r.parts ?? {}) as Record<string, unknown>;
       const str = (k: string) => (typeof p[k] === "string" ? (p[k] as string) : "");
@@ -48,6 +48,8 @@ export async function loadInbox(db: Db = getDb(), ctx: MemberCtx): Promise<Inbox
         taskId: r.taskId ?? "",
         ...(str("sprintId") ? { sprintId: str("sprintId") } : {}),
         ...(str("reminder") ? { reminder: true } : {}),
+        ...(str("ai") ? { ai: true as const } : {}),
+        ...(r.kind === "runner" ? { runner: true as const } : {}),
         who: r.actorId ?? "",
         createdAt: new Date(r.createdAt).getTime(),
         pre: str("pre"),

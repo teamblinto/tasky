@@ -17,6 +17,10 @@ export type InboxNote = {
   sprintId?: string;
   /** A due date reminder: made by the daily job, so nobody's. */
   reminder?: boolean;
+  /** Claude did it (`parts.ai`). */
+  ai?: true;
+  /** About the workspace's AI runner, not a task (kind "runner"): `taskId` is "", `pre` the whole text. */
+  runner?: true;
   /** The actor's user id ("" when the account is gone: "Former member"). */
   who: string;
   /** ms since epoch. */
@@ -77,9 +81,9 @@ export function inboxMutation<N extends InboxMutationName>(me: string, name: N, 
   return { name, args: args as Record<string, unknown>, apply: (s) => INBOX_APPLY[name](s, args, me) };
 }
 
-/** The notifications shown: those whose task or sprint the snapshot still has (it may have been trashed or hidden since). */
+/** The notifications shown: the runner's, and those whose task or sprint the snapshot still has (it may have been trashed or hidden since). */
 export const shownNotes = (s: Pick<S, "inbox" | "tasks" | "sprints">): InboxNote[] =>
-  (s.inbox ?? []).filter((n) => (n.sprintId ? s.sprints.some((x) => x.id === n.sprintId) : !!s.tasks[n.taskId]));
+  (s.inbox ?? []).filter((n) => n.runner || (n.sprintId ? s.sprints.some((x) => x.id === n.sprintId) : !!s.tasks[n.taskId]));
 
 /** The sidebar's count: unread and not cleared (`inboxCount`, Base:12659-12673). */
 export const inboxCount = (s: Pick<S, "inbox" | "tasks" | "sprints">): number => shownNotes(s).filter((n) => !n.read && !n.cleared).length;

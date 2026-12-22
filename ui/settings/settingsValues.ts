@@ -67,6 +67,7 @@ const NOTIF_ROWS: [NotifKey, string, string][] = [
   ["due", "Due date reminders", "The morning a task is due, and when it becomes overdue."],
   ["status", "Status changes", "When a task you're assigned to or manage moves to a new status."],
   ["sprint", "Sprint updates", "When a sprint with your tasks starts, ends or changes its dates."],
+  ["approval", "Approvals and questions from Claude", "When Claude needs your approval or an answer."],
 ];
 
 /** The tab shown for `setTab` (Base:8683-8695): unknown, legacy or closed tabs fall back to Profile. */

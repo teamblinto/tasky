@@ -328,4 +328,33 @@ describe.skipIf(!hasDb)("Web Push", () => {
       process.env.VAPID_PUBLIC_KEY = "test-public";
     }
   });
+
+  describe("from Claude and the runner", () => {
+    const queueAll = async (who: string) => {
+      await on(who);
+      const base = { workspaceId: WS, recipientId: who };
+      await db().insert(schema.notifications).values([
+        { ...base, id: "zpai", kind: "comment", taskId: DEV, parts: { pre: "", hl: "", post: "All done", ai: "1" } },
+        { ...base, id: "zprunner", kind: "runner", parts: { pre: "Claude needs you to sign in again", ai: "1" } },
+      ]);
+      const [sub] = await subs();
+      await db().insert(schema.pushDeliveries).values(["zpai", "zprunner"].map((notificationId) => ({ subscriptionId: sub.id, notificationId, recipientId: who, nextAt: new Date(0) })));
+    };
+
+    it("says Claude, and sends the runner's to the Inbox", async () => {
+      await queueAll(OWNER);
+      const s = service();
+      await sendPushes(s.send);
+      const got = Object.fromEntries(s.got.map((g) => [g.payload.id, g.payload]));
+      expect(got.zpai).toMatchObject({ body: "Claude: All done" });
+      expect(got.zprunner).toMatchObject({ title: "Tasky AI", body: "Claude needs you to sign in again", url: `/${SLUG}/inbox` });
+    });
+    it("someone without a role gets neither", async () => {
+      await queueAll(MEMBER);
+      await db().update(schema.memberships).set({ status: "invited" }).where(and(eq(schema.memberships.workspaceId, WS), eq(schema.memberships.userId, MEMBER)));
+      const s = service();
+      expect(await sendPushes(s.send)).toMatchObject({ sent: 0, dropped: 2 });
+      expect(s.got).toEqual([]);
+    });
+  });
 });

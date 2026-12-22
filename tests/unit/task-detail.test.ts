@@ -1,9 +1,10 @@
 // Task detail's pure rules: which history lines show, breadcrumbs, the
 // next-status arrow (`jl`) and the text-draft commit rules.
 import { describe, expect, it } from "vitest";
+import { taskContext } from "@/lib/selectors/tasks";
 import { showsActivity, type TaskDetail } from "@/lib/taskDetail";
 import type { Snapshot } from "@/server/snapshot";
-import { nextStatus, shortCrumb } from "@/ui/tasks/detailValues";
+import { detailValues, nextStatus, shortCrumb } from "@/ui/tasks/detailValues";
 import { checkCommit, DRAFT_ERRORS } from "@/ui/tasks/textDrafts";
 
 describe("showsActivity", () => {
@@ -55,5 +56,53 @@ describe("text drafts (drafts.js commitText)", () => {
   it("a Blocked reason is written only while the task is Blocked", () => {
     expect(checkCommit(snap(), "t1:blockNote", draft("<p>x</p>", ""))).toEqual({ ok: true });
     expect(checkCommit(snap(), "t2:blockNote", draft("<p>x</p>", "<p>why</p>"))).toEqual({ ok: true, write: { id: "t2", field: "blockNote", value: "<p>x</p>" } });
+  });
+});
+
+describe("who wrote it: Claude for a run", () => {
+  const comment = (id: string, over: Partial<TaskDetail["comments"][number]> = {}) => ({ id, author: "", replyTo: "", html: "<p>Hi</p>", createdAt: 1000, edited: false, likes: [], files: [], ...over });
+  const run = { id: "r1", startedBy: "me" };
+  const server = {
+    me: { id: "me", name: "Omar" },
+    membership: { role: "owner" },
+    workspace: { id: "w" },
+    people: [{ id: "me", name: "Omar", email: "o@x.test" }],
+    projects: [],
+    spaces: [],
+    folders: [],
+    sprints: [],
+    projectMembers: {},
+    settings: { depts: [], work: {}, subtaskLevels: 3 },
+    time: { entries: {} },
+    tasks: { t1: { id: "t1", name: "Task", status: "todo", priority: "Normal", projectId: "p1", parent: "", assignee: "", pm: "", dept: "", due: "", start: "", time: "", startTime: "", estimate: {}, repeat: null } },
+    details: {
+      t1: {
+        comments: [comment("c1", { run }), comment("c2", { replyTo: "c1" })],
+        activity: [
+          { id: "a1", actor: "", run, type: "status", from: "todo", to: "review", sub: "", at: 2000 },
+          { id: "a2", actor: "", type: "name", from: "", to: "New", sub: "", at: 3000 },
+          { id: "a3", actor: "gone", type: "name", from: "", to: "New", sub: "", at: 4000 },
+        ],
+        attachments: [],
+        links: [],
+        followers: [],
+        subFlags: {},
+        logged: { mins: 0, count: 0, pmMins: 0 },
+      },
+    },
+  } as unknown as Snapshot;
+  const ui = { detailId: "t1", page: "inbox", menu: null, cDrafts: {}, cFiles: {}, cNext: {}, cReply: null, cmEdit: null, subNew: { assignee: "", priority: "Normal", due: "" }, subDraft: "", textDrafts: {} };
+  const deps = { getUi: () => ui, getServer: () => server, today: "2026-12-22", drafts: { value: (_t: string, _f: string, saved: string) => saved } };
+  const helpers = { openField: () => () => {}, openDate: () => () => {}, linkForm: () => ({}), linkRow: () => ({}) };
+  const { dt } = detailValues(server, ui as never, deps as never, taskContext(server, "2026-12-22"), helpers as never);
+  if (!dt.open) throw new Error("closed");
+
+  it("a run's comment is Claude's, with who started it; a gone author is still a former member", () => {
+    expect(dt.comments[0]).toMatchObject({ who: "Claude", startedBy: "Started by Omar", replyLabel: "Reply to Claude" });
+    expect(dt.comments[1]).toMatchObject({ who: "Former member", startedBy: "", replyWho: "Claude" });
+  });
+  it("a run's history line is Claude's; others are as before", () => {
+    const lines = dt.feed.flatMap((f) => (f.event ? [[f.event.actor, f.event.startedBy]] : []));
+    expect(lines).toEqual([["Claude", "Started by Omar"], ["", ""], ["Former member", ""]]);
   });
 });

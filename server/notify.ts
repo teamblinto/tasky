@@ -14,7 +14,7 @@ import { notificationRecipient, type MemberCtx, type PlaceData, type Role } from
 import { queuePush } from "./push.ts";
 
 /** The settings each kind sits under (lib/settings.ts notifOn); status is off unless turned on. */
-export type NotifyKind = "assign" | "status" | "due" | "mention" | "comment" | "sprint";
+export type NotifyKind = "assign" | "status" | "due" | "mention" | "comment" | "sprint" | "approval";
 
 /** "comment" and "reply" make comment notifications (kind "comment"); the rest task ones. */
 export type NotifySource = "task" | "comment" | "reply";

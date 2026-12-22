@@ -13,8 +13,12 @@ import { ID_PATTERN } from "./ids.ts";
 import { richTextToPlain } from "./richText.ts";
 import type { Mutation } from "./store.ts";
 
+/** Set on what an AI run made: it shows as AI_NAME. `startedBy` is "" when that account is gone. */
+export type DetailRun = { id: string; startedBy: string };
+export const AI_NAME = "Claude";
+
 /** A file's metadata (the bytes are at /api/files/<id>, lib/files.ts fileUrl). */
-export type DetailFile = { id: string; name: string; size: number; type: string; addedBy: string; addedOn: number };
+export type DetailFile = { id: string; name: string; size: number; type: string; addedBy: string; addedOn: number; run?: DetailRun };
 
 export type DetailComment = {
   id: string;
@@ -31,10 +35,11 @@ export type DetailComment = {
   likes: string[];
   /** Its attachments (not the images inside its text), oldest first. */
   files: DetailFile[];
+  run?: DetailRun;
 };
 
 /** One task history line (model/history.js; the `activity` table). */
-export type DetailActivity = { id: string; actor: string; type: string; from: unknown; to: unknown; sub: string; at: number };
+export type DetailActivity = { id: string; actor: string; type: string; from: unknown; to: unknown; sub: string; at: number; run?: DetailRun };
 
 export type TaskDetail = {
   id: string;
@@ -261,14 +266,14 @@ export type ActivityFmt = {
 };
 
 /** A history event as { icon, actor, text } (history.js describeActivity). */
-export function describeActivity(e: { actor: string; type: string; from: unknown; to: unknown }, fmt: ActivityFmt): { icon: ActivityIcon; actor: string; text: string } | null {
+export function describeActivity(e: { actor: string; type: string; from: unknown; to: unknown; run?: DetailRun }, fmt: ActivityFmt): { icon: ActivityIcon; actor: string; text: string } | null {
   const s = (v: unknown) => (typeof v === "string" ? v : v == null ? "" : String(v));
   const from = s(e.from);
   const to = s(e.to);
   const P = (uid: string) => (uid ? fmt.person(uid) : "nobody");
   const q = (x: string) => `“${x}”`;
   const change = (what: string, show: (x: string) => string) => (!from ? `set the ${what} to ${show(to)}` : !to ? `removed the ${what}` : `changed the ${what} from ${show(from)} to ${show(to)}`);
-  const actor = e.actor ? fmt.person(e.actor) : "";
+  const actor = e.run ? AI_NAME : e.actor ? fmt.person(e.actor) : "";
   switch (e.type) {
     case "status":
       if (to === "done") return { icon: "check", actor, text: "completed this task" };

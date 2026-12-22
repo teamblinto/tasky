@@ -273,4 +273,43 @@ describe.skipIf(!hasDb)("Phase 10: Inbox", () => {
       expect((await readInbox(GUEST)).body.inbox!.some((x) => x.taskId === ABOUT)).toBe(false);
     });
   });
+
+  describe("made by a run", () => {
+    const row = (recipientId: string, over: Partial<typeof schema.notifications.$inferInsert>) => ({ id: nid(), workspaceId: SEED_WORKSPACE_ID, recipientId, kind: "task", ...over });
+    const aiAndRunner = async (who: string) => {
+      const rows = [row(who, { taskId: DEV, parts: { pre: "finished this task", ai: "1" } }), row(who, { kind: "runner", parts: { pre: "Sign in again", ai: "1" } })];
+      await db().insert(schema.notifications).values(rows);
+      return rows.map((r) => r.id);
+    };
+
+    it("the Inbox marks an AI note, and keeps a runner note without a task", async () => {
+      const [ai, runner] = await aiAndRunner(MEMBER);
+      const notes = (await readInbox(MEMBER)).body.inbox!;
+      expect(notes.find((x) => x.id === ai)).toMatchObject({ taskId: DEV, ai: true, who: "" });
+      expect(notes.find((x) => x.id === runner)).toMatchObject({ taskId: "", runner: true, pre: "Sign in again" });
+    });
+    it("someone without a role gets neither", async () => {
+      await aiAndRunner(MEMBER);
+      await db().update(schema.memberships).set({ status: "invited" }).where(eq(schema.memberships.userId, MEMBER));
+      expect((await readInbox(MEMBER)).status).toBe(403);
+    });
+    it("comments, history and files say which run and who started it; other rows have no `run`", async () => {
+      const runId = nid();
+      await db().insert(schema.aiRuns).values({ id: runId, workspaceId: SEED_WORKSPACE_ID, projectId: await projectOf(DEV), taskId: DEV, statusId: "progress", state: "succeeded", startedBy: OWNER });
+      const [byRun, byPerson, fileId, actId] = [nid(), nid(), nid(), nid()];
+      await db().insert(schema.comments).values([
+        { id: byRun, workspaceId: SEED_WORKSPACE_ID, taskId: DEV, html: "<p>Done</p>", text: "Done", runId },
+        { id: byPerson, workspaceId: SEED_WORKSPACE_ID, taskId: DEV, authorId: OWNER, html: "<p>Ok</p>", text: "Ok" },
+      ]);
+      await db().insert(schema.activity).values({ id: actId, workspaceId: SEED_WORKSPACE_ID, taskId: DEV, type: "attach", to: "out.txt", at: new Date(), runId });
+      await db().insert(schema.files).values({ id: fileId, workspaceId: SEED_WORKSPACE_ID, key: fileId, name: "out.txt", size: 1, mime: "text/plain", ownerType: "task", ownerId: DEV, runId });
+      const d = (await detail(OWNER, DEV)).detail!;
+      const run = { id: runId, startedBy: OWNER };
+      expect(d.comments.find((c) => c.id === byRun)!.run).toEqual(run);
+      expect(d.comments.find((c) => c.id === byPerson)).not.toHaveProperty("run");
+      expect(d.activity.find((a) => a.id === actId)!.run).toEqual(run);
+      expect(d.activity.filter((a) => a.id !== actId).every((a) => !("run" in a))).toBe(true);
+      expect(d.attachments.find((f) => f.id === fileId)!.run).toEqual(run);
+    });
+  });
 });

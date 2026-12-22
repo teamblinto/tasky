@@ -3,6 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { INBOX_APPLY, INBOX_SCHEMAS, MAX_NOTES, inboxCount, keepNotes, tabNotes, type InboxNote } from "@/lib/inbox";
 import type { Snapshot } from "@/server/snapshot";
+import { inboxValues } from "@/ui/inbox/inboxValues";
 
 const note = (id: string, over: Partial<InboxNote> = {}): InboxNote => ({ id, kind: "task", taskId: "t1", who: "u2", createdAt: 1000, pre: "", hl: "", post: "", read: false, cleared: false, ...over });
 const snap = (inbox: InboxNote[], tasks: string[] = ["t1"]) => ({ inbox, sprints: [{ id: "s1" }], tasks: Object.fromEntries(tasks.map((t) => [t, {}])) }) as unknown as Snapshot;
@@ -58,5 +59,38 @@ describe("applies", () => {
     expect(INBOX_SCHEMAS["inbox.mark"].safeParse({ ids: ["a"] }).success).toBe(false);
     expect(INBOX_SCHEMAS["inbox.mark"].safeParse({ ids: [], read: true }).success).toBe(false);
     expect(INBOX_SCHEMAS["inbox.mark"].safeParse({ ids: ["a"], read: true }).success).toBe(true);
+  });
+});
+
+describe("notes from Claude and the runner", () => {
+  const server = {
+    ...snap([
+      note("ai", { who: "", ai: true, createdAt: 3000 }),
+      note("gone", { who: "", createdAt: 2000 }),
+      note("run", { who: "", taskId: "", runner: true, pre: "Sign in again", createdAt: 1000 }),
+    ]),
+    me: { id: "me", name: "Omar" },
+    membership: { role: "owner" },
+    workspace: { id: "w" },
+    people: [],
+    projects: [],
+    spaces: [],
+    folders: [],
+    settings: { depts: [] },
+  } as unknown as Snapshot;
+  const opened: unknown[] = [];
+  const v = inboxValues(server, { page: "inbox", ibTab: "all", inboxId: "run" } as never, { today: "2026-12-22", mutate: () => {}, open: (r: unknown) => opened.push(r), getUi: () => ({}) } as never);
+  if (!v.pgInbox) throw new Error("not the inbox");
+  const rows = v.sections.flatMap((s) => s.items);
+
+  it("an AI note reads Claude; a missing actor still reads Former member", () => {
+    expect(rows.map((r) => r.who)).toEqual(["Claude", "Former member", "Tasky"]);
+  });
+  it("a runner note is shown and counted without a task, and opens nothing", () => {
+    expect(v.inboxCount).toBe(3);
+    expect(rows[2]).toMatchObject({ task: "Tasky AI", pre: "Sign in again", statusLabel: "" });
+    rows[2].open();
+    expect(opened).toEqual([]);
+    expect(v.cv.open).toBe(false);
   });
 });

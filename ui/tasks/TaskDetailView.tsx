@@ -108,7 +108,11 @@ function ActivityLine({ ev }: { ev: DtFeedEvent }) {
         {ACTIVITY_ICONS[ev.icon] || ACTIVITY_ICONS.status}
       </svg>
       <span className="min-w-0 grow [overflow-wrap:anywhere]">
-        {!!ev.actor && <span className="font-medium [color:#374151]">{ev.actor} </span>}
+        {!!ev.actor && (
+          <span className="font-medium [color:#374151]" data-tip={ev.startedBy || undefined} tabIndex={ev.startedBy ? 0 : undefined}>
+            {ev.actor}{" "}
+          </span>
+        )}
         {ev.text}
       </span>
       <time
@@ -1664,6 +1668,7 @@ Add link
                             <span className="min-w-0 truncate text-[13px] font-semibold text-[#111827]">
                               {i.who}
                             </span>
+                            {!!i.startedBy && <span className="min-w-0 truncate text-[12px] text-[#6B7280]">{i.startedBy}</span>}
                             <time
                               className="ml-auto shrink-0 text-[12px] text-[#9CA3AF] whitespace-nowrap"
                               dateTime={i.timeISO}
