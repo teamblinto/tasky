@@ -291,28 +291,34 @@ describe("answers that are not Tasky's", () => {
     ["a page", () => page(200)],
     ["someone else's JSON", () => reply(200, {})],
     ["null", () => reply(200, null)],
-  ])("does not take %s with status 200 for an answer, and gives up after a while", async (_, answer) => {
+  ])("does not take %s with status 200 for an answer, and keeps the finish until Tasky is back", async (_, wrong) => {
     vi.useFakeTimers();
-    const s = stubbed(answer);
-    const failed = s.tasky.finish(RUN, LEASE, { outcome: "paused" }).catch((e: unknown) => e);
+    let back = false;
+    const s = stubbed(() => (back ? reply(200, { state: "succeeded" }) : wrong()));
+    const done = s.tasky.finish(RUN, LEASE, { outcome: "paused" });
     await vi.advanceTimersByTimeAsync(3_600_000);
-    expect(await failed).toMatchObject({ status: 200, code: "bad_answer" });
-    expect(s.fetch).toHaveBeenCalledTimes(20);
     expect(s.gaps().slice(0, 7)).toEqual([1000, 2000, 4000, 8000, 16000, 30000, 30000]);
+    expect(s.gaps().at(-1)).toBe(30_000);
     expect(s.retries[0]).toBe("finish: bad answer");
+    back = true;
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(done).resolves.toEqual({ state: "succeeded" });
   });
 
-  it.each<[string, (t: Tasky) => Promise<unknown>]>([
-    ["claim", (t) => t.claim(CLAIM)],
-    ["events", (t) => t.sendEvents(RUN, LEASE, { events: [] })],
-    ["task", (t) => t.getTask(RUN, LEASE)],
-    ["upload", (t) => t.putFile(RUN, LEASE, { id: "file123456", name: "a.txt", data: new Uint8Array([1]) })],
+  it.each<[string, (t: Tasky, signal: AbortSignal) => Promise<unknown>]>([
+    ["claim", (t, signal) => t.claim(CLAIM, signal)],
+    ["events", (t, signal) => t.sendEvents(RUN, LEASE, { events: [] }, signal)],
+    ["task", (t, signal) => t.getTask(RUN, LEASE, signal)],
+    ["upload", (t, signal) => t.putFile(RUN, LEASE, { id: "file123456", name: "a.txt", data: new Uint8Array([1]) }, signal)],
   ])("checks the answer to %s", async (name, call) => {
     vi.useFakeTimers();
     const s = stubbed(page(200));
-    const failed = call(s.tasky).catch((e: unknown) => e);
-    await vi.advanceTimersByTimeAsync(3_600_000);
-    expect(await failed).toMatchObject({ code: "bad_answer" });
+    // A claim is stopped, the other calls end with their signal.
+    const stop = new AbortController();
+    const ended = expect(call(s.tasky, stop.signal)).rejects.toThrow("enough");
+    await vi.advanceTimersByTimeAsync(1_000);
+    stop.abort(new Error("enough"));
+    await ended;
     expect(s.retries[0]).toBe(`${name}: bad answer`);
   });
 });

@@ -15,17 +15,9 @@ const MAX_WAIT = 30_000;
 /** A `retry-after` is obeyed up to this. */
 const MAX_RETRY_AFTER = 300_000;
 const MAX_BODY = 1024 * 1024;
-/** Tries at an answer with status 2xx that isn't Tasky's, about 8 minutes of them. */
-const MAX_BAD_ANSWERS = 20;
 
-/** A 2xx answer that isn't Tasky's: a sign-in page, another site. */
-class BadAnswer extends Error {
-  readonly status: number;
-  constructor(status: number) {
-    super("Not Tasky's answer");
-    this.status = status;
-  }
-}
+/** A 2xx answer that isn't Tasky's: a sign-in page, another site. Tried again like a 5xx. */
+class BadAnswer extends Error {}
 
 /** The run isn't this runner's any more. Send nothing more for it. After a finish: there is nothing left to do. */
 export class LeaseLost extends Error {
@@ -76,7 +68,7 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
     // composite for as long as its source lives, and `stop` lives as long as the process.
     const either = c.signal ?? c.stop ?? new AbortController().signal;
 
-    for (let tries = 0, bad = 0; ; tries++) {
+    for (let tries = 0; ; tries++) {
       if (c.lease && lost.has(c.lease)) throw new LeaseLost();
       c.signal?.throwIfAborted();
       let wait = Math.min(1000 * 2 ** tries, MAX_WAIT);
@@ -112,10 +104,7 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
       } catch (error) {
         if (error instanceof LeaseLost || error instanceof BadToken || error instanceof TaskyError) throw error;
         c.signal?.throwIfAborted();
-        if (error instanceof BadAnswer) {
-          if (++bad === MAX_BAD_ANSWERS) throw new TaskyError(error.status, "bad_answer");
-          why = "bad answer";
-        } else why = networkCode(error);
+        why = error instanceof BadAnswer ? "bad answer" : networkCode(error);
       } finally {
         clearTimeout(timer);
         c.signal?.removeEventListener("abort", abort);
@@ -219,9 +208,9 @@ const answer =
   async (res: Response): Promise<T> => {
     const body = (await res.json().catch((error: unknown) => {
       // Anything else is the connection, not the answer.
-      throw error instanceof SyntaxError ? new BadAnswer(res.status) : error;
+      throw error instanceof SyntaxError ? new BadAnswer() : error;
     })) as Partial<T> | null;
-    if (!body || !is(body)) throw new BadAnswer(res.status);
+    if (!body || !is(body)) throw new BadAnswer();
     return body as T;
   };
 
