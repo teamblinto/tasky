@@ -43,6 +43,12 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# On the shared proxy-network, another product's `db` or `minio` would win.
+nets=$(APP_IMAGE=x APP_HOST=x BETTER_AUTH_SECRET=x POSTGRES_PASSWORD=x S3_SECRET=x \
+  docker compose -f deploy/docker-compose.yml --profile backup config --format json |
+  node -e 'console.log(Object.keys(JSON.parse(require("fs").readFileSync(0)).services.backup.networks).sort().join())')
+[ "$nets" = egress,internal ] || fail "backup is on: $nets"
+ok "the backup joins only internal and egress"
 docker build -q -t "$image" ops/backup >/dev/null
 s3 mb "s3://$dst" </dev/null >/dev/null
 s3 mb "s3://$back" </dev/null >/dev/null

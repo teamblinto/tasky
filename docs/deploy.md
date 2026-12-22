@@ -95,9 +95,9 @@ A test stack runs at https://tasky.blinto.co on a single Docker host
 
   ```sh
   cd /srv/tasky && docker compose stop app
-  docker compose exec -T db createdb -U tasky tasky_new
-  docker compose exec -T db pg_restore -U tasky -d tasky_new --exit-on-error < backups/<file>
-  docker compose exec -T db psql -U tasky -d postgres -c 'alter database tasky rename to tasky_old' -c 'alter database tasky_new rename to tasky'
+  docker compose exec -T db createdb -U tasky tasky_new </dev/null &&
+    docker compose exec -T db pg_restore -U tasky -d tasky_new --exit-on-error < backups/<file> &&
+    docker compose exec -T db psql -U tasky -d postgres -1 -v ON_ERROR_STOP=1 -c 'alter database tasky rename to tasky_old' -c 'alter database tasky_new rename to tasky' </dev/null
   docker compose start app
   ```
 - **Nightly copy off the server:** `.github/workflows/backup.yml` (02:30 UTC,
@@ -149,8 +149,7 @@ the `minio` service.
    (`https://<account id>.r2.cloudflarestorage.com`), `BACKUP_S3_BUCKET`,
    `BACKUP_S3_KEY` and `BACKUP_S3_SECRET`.
 6. Actions → Deploy → Run workflow, then Actions → Backup → Run workflow.
-7. Do one restore into a scratch database (below, stopping before the rename),
-   and note the date here.
+7. Do one restore drill (blocks 1 to 3 below) and note the date here.
 
 **Last restore drill:** none yet (the bucket doesn't exist).
 
@@ -160,25 +159,78 @@ On a new server, first turn the Backup workflow off (`gh workflow disable
 Backup`) so it can't upload an empty database as the newest dump, then point
 the environment's vars at the server and run Deploy.
 
-```sh
-cd /srv/tasky && umask 077 && mkdir -p backups
-r='docker compose --profile backup run --rm -T backup backup.sh sh -c'
-# The newest dump is the last line.
-$r 'aws s3 ls "s3://$BACKUP_S3_BUCKET/postgres/" --endpoint-url "$BACKUP_S3_ENDPOINT"' </dev/null
-$r 'aws s3 cp "s3://$BACKUP_S3_BUCKET/postgres/$0" - --endpoint-url "$BACKUP_S3_ENDPOINT"' <file> </dev/null >backups/offsite.dump
-# Into a new, empty database.
-docker compose exec -T db createdb -U tasky tasky_new
-docker compose exec -T db pg_restore -U tasky -d tasky_new --clean --if-exists --no-owner --exit-on-error < backups/offsite.dump
-# Swap it in (the old one stays as tasky_old). Skip for a drill: drop tasky_new instead.
-docker compose stop app
-docker compose exec -T db psql -U tasky -d postgres -c 'alter database tasky rename to tasky_old' -c 'alter database tasky_new rename to tasky'
-# The uploaded files.
-$r 'rclone copy "dst:$BACKUP_S3_BUCKET/files" "src:$FILES_S3_BUCKET" --immutable --checksum' </dev/null
-docker compose start app
-```
+Paste one block at a time, in one shell, and go on only if it did what it says.
+The uploaded files are touched only in block 4, the live database only in
+block 5.
+
+1. List the dumps. The newest is the last line.
+
+   ```sh
+   cd /srv/tasky && umask 077 && mkdir -p backups
+   bk() { docker compose --profile backup run --rm -T backup backup.sh sh -c "$@" </dev/null; }
+   bk 'aws s3 ls "s3://$BACKUP_S3_BUCKET/postgres/" --endpoint-url "$BACKUP_S3_ENDPOINT"'
+   ```
+
+2. Download the one you want: put its name after `f=`. It prints `DOWNLOADED`.
+
+   ```sh
+   f=
+   rm -f backups/offsite.dump backups/offsite.part
+   [ -n "$f" ] &&
+     bk 'aws s3 cp "s3://$BACKUP_S3_BUCKET/postgres/$0" - --endpoint-url "$BACKUP_S3_ENDPOINT"' "$f" >backups/offsite.part &&
+     mv backups/offsite.part backups/offsite.dump && echo DOWNLOADED
+   ```
+
+3. Load it into a new database, `tasky_new`. It prints `LOADED` and the number
+   of workspaces. On any failure, or a dump with no workspace, it prints
+   `NOT LOADED` and leaves no `tasky_new`, so block 5 can't swap anything.
+
+   ```sh
+   docker compose exec -T db dropdb -U tasky --if-exists tasky_new </dev/null &&
+     docker compose exec -T db createdb -U tasky tasky_new </dev/null &&
+     docker compose exec -T db pg_restore -U tasky -d tasky_new --clean --if-exists --no-owner --exit-on-error < backups/offsite.dump &&
+     n=$(docker compose exec -T db psql -U tasky -d tasky_new -Atc 'select count(*) from workspaces' </dev/null) &&
+     [ "$n" -gt 0 ] && echo "LOADED, workspaces: $n" ||
+     { docker compose exec -T db dropdb -U tasky --if-exists tasky_new </dev/null; echo NOT LOADED; }
+   ```
+
+   **A drill ends here.** Remove the copy, note the date above, and skip the rest:
+
+   ```sh
+   docker compose exec -T db dropdb -U tasky tasky_new </dev/null && rm backups/offsite.dump
+   ```
+
+4. Real restore only. Copy the uploaded files back (it only adds). It prints
+   `FILES COPIED`.
+
+   ```sh
+   bk 'rclone copy "dst:$BACKUP_S3_BUCKET/files" "src:$FILES_S3_BUCKET" --immutable --checksum' && echo FILES COPIED
+   ```
+
+5. Real restore only. Swap the database in; the old one stays as `tasky_old`.
+   Both renames happen or neither does: an error (no `tasky_new`, or a
+   `tasky_old` from an earlier restore) leaves the live database as it was.
+
+   ```sh
+   docker compose stop app &&
+     docker compose exec -T db psql -U tasky -d postgres -1 -v ON_ERROR_STOP=1 -c 'alter database tasky rename to tasky_old' -c 'alter database tasky_new rename to tasky' </dev/null &&
+     echo SWAPPED
+   docker compose start app
+   ```
 
 Then run Deploy again (it applies any newer migrations), and `gh workflow
 enable Backup`.
+
+### A file that changed
+
+The Backup run fails on every night after a file on the server stops matching
+its copy, and its log names the key (`ws/<workspace>/<file>`). Uploads are
+written once, so this means damage: after the block 1 lines above, put the copy
+back with
+
+```sh
+bk 'rclone copyto "dst:$BACKUP_S3_BUCKET/files/$0" "src:$FILES_S3_BUCKET/$0"' <key>
+```
 
 To try the whole path on your own machine: `docker compose up -d`, then
 `sh ops/backup/test.sh <migrated test database>`.

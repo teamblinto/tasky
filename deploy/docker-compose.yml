@@ -102,10 +102,12 @@ services:
       FILES_S3_BUCKET: ${S3_BUCKET:-tasky}
       FILES_S3_KEY: ${S3_KEY:-tasky}
       FILES_S3_SECRET: ${S3_SECRET:-}
-    # internal: the database and files; proxy-network: the way out to R2.
-    networks: [internal, proxy-network]
-    labels:
-      - traefik.enable=false
+    # internal: the database and files; egress: the way out to R2. Never
+    # proxy-network: another product's `db` or `minio` there would be picked.
+    networks: [internal, egress]
+    deploy:
+      resources:
+        limits: { memory: 512M }
     logging: *logging
 
 networks:
@@ -113,6 +115,7 @@ networks:
     internal: true
   proxy-network:
     external: true
+  egress:
 
 volumes:
   db:
