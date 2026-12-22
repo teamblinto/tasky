@@ -70,9 +70,11 @@ A test stack runs at https://tasky.blinto.co on a single Docker host
   `main`), then deploys to the GitHub environment `test`. Actions → Deploy →
   Run workflow redeploys by hand. Both wait for CI (`ci.yml`: types, lint,
   tests, audit, Playwright) on the same commit: if it fails or is cancelled,
-  nothing is deployed. A newer push cancels the older push's CI, so only the
-  newest version deploys. So does a Run workflow on the same branch: don't
-  start one on `main` while a push's CI is still running.
+  nothing is deployed. Runs on `main` never cancel one that has started: CI
+  runs one at a time, and only the newest run waits (an older waiting one is
+  cancelled, also a Run workflow). So an older version can deploy first; the
+  newest push deploys last. Don't re-run an old run: it can roll the site back
+  to that commit (migrations stay applied) and cancel the waiting run.
 - **On the host:** `deploy/docker-compose.yml` (app, Postgres 16, MinIO) in
   `/srv/tasky`, run by the `tasky-deploy` user (docker group, key-only SSH).
   The host's shared Traefik (`proxy-network`) routes the hostname to the app
