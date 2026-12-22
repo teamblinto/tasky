@@ -2,7 +2,7 @@
 version: 2
 updates:
   - package-ecosystem: npm
-    directory: /
+    directories: ["/", "/runner"]
     schedule:
       interval: weekly
     open-pull-requests-limit: 10
@@ -14,6 +14,9 @@ updates:
         patterns: ["tailwindcss", "@tailwindcss/*"]
       drizzle:
         patterns: ["drizzle-orm", "drizzle-kit"]
+    ignore:
+      # Updated by hand, with the checks on the server (runner/README.md).
+      - dependency-name: "@anthropic-ai/claude-agent-sdk"
   - package-ecosystem: github-actions
     directory: /
     schedule:

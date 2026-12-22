@@ -1249,8 +1249,8 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 
 **Changes**
 
-- Dependencies, exact versions: `@anthropic-ai/claude-agent-sdk` 0.3.354 and its peers `@anthropic-ai/sdk`, `@modelcontextprotocol/sdk` 1.29.x and `zod` 4.6.7. Dev: `typescript`, `vitest`, `@types/node`, at the root's versions. Node 22.18 or later runs the TypeScript directly, so there is no build step: only erasable syntax (`erasableSyntaxOnly: true`), and `.ts` in imports.
-- `runner/pnpm-workspace.yaml` holds only a comment. It stops an install here from using the root's workspace.
+- Dependencies, exact versions: `@anthropic-ai/claude-agent-sdk` 0.3.354 and its peers `@anthropic-ai/sdk` 1.24.0 (the SDK asks for 0.93.0 or later), `@modelcontextprotocol/sdk` 1.32.3 (the SDK asks for `^1.29.0`; below 1.32.0 it has known advisories) and `zod` 4.6.7. Dev: `typescript`, `vitest`, `@types/node`, at the root's versions. Node 22.18 or later runs the TypeScript directly, so there is no build step: only erasable syntax (`erasableSyntaxOnly: true`), and `.ts` in imports.
+- `runner/pnpm-workspace.yaml` stops an install here from using the root's workspace. Its one setting is an override that keeps the MCP SDK's `@hono/node-server` on a release without GHSA-rmxm-3fg6-px4f.
 - From `../../lib/runner.ts` use `import type` only, because zod would resolve from the wrong folder. Import nothing from `lib/workflow.ts`, which would pull server code into the type check. `../../lib/ids.ts` has no imports, so it can be used normally.
 - Root: exclude `runner` from `tsconfig.json`, `.dockerignore` and vitest; let ESLint check `runner/src` with the `TOOLING` rules.
 - CI: a new job `runner`: `pnpm install --frozen-lockfile` at the root (for the shared types), the same in `runner/`, then typecheck, test and `pnpm audit --prod`. Dependabot: npm `directories: ["/", "/runner"]`, ignoring the Agent SDK, which is updated by hand (P2-19).
@@ -1258,7 +1258,7 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 
   | Variable | Default | Meaning |
   |---|---|---|
-  | `TASKY_URL` | Required, https | Tasky's address |
+  | `TASKY_URL` | Required, https (http for `localhost` and `127.0.0.1`) | Tasky's address |
   | `RUNNER_TOKEN` | Required | `tskr_…` |
   | `MAX_RUNS` | 2 [P0: R6, S1] | Runs at once |
   | `WEB_ALLOWED_DOMAINS` | Empty | Sites for "Restricted". Empty turns web tools off there |
@@ -1267,6 +1267,7 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 - Refuse to start, with a clear message, if: the user is root; Node is older than 22.18; any of `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` or `CLAUDE_CODE_USE_FOUNDRY` is set; or one of `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS` or `DISABLE_GROWTHBOOK` is set, because they break Remote Control.
 - `tasky.ts`: `claim`, `sendEvents`, `finish`, `getTask`, `getFile`, `putFile` with `fetch`, a 30 s timeout, and retries with growing delays (1 s up to 30 s) on network errors, 429 and 5xx. 409 and 401 throw `LeaseLost` and `BadToken`. Never log a body or the token.
 - `main.ts`: claim every 2 s while a place is free, otherwise every 10 s with `want: 0`. On `SIGTERM` stop claiming, pause the runs and exit within 50 s.
+- Until P2-13 gives `main.ts` something to hand a run to (`execute`), it claims none: `want: 0` every 10 s. It reports the login as ok until P2-17 reads it.
 
 **T3 Code to reuse:** none.
 **Tests:** `pnpm --dir runner test`: each refusal; retry on 503, none on 409; `SIGTERM`. A test server stands in for Tasky and checks bodies against the real schemas (vitest may import `lib/runner.ts` with an alias for `zod`).
@@ -1363,11 +1364,12 @@ Later messages: `answer` sends "Answers to your questions:" and the text, `chang
 
 **Goal:** a claimed run is carried out from start to finish, and each ending is reported correctly.
 **Depends on:** P2-3, P2-4, P2-11, P2-12, P2-14.
-**Files:** create `runner/src/run.ts`, `runner/src/result.ts`, `runner/src/labels.ts`, `runner/test/fake-claude.mjs`, `runner/test/run.test.ts`, `runner/test/result.test.ts`.
+**Files:** create `runner/src/run.ts`, `runner/src/result.ts`, `runner/src/labels.ts`, `runner/test/fake-claude.mjs`, `runner/test/run.test.ts`, `runner/test/result.test.ts`. Change `runner/src/main.ts` (set `execute`).
 
 **Changes**
 
 - `executeRun(job: RunJob, deps: RunDeps): Promise<void>`: prepare the folder (P2-14), start the session with a prompt stream that stays open until the result, turn messages into events, **stop the scope, and only then finish**. A `finally` stops the scope on every other way out. Tasky may start the next stage right after the finish, in the same folder.
+- Send a run's events in order, one `sendEvents` call at a time, and call `finish` only after the last one is answered. The client doesn't do this: events still on their way after a finish can be refused with 409 and lost.
 - Never start a job while a process of the same task still runs here. Wait for it to stop first. This also covers a cancelled run whose lease ran out while Tasky was deploying.
 - Send no event, not even a `note`, before Claude has accepted the first message (6.2). Until then only empty batches keep the lease.
 - Events: collect for 1 second or up to 64 events or 1 MiB. Send an empty batch after 5 seconds of silence. If 256 are waiting, stop reading from Claude until some are sent, and pause the timer for `stalled`. P2-15 replaces this rule with the file.

@@ -11,8 +11,8 @@ const STORAGE_ALLOWED = ["lib/viewerStorage.ts"];
 const storageMessage = "SEC-27: browser storage only in lib/viewerStorage.ts (per-viewer UI keys). Data lives in Postgres.";
 const demoMessage = "SEC-27: no demo code. The prototype's demo/ layer and modules are the spec, not a dependency.";
 
-// Tests and scripts: never in the app bundle.
-const TOOLING = ["tests/**", "scripts/**", "lint/**/*.test.ts"];
+// Tests, scripts and the AI runner: never in the app bundle.
+const TOOLING = ["tests/**", "scripts/**", "lint/**/*.test.ts", "runner/**"];
 
 const eslintConfig = defineConfig([
   ...nextVitals,
