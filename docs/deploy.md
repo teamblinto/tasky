@@ -68,7 +68,11 @@ A test stack runs at https://tasky.blinto.co on a single Docker host
 - **Pipeline:** `.github/workflows/deploy.yml`. Every push to `main` builds
   the image, pushes it to `ghcr.io/teamblinto/tasky` (`sha-<commit>` and
   `main`), then deploys to the GitHub environment `test`. Actions → Deploy →
-  Run workflow redeploys by hand. It doesn't wait for CI.
+  Run workflow redeploys by hand. Both wait for CI (`ci.yml`: types, lint,
+  tests, audit, Playwright) on the same commit: if it fails or is cancelled,
+  nothing is deployed. A newer push cancels the older push's CI, so only the
+  newest version deploys. So does a Run workflow on the same branch: don't
+  start one on `main` while a push's CI is still running.
 - **On the host:** `deploy/docker-compose.yml` (app, Postgres 16, MinIO) in
   `/srv/tasky`, run by the `tasky-deploy` user (docker group, key-only SSH).
   The host's shared Traefik (`proxy-network`) routes the hostname to the app
