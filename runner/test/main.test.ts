@@ -140,7 +140,7 @@ describe("stopOnSignals", () => {
 describe("the program", () => {
   const TOKEN = `tskr_${"b".repeat(43)}`;
   function program(env: Record<string, string>, args: string[] = []) {
-    const child = spawn(process.execPath, [...args, path.join(import.meta.dirname, "../src/main.ts")], { env: { PATH: process.env.PATH, ...env } });
+    const child = spawn(process.execPath, [...args, path.join(import.meta.dirname, "../src/main.ts")], { env: { PATH: process.env.PATH, XDG_RUNTIME_DIR: "/no/such/folder", RUNNER_ALLOW_NO_SCOPE: "1", ...env } });
     let output = "";
     child.stdout.on("data", (d) => (output += d));
     child.stderr.on("data", (d) => (output += d));
@@ -153,6 +153,31 @@ describe("the program", () => {
     expect(await p.exit).toBe(1);
     expect(p.output()).toContain("ANTHROPIC_API_KEY");
     expect(p.output()).not.toContain(TOKEN);
+  });
+
+  it("refuses to start without a systemd user manager, before it calls Tasky", async () => {
+    const t = await fakeTasky(() => ({ json: idle }));
+    const p = program({ TASKY_URL: t.url, RUNNER_TOKEN: TOKEN, RUNNER_ALLOW_NO_SCOPE: "" });
+    try {
+      expect(await p.exit).toBe(1);
+      expect(p.output()).toContain("systemd user manager");
+      expect(t.calls).toEqual([]);
+    } finally {
+      p.child.kill("SIGKILL");
+      await t.close();
+    }
+  });
+
+  it("warns when it starts without one", async () => {
+    const t = await fakeTasky(() => ({ json: idle }));
+    const p = program({ TASKY_URL: t.url, RUNNER_TOKEN: TOKEN });
+    try {
+      await vi.waitFor(() => expect(t.calls.length).toBeGreaterThan(0), { timeout: 10_000 });
+      expect(p.output()).toContain("UNSAFE");
+    } finally {
+      p.child.kill("SIGKILL");
+      await t.close();
+    }
   });
 
   it.each([

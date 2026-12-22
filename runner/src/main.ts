@@ -3,6 +3,7 @@
 import type { ClaimBody, RunJob } from "../../lib/runner.ts";
 import pkg from "../package.json" with { type: "json" };
 import { loadConfig, type Config } from "./config.ts";
+import { checkSystemd, withoutScope } from "./scope.ts";
 import { BadToken, createTasky, sleep, TaskyError, type Tasky } from "./tasky.ts";
 
 /**
@@ -81,10 +82,13 @@ async function main(): Promise<void> {
   let config: Config;
   try {
     config = loadConfig(process.env);
+    await checkSystemd();
   } catch (error) {
     console.error((error as Error).message);
     process.exit(1);
   }
+
+  if (withoutScope()) console.warn("UNSAFE: no systemd user manager, and RUNNER_ALLOW_NO_SCOPE=1. Runs have no memory, CPU or process limit, and a stop can miss processes.");
 
   const stop = stopOnSignals(process, process.exit, console.log);
 

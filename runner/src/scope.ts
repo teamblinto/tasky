@@ -3,7 +3,8 @@
 //
 // Each run has a systemd scope of its own, in one slice. The scope holds every
 // process of the run, also one that left its process group. Without a systemd
-// user manager (tests, development) there is only the process group.
+// user manager nothing runs, unless RUNNER_ALLOW_NO_SCOPE=1 (tests, development)
+// asks for the process group only.
 import { execFile, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
@@ -28,8 +29,24 @@ export function checkSlice(slice: string): void {
 }
 
 export const runtimeDir = () => process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.()}`;
-/** Whether this user has a systemd manager. If it then fails, a run fails too: it never goes on without its limits. */
-export const hasSystemd = () => process.platform === "linux" && existsSync(path.join(runtimeDir(), "systemd/private"));
+const hasSystemd = () => process.platform === "linux" && existsSync(path.join(runtimeDir(), "systemd/private"));
+
+/** Whether to do without scopes. Asked each time, since the manager can go away. One that is there but fails is no reason. */
+export const withoutScope = () => process.env.RUNNER_ALLOW_NO_SCOPE === "1" && !hasSystemd();
+
+const NO_SYSTEMD =
+  "No working systemd user manager, so a run would have no limits. Turn on lingering for this user (loginctl enable-linger) and check XDG_RUNTIME_DIR. For development only: RUNNER_ALLOW_NO_SCOPE=1.";
+
+/** Throws where a run could not get a scope. systemd-run finds out the rest: it starts nothing if it fails. */
+export function requireScope(): void {
+  if (!withoutScope() && !hasSystemd()) throw new Error(NO_SYSTEMD);
+}
+
+/** For the start of the runner: also asks whether the manager answers. */
+export async function checkSystemd(): Promise<void> {
+  requireScope();
+  if (!withoutScope() && (await systemctl("show", "--property=Version")) === null) throw new Error(NO_SYSTEMD);
+}
 
 /** The launched processes that have not exited, by scope name. Each leads a process group. */
 export const launched = new Map<string, ChildProcess>();
@@ -112,7 +129,7 @@ async function end(unit: string, state: State | null): Promise<State> {
 export async function stopScope(name: string): Promise<void> {
   checkScope(name);
   const unit = `${name}.scope`;
-  const systemd = hasSystemd();
+  const systemd = !withoutScope();
   // Before the kill, which would hide that memory was the reason.
   if (systemd) await settled(unit);
 
@@ -140,7 +157,7 @@ export async function stopScope(name: string): Promise<void> {
  */
 export async function stopLeftovers(slice: string = RUNS_SLICE): Promise<void> {
   checkSlice(slice);
-  if (!hasSystemd()) return;
+  if (withoutScope()) return;
   const state = await read(slice);
   if (state?.active === "active" && !state.populated) return;
   await end(slice, state);
@@ -153,7 +170,7 @@ export async function stopLeftovers(slice: string = RUNS_SLICE): Promise<void> {
  */
 export async function wasKilledForMemory(name: string): Promise<boolean> {
   checkScope(name);
-  if (!hasSystemd()) return false;
+  if (withoutScope()) return false;
   const unit = `${name}.scope`;
   const state = await settled(unit);
   if (state?.result !== "oom-kill") return false;

@@ -9,7 +9,7 @@ import type { SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createId } from "../../lib/ids.ts";
 import { launchClaude } from "../src/launch.ts";
-import { scopeName, stopLeftovers, stopScope, wasKilledForMemory } from "../src/scope.ts";
+import { checkSystemd, scopeName, stopLeftovers, stopScope, wasKilledForMemory } from "../src/scope.ts";
 
 const SLICE = `tasky-test-${createId()}.slice`;
 const LIMITS = { memoryMax: "200M", slice: SLICE };
@@ -46,7 +46,10 @@ afterAll(() => {
 });
 
 /** No systemd: an empty runtime folder. */
-const withoutSystemd = () => vi.stubEnv("XDG_RUNTIME_DIR", dir);
+const withoutSystemd = () => {
+  vi.stubEnv("XDG_RUNTIME_DIR", dir);
+  vi.stubEnv("RUNNER_ALLOW_NO_SCOPE", undefined);
+};
 /** A user manager that is there, by its socket, but doesn't answer. */
 const brokenSystemd = () => {
   withoutSystemd();
@@ -124,6 +127,7 @@ const LISTED = {
   ENABLE_CLAUDEAI_MCP_SERVERS: "false",
   DISABLE_AUTOUPDATER: "1",
   DISABLE_ERROR_REPORTING: "1",
+  BUN_ENABLE_CRASH_REPORTING: "0",
 };
 const PLANTED = Object.fromEntries(
   [
@@ -136,7 +140,7 @@ const PLANTED = Object.fromEntries(
 );
 async function environment() {
   for (const [name, value] of Object.entries(PLANTED)) vi.stubEnv(name, value);
-  const wrong = { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0", TMPDIR: "/tmp", LANG: LISTED.LANG, TZ: LISTED.TZ, HOME: "/home/x", PATH: "./bin::/usr/bin:node_modules/.bin:/bin:" };
+  const wrong = { BUN_ENABLE_CRASH_REPORTING: "1", CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0", TMPDIR: "/tmp", LANG: LISTED.LANG, TZ: LISTED.TZ, HOME: "/home/x", PATH: "./bin::/usr/bin:node_modules/.bin:/bin:" };
   const p = launch("env", ["-0"], { env: { ...process.env, ...wrong } });
   expect(await p.exit).toBe(0);
   return Object.fromEntries(p.out().split("\0").filter(Boolean).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
@@ -145,6 +149,58 @@ const expected = (runtime: string) => ({ ...LISTED, PATH: "/usr/bin:/bin", HOME:
 
 describe("without systemd", () => {
   beforeEach(withoutSystemd);
+
+  it.each([undefined, "", "0", "true"])("refuses to launch, to start and to call anything stopped, with RUNNER_ALLOW_NO_SCOPE=%j", async (value) => {
+    vi.stubEnv("RUNNER_ALLOW_NO_SCOPE", value);
+    const ran = path.join(dir, "ran");
+    expect(() => sh(`touch ${ran}`)).toThrow("systemd user manager");
+    await expect(checkSystemd()).rejects.toThrow("systemd user manager");
+    await expect(stopScope(newName())).rejects.toThrow("did not stop");
+    await expect(stopLeftovers(SLICE)).rejects.toThrow("did not stop");
+    expect(await wasKilledForMemory(newName())).toBe(false);
+    expect(existsSync(ran)).toBe(false);
+  });
+
+  it("ends the group of a run whose manager went away, but does not call it stopped", async () => {
+    vi.stubEnv("RUNNER_ALLOW_NO_SCOPE", "1");
+    const name = newName();
+    const p = sh("echo $$; exec sleep 60", { name });
+    const [pid] = await pids(p.out);
+    vi.stubEnv("RUNNER_ALLOW_NO_SCOPE", undefined);
+    await expect(stopScope(name)).rejects.toThrow("did not stop");
+    expect(alive(pid)).toBe(false);
+  });
+});
+
+describe("without systemd, when that is allowed", () => {
+  beforeEach(() => {
+    withoutSystemd();
+    vi.stubEnv("RUNNER_ALLOW_NO_SCOPE", "1");
+  });
+
+  it("passes the check at the start", () => checkSystemd());
+
+  it("leaves out a PATH with only relative folders, which would mean the task folder", async () => {
+    const p = launch("/usr/bin/env", [], { env: { PATH: "./bin::node_modules/.bin" } });
+    expect(await p.exit).toBe(0);
+    expect(p.out()).not.toMatch(/^PATH=/m);
+  });
+
+  it("throws, and does not crash the runner, when no file can be opened", () => {
+    // As the SDK does: it uses stdin before it listens for "error".
+    const code = `
+      import { openSync } from "node:fs";
+      import { launchClaude } from ${JSON.stringify(path.join(import.meta.dirname, "../src/launch.ts"))};
+      process.on("uncaughtException", (e) => { console.log("UNCAUGHT", e.code); process.exit(9); });
+      console.log("ready");
+      try { for (;;) openSync("/dev/null"); } catch {}
+      try {
+        launchClaude({ command: "true", args: [], cwd: "/", env: {}, signal: new AbortController().signal }, "${newName()}", ${JSON.stringify(LIMITS)}).stdin.on("error", () => {});
+      } catch (e) { console.log("THROWN", e.message); }
+      setTimeout(() => console.log("goes on"), 200);`;
+    const run = spawnSync("/bin/sh", ["-c", 'ulimit -n 200; exec "$@"', "sh", process.execPath, "--input-type=module", "-e", code], { encoding: "utf8", timeout: 10_000 });
+    expect(run.stdout).toBe("ready\nTHROWN Claude could not be started: probably too many open files\ngoes on\n");
+  });
 
   it("passes the listed variables and nothing else", async () => {
     expect(await environment()).toEqual(expected(dir));
@@ -258,6 +314,11 @@ describe("with a systemd that fails", () => {
     expect(existsSync(ran)).toBe(false);
   });
 
+  it("does not pass the check at the start", async () => {
+    vi.stubEnv("RUNNER_ALLOW_NO_SCOPE", "1");
+    await expect(checkSystemd()).rejects.toThrow("systemd user manager");
+  });
+
   it("says so when it can't tell whether a scope is gone", async () => {
     await expect(stopScope(newName())).rejects.toThrow("did not stop");
     await expect(stopLeftovers(SLICE)).rejects.toThrow("did not stop");
@@ -283,6 +344,8 @@ describe.runIf(works)("in a systemd scope", () => {
   const STUBBORN = "trap '' TERM HUP; echo $$; while :; do sleep 1; done";
   /** Out of the process group, as a daemon would be. */
   const daemon = `setsid sh -c "${STUBBORN.replaceAll("$$", "\\$\\$")}" &`;
+
+  it("passes the check at the start", () => checkSystemd());
 
   it("puts the process under its limits", async () => {
     const name = newName();
@@ -400,6 +463,14 @@ describe.runIf(works)("in a systemd scope", () => {
       expect(await wasKilledForMemory(name)).toBe(false);
     }, 20_000);
   });
+
+  it("does not take an old memory kill for one of a next launch that fails", async () => {
+    const name = newName();
+    await sh(`${process.execPath} -e "const a = []; for (;;) a.push(Buffer.alloc(10 << 20, 1))"`, { name, limits: { ...LIMITS, memoryMax: "100M" } }).exit;
+    await vi.waitFor(() => expect(property(`${name}.scope`, "ActiveState")).toBe("failed"), 5_000);
+    expect(await launch("true", [], { name, cwd: "/no/such/folder" }).exit).toBe(125);
+    expect(await wasKilledForMemory(name)).toBe(false);
+  }, 20_000);
 
   it("does not call an ordinary end or a stop a memory kill", async () => {
     const name = newName();

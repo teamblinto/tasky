@@ -6,7 +6,7 @@
 import { spawn } from "node:child_process";
 import path from "node:path";
 import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
-import { checkScope, checkSlice, hasSystemd, launched, RUNS_SLICE, runtimeDir, signalProcessGroup } from "./scope.ts";
+import { checkScope, checkSlice, launched, requireScope, RUNS_SLICE, runtimeDir, signalProcessGroup, withoutScope } from "./scope.ts";
 
 /** `memoryMax` as systemd writes it, such as "2G". `slice` is for tests. */
 export type ScopeLimits = { memoryMax: string; slice?: string };
@@ -20,6 +20,7 @@ const FIXED = {
   ENABLE_CLAUDEAI_MCP_SERVERS: "false",
   DISABLE_AUTOUPDATER: "1",
   DISABLE_ERROR_REPORTING: "1",
+  BUN_ENABLE_CRASH_REPORTING: "0",
 };
 
 /** The complete environment of a run in the folder `dir`. */
@@ -27,24 +28,28 @@ export function claudeEnv(from: NodeJS.ProcessEnv, dir: string): Record<string, 
   const env: Record<string, string> = { ...FIXED, TMPDIR: path.join(dir, "tmp") };
   for (const name of PASSED) if (from[name] !== undefined) env[name] = from[name];
   // A relative folder would be one in the task folder, and a run could put a program there.
-  if (env.PATH) env.PATH = env.PATH.split(":").filter((p) => path.isAbsolute(p)).join(":");
+  // An empty PATH means that folder too, so then there is none.
+  const absolute = (from.PATH ?? "").split(":").filter((p) => path.isAbsolute(p));
+  if (absolute.length) env.PATH = absolute.join(":");
+  else delete env.PATH;
   return env;
 }
 
 // fd 4 gates the launch until the runner has recorded the process it is about to become.
 // The shell enters the cwd itself: as a native cwd, a mount that hangs chdir freezes the runner.
 // fd 3 is a pipe only the runner holds: its end stops the group, also when the runner is killed.
-// Then: the run dies of a full memory before the runner does, and a scope of the same name that
-// failed earlier makes way. One that still runs doesn't, and systemd-run refuses.
+// First a scope of the same name that failed earlier makes way, or its memory kill would count for
+// this run. One that still runs doesn't, and systemd-run refuses.
+// Then: the run dies of a full memory before the runner does.
 const LAUNCH_SCRIPT = [
   "read -r _ <&4 || exit 1",
   "exec 4<&-",
   "{ trap '' TERM; read -r _ <&3; kill -TERM 0; sleep 5; kill -KILL 0; } </dev/null >/dev/null 2>&1 &",
   "exec 3<&-",
+  '[ -z "$2" ] || timeout --foreground 5 systemctl --user reset-failed "$2" </dev/null >/dev/null 2>&1',
   'cd -P -- "$1" || exit 125',
   'mkdir -p -m 700 -- "$TMPDIR" || exit 125',
   "{ echo 300 >/proc/self/oom_score_adj; } 2>/dev/null",
-  '[ -z "$2" ] || timeout --foreground 5 systemctl --user reset-failed "$2" </dev/null >/dev/null 2>&1',
   "shift 2",
   "unset PWD OLDPWD",
   'exec "$@"',
@@ -67,22 +72,18 @@ const scopeCommand = (unit: string, limits: ScopeLimits) => [
   ...["env", "-u", "INVOCATION_ID", "--"],
 ];
 
-let warned = false;
-
 /**
  * For the SDK's `spawnClaudeCodeProcess`. `scope` comes from `scopeName`. What the
  * SDK has in `o.env` beyond the list is dropped. The caller ends the run with
- * `stopScope`: a process that left the group outlives Claude's exit.
+ * `stopScope`: a process that left the group outlives Claude's exit. Throws where
+ * the run would have no scope.
  */
 export function launchClaude(o: SpawnOptions, scope: string, limits: ScopeLimits, onStderr: (text: string) => void = () => {}): SpawnedProcess {
   checkScope(scope);
   checkSlice(limits.slice ?? RUNS_SLICE);
   if (launched.has(scope)) throw new Error(`${scope} is still running`);
-  const systemd = hasSystemd();
-  if (!systemd && !warned) {
-    warned = true;
-    console.warn("No systemd user manager here: runs have no memory or process limit");
-  }
+  requireScope();
+  const systemd = !withoutScope();
 
   const dir = path.resolve(o.cwd ?? ".");
   const env = claudeEnv(o.env, dir);
@@ -93,6 +94,10 @@ export function launchClaude(o: SpawnOptions, scope: string, limits: ScopeLimits
     ["-c", LAUNCH_SCRIPT, "tasky-run", dir, systemd ? `${scope}.scope` : "", ...(systemd ? scopeCommand(scope, limits) : []), o.command, ...o.args],
     { env, signal: o.signal, stdio: ["pipe", "pipe", "pipe", "pipe", "pipe"], detached: true },
   );
+  // Node reports a failed start later, and without a listener that ends the runner. The SDK adds
+  // its own only after it has used stdin, which isn't there when no pipe could be made.
+  child.on("error", () => {});
+  if (!child.stdin) throw new Error("Claude could not be started: probably too many open files");
   // Always drained, so a chatty CLI never blocks on a full stderr pipe.
   child.stderr?.setEncoding("utf8").on("data", onStderr);
   child.once("exit", () => {

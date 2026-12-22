@@ -8,7 +8,7 @@ It is not complete: today it checks its settings and reports to Tasky, and it cl
 
 - Node 22.18 or later. It runs the TypeScript as it is, so there is no build step.
 - A user that is not root, signed in to Claude.
-- Linux with systemd 254 or later, and a systemd manager for that user that is always there (`loginctl enable-linger`). Without one, runs have no memory or process limit.
+- Linux with systemd 254 or later, and a systemd manager for that user that is always there (`loginctl enable-linger`). Without one the runner refuses to start, and to start a run if the manager goes away later.
 - The root's dependencies installed too (`pnpm install` there): the types shared with Tasky are in `lib/`.
 
 ## Run it
@@ -27,6 +27,7 @@ node src/main.ts                 # in runner/
 | `MAX_RUNS` | 2 | Runs at once, 1 to 10 |
 | `WEB_ALLOWED_DOMAINS` | empty | Domains for "Restricted" web access, separated by commas. Empty turns the web tools off there |
 | `RUN_MEMORY_MAX` | `2G` | Memory limit of a run |
+| `RUNNER_ALLOW_NO_SCOPE` | off | **Unsafe, for development and tests only.** `1` lets it run without a systemd user manager. Runs then have no memory, CPU or process limit, and stopping a run can miss processes that left its process group |
 
 It refuses to start when one of these is set, also to nothing:
 
