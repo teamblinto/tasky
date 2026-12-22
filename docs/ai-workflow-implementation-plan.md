@@ -693,7 +693,7 @@ The whole request must stay under the 256 KB body limit in `server/mutation.ts`;
 `server/runState.ts` imports only types from `server/tasks.ts` and nothing from `server/workflow.ts`, so there is no import cycle:
 
 ```ts
-/** Cancels matching active runs and their pending requests. Emits task upd. Returns the cancelled runs. */
+/** Cancels matching active runs and their pending requests. Emits task upd and run upd. Returns the cancelled runs. */
 export async function cancelRuns(tx: Tx, emit: Emit, where: SQL | undefined): Promise<{ id: string; taskId: string }[]>;
 /** Before anything else in a change that may start a run (P2-4 and P2-5 too): keeps the project's workflow as it is until commit. */
 export async function holdWorkflow(tx: Tx, workspaceId: string, projectId: string | SQL): Promise<void>;
@@ -908,7 +908,7 @@ type EventsBody = {
   usage?: UsageReport;
 };
 type UsageReport = { sessionId: string; usd: number; input: number; output: number; cacheRead: number; cacheWrite: number };   // totals of the session
-type EventsReply = { cancel: boolean };
+type EventsReply = { cancel: boolean };              // true: canceled, or failed with runner_lost. Stop
 
 // POST /api/runner/runs/:id/finish
 type FinishBody = { usage?: UsageReport; sessionId?: string } & (
@@ -949,6 +949,15 @@ type TaskForRun = {
 
 A text that is too long never makes a call fail, because a refused finish loses the result and the run is done and paid for again. Tasky cuts it to its first characters, and drops NUL and broken surrogate pairs, which Postgres refuses. The runner still cuts texts itself, so that it chooses what stays (of an error output the end) and the body stays small. Before a call it also brings everything marked 400 within its limit: it splits events over more calls, sends the first 50 files and the first 10 questions, and leaves out a `remote.url` or optional session id that doesn't fit. A `needs_input` without a question is sent as `failed` with `bad_result`.
 
+The runner removes secrets first and cuts texts after that. A token cut in half gets past the redactor (P2-14).
+
+**After a 400.** It must never repeat a finished run, so the runner never sends the same body again.
+
+- Finish: send it again without `usage`, `sessionId` and `files`. If that is refused too, send `failed` with code `bad_result`, not retryable.
+- Events: drop that batch, add a `note` and go on.
+
+**First event.** The runner sends no event before Claude has accepted the first message. Tasky takes any event saved after an answer or a request for changes as proof that Claude got it, and the next attempt then only says "Continue from where you left off."
+
 **Repeated calls**
 
 - Events: `(run_id, seq)` with `on conflict do nothing`.
@@ -966,9 +975,9 @@ All are checked on the server, in `server/policy.ts`, at the moment of the actio
 | Action | Owner | Manager | Member | Guest |
 |---|---|---|---|---|
 | See workflow stages and run state | Project access | Project access | Project access | Project access |
-| Read run events, usage and the Claude app link | Project access | Project access | Project access | No |
+| Read run events, usage, model, the stage instruction it got, and the Claude app link | Project access | Project access | Project access | No |
 | Read a run's result | Project access | Project access | Project access | Project access |
-| `workflow.save`, read instructions | Yes | As for editing the project's statuses today | No | No |
+| `workflow.save`, read the workflow's settings | Yes | As for editing the project's statuses today | No | No |
 | Move a task into an AI stage | Starts | Starts | Starts | Waits for approval |
 | `run.start`, `run.cancel`, `run.decide` | Project access | Project access | Project access | No |
 | Anything under `/api/runner/` | No | No | No | No, only the runner's token |
@@ -1049,13 +1058,14 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 
 **Changes**
 
-- `saveEvents(runId: string, lease: string, body: EventsBody): Promise<EventsReply>`: check the lease token; insert events; save `session_id` and `remote_*`; add usage; if `lease_until` isn't null and the state is `running` or `canceled`, set it to now + 60 s. After the commit publish `{ type: "run", id: runId, op: "upd" }` to the project if any event was new or `remote` changed. Publish `task upd` only if `remote.state` changed. `cancel` is true when the state is `canceled`.
+- `saveEvents(runId: string, lease: string, body: EventsBody): Promise<EventsReply>`: check the lease token; insert events; save `session_id` and `remote_*`; add usage; if `lease_until` isn't null and the state is `running` or `canceled`, set it to now + 60 s. After the commit publish `{ type: "run", id: runId, op: "upd" }` to the project if any event was new or `remote` changed. Publish `task upd` only if `remote.state` changed. S8b publishes both, because the card and an open panel change. `cancel` is true when the state is `canceled`, or `failed` with code `runner_lost` (the third lost lease): nobody would take the result. A requeued run that its old runner takes back (S8b) answers false. What `remote` leaves out keeps its value.
 - Access to a run always follows the task's **current** project, not `ai_runs.project_id`. A deleted task gives 404. Live events go to the current project too.
-- S8b happens here and in `finishRun`, through one function `holdLease(tx, runId, lease)`.
+- S8b happens here and in `finishRun`, through one function `holdLease(tx, runId, lease)`. It locks the run, renews the lease and returns `{ run, tookBack }`. `finishRun` locks the task before it, and sends the events of S8b itself when `tookBack`.
+- `cancelRuns` (P1-9) sends `run upd` next to `task upd`, and so do the claim and `run-requeue` (P2-2), so an open run panel notices every change of state.
 - Limit the body to 1 MiB while reading it, then parse.
-- `addUsage(prev: RunUsage, r: UsageReport): RunUsage` in `lib/workflow.ts`, with `RunUsage = { total: Omit<UsageReport, "sessionId">; last: UsageReport | null }`. Same session: add the difference. New session: add everything. A lower number than before counts as zero. The same report twice changes nothing.
+- `addUsage(prev: RunUsage, r: UsageReport): RunUsage` in `lib/workflow.ts`, with `RunUsage = { total: Omit<UsageReport, "sessionId">; last: UsageReport | null }`. Same session: add the difference. New session: add everything. A lower number than before counts as zero, and `last` keeps the higher one. The same report twice changes nothing.
 - `remote_url` is saved only if it is `https://claude.ai/…`.
-- `GET …/runs/:id` answers `RunView`:
+- `GET …/runs/:id` answers `RunView`. `stage` is the stage's name, `instruction` the stage's instruction as the run got it, without the project's. `model` and `instruction` are missing until the first claim, and `instruction` also when the task is now in another project than the run started in:
 
   ```ts
   type RunView = {
@@ -1074,7 +1084,7 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 - Daily job `run-events-purge`: delete events older than 30 days, in the style of `runTrashPurge`.
 
 **T3 Code to reuse:** batch limits from `ProviderCommitBatch.ts` 15–22 (values only).
-**Tests:** DB: the same batch twice saves once and sends one `run` event at most; an old lease gives 409 and saves nothing; an expired but not requeued lease is renewed; a requeued run goes back to its old runner (S8b), but not once it was claimed again; after `task.move` the new project's members can read the run and the old one's can't; a cancelled run answers `cancel: true`; no published event has text in it (`setPublisher`); a guest gets the reduced view and 404 on events; someone without project access gets 404; the purge keeps `result`. Unit `workflow.test.ts`: `addUsage`.
+**Tests:** DB: the same batch twice saves once and sends one `run` event at most; an old lease gives 409 and saves nothing; an expired but not requeued lease is renewed; a requeued run goes back to its old runner (S8b), but not once it was claimed again; after `task.move` the new project's members can read the run and the old one's can't; a cancelled run answers `cancel: true`, and so does one that failed with `runner_lost`; no published event has text in it (`setPublisher`); a guest gets the reduced view and 404 on events; someone without project access gets 404; the purge keeps `result`. Unit `workflow.test.ts`: `addUsage`.
 **Done when:** the tests pass.
 
 ### P2-4: Finish a run and advance the task (M)
@@ -1203,7 +1213,7 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 | Load error | "Couldn't load this run" and **Try again**. The decision buttons still work |
 | `already_decided` | "Someone else already decided" and reload |
 | Runner offline or login needed | "The AI runner is offline" or "Claude needs to be signed in again. Runs will continue after that." |
-| Guest | State, result and files. No feed, usage, link or buttons |
+| Guest | State, why and until when it waits, result, files, the error (code and message) and the pending request with its questions. No feed, usage, model, instruction, link or buttons |
 | Mobile | In the detail's main tab, full width, buttons stacked and at least 44 px high, the feed scrolls with the page |
 
 - E2E servers get `RUNNER_TOKEN_HASH` for a fixed test token. The test plays the runner through the API.
@@ -1330,6 +1340,8 @@ You are working on one stage of a task in Tasky. The stage is "{stage}".
 - Finish with a summary for a person who will review it: what you did, what you assumed, and what is left.
 ```
 
+No event is sent before Claude has accepted the first message (6.2), or the next attempt leaves out an answer that Claude never got.
+
 Later messages: `answer` sends "Answers to your questions:" and the text, `changes` sends "The reviewer asked for changes:" and the text, `resume` sends "Continue from where you left off." Each has a new random UUID.
 
 **Guard.** `guard(input: PreToolUseHookInput, ctx: { dir: string; tools: Set<string>; domains: string[] | "any" }): HookJSONOutput`:
@@ -1354,6 +1366,7 @@ Later messages: `answer` sends "Answers to your questions:" and the text, `chang
 
 - `executeRun(job: RunJob, deps: RunDeps): Promise<void>`: prepare the folder (P2-14), start the session with a prompt stream that stays open until the result, turn messages into events, **stop the scope, and only then finish**. A `finally` stops the scope on every other way out. Tasky may start the next stage right after the finish, in the same folder.
 - Never start a job while a process of the same task still runs here. Wait for it to stop first. This also covers a cancelled run whose lease ran out while Tasky was deploying.
+- Send no event, not even a `note`, before Claude has accepted the first message (6.2). Until then only empty batches keep the lease.
 - Events: collect for 1 second or up to 64 events or 1 MiB. Send an empty batch after 5 seconds of silence. If 256 are waiting, stop reading from Claude until some are sent, and pause the timer for `stalled`. P2-15 replaces this rule with the file.
 - `classify(result, context): FinishBody` in `result.ts`:
 

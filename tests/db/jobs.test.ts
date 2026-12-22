@@ -6,6 +6,7 @@
 //   with its events routed to the project (SEC-16); catch-up and "reopen"
 // - trash-purge removes 30-day-old trash with its rows, files and bucket
 //   objects, and old batch-deleted comments and time entries
+// - run-events-purge removes 30-day-old events of AI runs, never the result
 // - inbox-cap keeps the newest 200 and every unread one
 // - doc-size-log logs ids and sizes only; expired sessions and verifications go
 // - run-requeue brings lost AI runs back, and ends them at the third loss;
@@ -183,8 +184,12 @@ describe.skipIf(!hasDb)("Phase 16: scheduled jobs", () => {
       expect(await run(first.id)).toMatchObject({ ...queued, attempt: 1, nextAt: new Date(NOW.getTime() + 60_000) });
       expect(await run(second.id)).toMatchObject({ ...queued, attempt: 2, nextAt: new Date(NOW.getTime() + 120_000) });
       expect(await run(third.id)).toMatchObject({ state: "failed", attempt: 3, leaseToken: "lease", leaseUntil: null, finishedAt: NOW, error: { code: "runner_lost", message: expect.any(String), retryable: true } });
-      expect(events).toHaveLength(3);
-      for (const { taskId } of [first, second, third]) expect(events).toContainEqual({ event: { type: "task", id: taskId, op: "upd" }, to: at });
+      // An open panel reloads on the run's event: nothing else follows the third loss.
+      expect(events).toHaveLength(6);
+      for (const { id, taskId } of [first, second, third]) {
+        expect(events).toContainEqual({ event: { type: "task", id: taskId, op: "upd" }, to: at });
+        expect(events).toContainEqual({ event: { type: "run", id, op: "upd" }, to: at });
+      }
       events.length = 0;
       expect(await requeueRuns(WS, NOW, 90)).toEqual({ requeued: 0, lost: 0 });
       expect(events).toEqual([]);
@@ -316,6 +321,38 @@ describe.skipIf(!hasDb)("Phase 16: scheduled jobs", () => {
         expect(await getObject(f.key)).not.toBeNull();
       }
     });
+  });
+
+  describe("run-events-purge", () => {
+    it("removes events older than 30 days, keeps the run and its result, and leaves other workspaces to their own turn", async () => {
+      const taskId = nid();
+      const id = nid();
+      await db().insert(schema.tasks).values({ id: taskId, workspaceId: WS, projectId: WEBSITE, name: "AI task", status: "progress", priority: "Normal" });
+      await db().insert(schema.aiRuns).values({ id, workspaceId: WS, projectId: WEBSITE, taskId, statusId: "progress", state: "succeeded", result: { summary: "Done", files: [] } });
+      const event = (seq: number, createdAt: Date) => ({ runId: id, seq, kind: "message", payload: { text: "x" }, createdAt });
+      await db().insert(schema.aiRunEvents).values([event(1, daysAgo(31)), event(2, new Date(daysAgo(30).getTime() - 1)), event(3, daysAgo(30)), event(4, NOW)]);
+      const before = await db().select().from(schema.aiRuns);
+      expect(await job("run-events-purge").run("another", TODAY, NOW)).toEqual({ events: 0 });
+      expect(await job("run-events-purge").run(WS, TODAY, NOW)).toEqual({ events: 2 });
+      expect(await job("run-events-purge").run(WS, TODAY, NOW)).toEqual({ events: 0 });
+      expect((await db().select().from(schema.aiRunEvents)).map((e) => e.seq).sort()).toEqual([3, 4]);
+      expect(await db().select().from(schema.aiRuns)).toEqual(before);
+      expect(events).toEqual([]);
+    });
+
+    it("passes over an event someone else is deleting, without waiting", async () => {
+      const taskId = nid();
+      const id = nid();
+      await db().insert(schema.tasks).values({ id: taskId, workspaceId: WS, projectId: WEBSITE, name: "AI task", status: "progress", priority: "Normal" });
+      await db().insert(schema.aiRuns).values({ id, workspaceId: WS, projectId: WEBSITE, taskId, statusId: "progress", state: "succeeded" });
+      await db().insert(schema.aiRunEvents).values([1, 2].map((seq) => ({ runId: id, seq, kind: "message", payload: { text: "x" }, createdAt: daysAgo(31) })));
+      await db().transaction(async (tx) => {
+        await tx.delete(schema.aiRunEvents).where(eq(schema.aiRunEvents.seq, 1));
+        expect(await job("run-events-purge").run(WS, TODAY, NOW)).toEqual({ events: 1 });
+      });
+    });
+
+    it("runs once a day", () => expect(job("run-events-purge")).toMatchObject({ daily: true }));
   });
 
   describe("inbox-cap", () => {

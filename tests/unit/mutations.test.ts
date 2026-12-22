@@ -17,6 +17,7 @@ const EXEMPT: Record<string, string> = {
   "app/api/csp-report/route.ts": "browsers' CSP violation reports (security.md §8.8): writes one log line and no data, so no session or Origin (browsers send neither)",
   "app/api/mcp/route.ts": "AI apps, with an OAuth access token instead of a session: every change goes through executeMutation and the registry (server/mcp/tool.ts; tests/db/mcp.test.ts)",
   "app/api/runner/claim/route.ts": "the AI runner, with its own token instead of a session (server/runnerAuth.ts): the body is checked by a strict schema, and only runs and the runner's status change (server/runs.ts; tests/db/runner.test.ts)",
+  "app/api/runner/runs/[id]/events/route.ts": "the AI runner, with its own token and the run's lease token instead of a session (server/runnerAuth.ts): the body is checked by a strict schema, and only that run and its events change (server/runs.ts; tests/db/runner.test.ts)",
 };
 
 function routeFiles(dir: string): string[] {

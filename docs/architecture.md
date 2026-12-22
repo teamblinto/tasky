@@ -382,7 +382,7 @@ All tables have `created_at timestamptz default now()`. "ws" means `workspace_id
 - per task, `run`: the newest AI run of its current status, unless that one succeeded;
 - `aiRunner`: the runner's state and Claude's usage; null with no runner set up and for guests.
 
-**Lazy reads:** `GET /tasks/:id` (with description html, links, followers, the newest 50 AI runs), `/tasks/:id/comments`, `/tasks/:id/activity`, `/tasks/:id/files`, `/time-entries?from&to&user`, `/trash`, `/imports`, and per-entity reads for invalidation refetches (`/tasks/:id`, `/notes/:id`, `/projects/:id`, …).
+**Lazy reads:** `GET /tasks/:id` (with description html, links, followers, the newest 50 AI runs), `/runs/:id` and `/runs/:id/events?after=<seq>` (an AI run, and what it did, 500 events at a time), `/tasks/:id/comments`, `/tasks/:id/activity`, `/tasks/:id/files`, `/time-entries?from&to&user`, `/trash`, `/imports`, and per-entity reads for invalidation refetches (`/tasks/:id`, `/notes/:id`, `/projects/:id`, …).
 
 ### 5.2 Write path
 
@@ -704,6 +704,7 @@ All jobs run from one `setInterval(60 s)` in `server.ts`. Each one:
 | — (v2 only) | — | Queued pushes left by a failure or a restart, every minute (`server/pushSend.ts`) | Rows are leased with `FOR UPDATE SKIP LOCKED` |
 | — (v2 only) | — | `run-sweep`, every minute: cancels active AI runs that no longer fit their task, stage or workflow, and all of them without a runner (`server/runState.ts`) | Cancelled runs don't match again |
 | — (v2 only) | — | `run-requeue`, every minute, once the app has been up for 90 seconds: AI runs whose lease ran out go back to the queue, or fail at the third loss (`server/runs.ts`) | One transaction per run, `SKIP LOCKED`; the lease is cleared |
+| — (v2 only) | — | `run-events-purge`, daily: deletes what AI runs did more than 30 days ago (`ai_run_events`). Runs keep their result | Deleting is idempotent; `SKIP LOCKED` |
 | — (v2 only) | — | `runner-status`, every minute: the AI runner is `offline` after 2 minutes without a call. One row for all workspaces | The state is then already `offline` |
 | — (v2 only) | — | Expired sessions and verifications, daily | Idempotent |
 | — (v2 only) | — | Log docs over 1 MiB, daily | — |
@@ -718,7 +719,13 @@ Jobs emit invalidations through the same recipient function as requests.
 3. puts the run off until the workspace's next midnight if its project is at its daily limit. Resumed runs don't count.
 4. gives it out under a lease of 60 seconds, with a new token. The settings are saved in `config` at the first claim and stay the same for the whole run.
 
-Lock order for everything that touches runs: places, workspace, workflow, tasks by `seq`, runs (`server/runState.ts`). The claim and `run-requeue` lock with `SKIP LOCKED`, so they never wait for another change. While a project's workflow is being saved, its runs are passed over until the next call.
+While it works, the runner calls `POST /api/runner/runs/:id/events` at least every 5 seconds. Each call:
+1. renews the lease for 60 seconds. A run that was only requeued goes back to its old runner, as long as nobody claimed it since.
+2. saves the new events (each number once), Claude's session, the link to the Claude app and the usage.
+3. tells the task's current project after the commit, with ids only: `run` when something is new, `task` when the card changes.
+4. answers `cancel: true` when the run was cancelled meanwhile, or given up at its third lost lease.
+
+Lock order for everything that touches runs: places, workspace, workflow, tasks by `seq`, runs (`server/runState.ts`). The claim and `run-requeue` lock with `SKIP LOCKED`, so they never wait for another change. Saving events waits for its run while it holds nothing else. While a project's workflow is being saved, its runs are passed over until the next call.
 
 ---
 

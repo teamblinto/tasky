@@ -4,6 +4,8 @@
 // accepted, rate limited. Every token here is made by the test.
 // Its claim (server/runs.ts): which run it gets and with what, the daily
 // limit, the runner's own state, and claims beside other changes.
+// A run's events: saved once under the lease, the lease itself, what is told
+// to whom, and batches beside other changes.
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { makeSignature } from "better-auth/crypto";
@@ -14,7 +16,7 @@ import * as schema from "@/db/schema";
 import { deleteWorkspace, insertRows } from "@/db/seed/db";
 import { SEED_WORKSPACE_ID, seedToRows, type SeedFile } from "@/db/seed/mapping";
 import { createId } from "@/lib/ids";
-import type { ClaimBody } from "@/lib/runner";
+import type { ClaimBody, EventsBody, RunEvent, UsageReport } from "@/lib/runner";
 import { DEFAULT_STATUSES } from "@/lib/tasks";
 import { ACTIVE_STATES } from "@/lib/workflow";
 import type { Routed } from "@/server/events";
@@ -33,13 +35,15 @@ Object.assign(process.env, {
 const { getAuth } = await import("@/server/auth");
 const { hashToken, resetTokenLimits, take } = await import("@/server/apiTokens");
 const { requireRunner } = await import("@/server/runnerAuth");
-const { claimRun, requeueRuns } = await import("@/server/runs");
+const { claimRun, requeueRuns, saveEvents } = await import("@/server/runs");
+const { runEventsPurge } = await import("@/server/jobs/daily");
 const { sweepRuns } = await import("@/server/runState");
 const { setPublisher } = await import("@/server/events");
 const { executeMutation } = await import("@/server/mutation");
 const { MUTATIONS } = await import("@/server/mutations");
 const { membershipFor } = await import("@/server/policy");
 const claimRoute = await import("@/app/api/runner/claim/route");
+const eventsRoute = await import("@/app/api/runner/runs/[id]/events/route");
 
 const runnerToken = () => `tskr_${randomBytes(32).toString("base64url")}`;
 const hex = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -170,6 +174,13 @@ describe.skipIf(!hasDb)("claiming a run", () => {
       stages: DEFAULT_STATUSES.map((s) => ({ statusId: s.id, mode: s.id === "progress" || s.id === "review" ? "ai" : "manual", instruction: "", approveBefore: false, approveAfter: false, model: null, limits: {}, ...(s.id === "progress" ? progress : {}) })),
     });
 
+  /** Until `n` requests wait for a lock. */
+  const waiting = (n: number) =>
+    vi.waitFor(async () => {
+      const { rows } = await db().execute<{ n: number }>(sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`);
+      expect(rows[0].n).toBe(n);
+    }, { timeout: 10_000 });
+
   beforeAll(() => setPublisher((ws, evs) => events.push(...evs.map((e) => ({ ...e, ws })))));
   beforeEach(async () => {
     process.env.RUNNER_TOKEN_HASH = "a".repeat(64);
@@ -201,6 +212,7 @@ describe.skipIf(!hasDb)("claiming a run", () => {
     expect(events).toEqual([
       { ws: WS, event: { type: "settings", id: WS, op: "upd" }, to: "workspace" },
       { ws: WS, event: { type: "task", id: taskId, op: "upd" }, to: { places: [{ type: "project", id: WEBSITE }] } },
+      { ws: WS, event: { type: "run", id, op: "upd" }, to: { places: [{ type: "project", id: WEBSITE }] } },
     ]);
     expect(await claim(now)).toBeNull();
   });
@@ -324,6 +336,7 @@ describe.skipIf(!hasDb)("claiming a run", () => {
       const midnight = new Date("2026-12-11T18:00:00Z");
       for (const id of [second, third]) expect(await run(id)).toMatchObject({ state: "queued", waitReason: "daily_limit", nextAt: midnight, attempt: 0, startedAt: null, config: null });
       expect(told("task").sort()).toEqual([(await run(second)).taskId, (await run(third)).taskId].sort());
+      expect(told("run").sort()).toEqual([second, third].sort());
       expect(await claim(new Date(midnight.getTime() - 1))).toBeNull();
       expect((await claim(midnight))?.id).toBe(second);
       expect(await run(second)).toMatchObject({ waitReason: null });
@@ -447,12 +460,6 @@ describe.skipIf(!hasDb)("claiming a run", () => {
   });
 
   describe("beside other changes", () => {
-    /** Until `n` requests wait for a lock. */
-    const waiting = (n: number) =>
-      vi.waitFor(async () => {
-        const { rows } = await db().execute<{ n: number }>(sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`);
-        expect(rows[0].n).toBe(n);
-      }, { timeout: 10_000 });
     /** Starts `change` and stops it at its audit row: all it writes to the workflow is written, not committed. Then runs `meanwhile`. */
     async function heldAtAudit(change: () => Promise<unknown>, meanwhile: () => Promise<void>) {
       let changing: Promise<unknown> | undefined;
@@ -562,6 +569,343 @@ describe.skipIf(!hasDb)("claiming a run", () => {
         const active = await db().select({ taskId: schema.aiRuns.taskId }).from(schema.aiRuns).where(inArray(schema.aiRuns.state, [...ACTIVE_STATES]));
         expect(active.map((r) => r.taskId).sort()).toEqual(status === "todo" ? [] : [...tasks].sort());
       }
+    });
+  });
+
+  describe("a run's events", () => {
+    const say = (seq: number, text = `Secret line ${seq}`): RunEvent => ({ seq, kind: "message", payload: { text } });
+    const send = (id: string, lease: string, body: Partial<EventsBody> = {}) => saveEvents(id, lease, { events: [], ...body });
+    const refused = (id: string, lease: string, body?: Partial<EventsBody>) => send(id, lease, body).then(() => null, (e: { status: number; code: string }) => [e.status, e.code]);
+    const saved = async (id: string) => (await db().select().from(schema.aiRunEvents).where(eq(schema.aiRunEvents.runId, id)).orderBy(schema.aiRunEvents.seq)).map((e) => e.seq);
+    const usage = (over: Partial<UsageReport> = {}): UsageReport => ({ sessionId: "s1", usd: 1, input: 10, output: 20, cacheRead: 30, cacheWrite: 40, ...over });
+    /** A run the runner has, with 10 seconds left on its lease. */
+    async function leased(over: Partial<typeof schema.aiRuns.$inferInsert> = {}, task: Partial<typeof schema.tasks.$inferInsert> = {}) {
+      const taskId = over.taskId ?? (await addTask(task));
+      const id = await addRun({ state: "running", attempt: 1, leaseToken: "lease", leaseUntil: new Date(Date.now() + 10_000), startedAt: new Date(), ...over, taskId });
+      return { id, taskId };
+    }
+    /** What a run is after S8. */
+    const requeued = { state: "queued", leaseUntil: null, waitReason: "retry", nextAt: new Date(0) };
+    const left = async (id: string) => ((await run(id)).leaseUntil?.getTime() ?? 0) - Date.now();
+    const at = { places: [{ type: "project", id: WEBSITE }] };
+    const runUpd = (id: string, to: object = at) => ({ ws: WS, event: { type: "run", id, op: "upd" }, to });
+    const taskUpd = (id: string, to: object = at) => ({ ws: WS, event: { type: "task", id, op: "upd" }, to });
+
+    it("saves a batch once, however often it comes, and tells the project once", async () => {
+      const { id } = await leased();
+      const file: RunEvent = { seq: 3, kind: "file", payload: { name: "a.md", fileId: null } };
+      expect(await send(id, "lease", { events: [say(1), say(2), say(2, "again"), file] })).toEqual({ cancel: false });
+      expect(await send(id, "lease", { events: [say(1, "other"), say(2), file] })).toEqual({ cancel: false });
+      const rows = await db().select().from(schema.aiRunEvents).where(eq(schema.aiRunEvents.runId, id)).orderBy(schema.aiRunEvents.seq);
+      expect(rows).toMatchObject([say(1), say(2), file]);
+      expect(events).toEqual([runUpd(id)]);
+      await send(id, "lease", { events: [say(3), say(4)] });
+      expect(await saved(id)).toEqual([1, 2, 3, 4]);
+      expect(events).toEqual([runUpd(id), runUpd(id)]);
+    });
+
+    it("renews the lease, also one that ran out, and an empty list does nothing else", async () => {
+      const { id } = await leased();
+      const late = await leased({ leaseUntil: new Date(Date.now() - 5 * MIN) });
+      for (const x of [id, late.id]) {
+        const before = await run(x);
+        expect(await send(x, "lease")).toEqual({ cancel: false });
+        expect(await left(x)).toBeGreaterThan(MIN - 5_000);
+        expect(await left(x)).toBeLessThanOrEqual(MIN);
+        expect(await run(x)).toEqual({ ...before, leaseUntil: expect.any(Date) });
+      }
+      expect(events).toEqual([]);
+    });
+
+    it("refuses another lease and an unknown run, and saves nothing", async () => {
+      const { id } = await leased();
+      const none = await leased({ leaseToken: null, leaseUntil: null, state: "queued" });
+      const before = [await run(id), await run(none.id)];
+      const body = { events: [say(1)], sessionId: "s1", remote: { state: "connected" as const }, usage: usage() };
+      for (const lease of ["old", "", "null"]) for (const x of [id, none.id]) expect(await refused(x, lease, body), `${lease} ${x}`).toEqual([409, "lease_lost"]);
+      expect(await refused(createId(), "lease", body)).toEqual([404, "not_found"]);
+      expect([await run(id), await run(none.id)]).toEqual(before);
+      expect(await saved(id)).toEqual([]);
+      expect(events).toEqual([]);
+    });
+
+    it("S8b: gives a requeued run back to its old runner, on the same attempt", async () => {
+      const { id, taskId } = await leased({ ...requeued, attempt: 2 });
+      expect(await send(id, "lease")).toEqual({ cancel: false });
+      expect(await run(id)).toMatchObject({ state: "running", attempt: 2, waitReason: null, leaseToken: "lease" });
+      expect(await left(id)).toBeGreaterThan(MIN - 5_000);
+      // The card and an open panel both showed "Trying again soon".
+      expect(events).toEqual([runUpd(id), taskUpd(taskId)]);
+      expect(await claim()).toBeNull();
+    });
+
+    it("S8b: not once the run was claimed again", async () => {
+      const { id } = await leased(requeued);
+      const job = (await claim())!;
+      expect(job.id).toBe(id);
+      expect(await refused(id, "lease", { events: [say(1)] })).toEqual([409, "lease_lost"]);
+      expect(await saved(id)).toEqual([]);
+      expect(await send(id, job.lease, { events: [say(1)] })).toEqual({ cancel: false });
+    });
+
+    it("tells a cancelled run's runner to stop, and keeps the lease until it has", async () => {
+      const taskId = await addTask();
+      const { id } = await leased({ taskId });
+      await mutate("task.update", { id: taskId, patch: { status: "todo" } });
+      expect(await send(id, "lease", { events: [say(1)] })).toEqual({ cancel: true });
+      expect(await run(id)).toMatchObject({ state: "canceled" });
+      expect(await left(id)).toBeGreaterThan(MIN - 5_000);
+      // The task's deletion is no reason to leave the process running.
+      await mutate("task.delete", { id: taskId });
+      expect(await send(id, "lease")).toEqual({ cancel: true });
+    });
+
+    it("tells a runner that comes back to stop once its run was given up, not while it was only requeued", async () => {
+      const over = { leaseUntil: new Date(Date.now() - MIN) };
+      const [requeuedRun, givenUp] = [await leased({ ...over, attempt: 2 }), await leased({ ...over, attempt: 3 })];
+      expect(await requeueRuns(WS, new Date(), 90)).toEqual({ requeued: 1, lost: 1 });
+      expect(await send(requeuedRun.id, "lease", { events: [say(1)] })).toEqual({ cancel: false });
+      expect((await run(requeuedRun.id)).state).toBe("running");
+      expect(await send(givenUp.id, "lease", { events: [say(1)] })).toEqual({ cancel: true });
+      expect(await run(givenUp.id)).toMatchObject({ state: "failed", leaseUntil: null, error: { code: "runner_lost" } });
+      expect(await saved(givenUp.id)).toEqual([1]);
+      // Any other failure was the runner's own answer.
+      const other = await leased({ state: "failed", leaseUntil: null, error: { code: "network", message: "Lost", retryable: false } });
+      expect(await send(other.id, "lease")).toEqual({ cancel: false });
+    });
+
+    it("never starts a lease that has ended again", async () => {
+      for (const state of ["canceled", "succeeded", "failed", "awaiting_input", "awaiting_approval"]) {
+        const { id } = await leased({ state, leaseUntil: null });
+        expect(await send(id, "lease", { events: [say(1)] }), state).toEqual({ cancel: state === "canceled" });
+        expect(await run(id), state).toMatchObject({ state, leaseUntil: null });
+      }
+    });
+
+    it("saves the session and the Claude app link, and tells the card only when the connection changes", async () => {
+      const { id, taskId } = await leased();
+      const url = "https://claude.ai/code/session_1";
+      await send(id, "lease", { sessionId: "s1", remote: { state: "connected", sessionId: "r1", url } });
+      expect(await run(id)).toMatchObject({ sessionId: "s1", remoteState: "connected", remoteSessionId: "r1", remoteUrl: url });
+      expect(events).toEqual([runUpd(id), taskUpd(taskId)]);
+      events.length = 0;
+      await send(id, "lease", { sessionId: "s1", remote: { state: "connected", sessionId: "r1", url } });
+      await send(id, "lease", { sessionId: "s2" });
+      expect(events).toEqual([]);
+      await send(id, "lease", { remote: { state: "connected", url: `${url}2` } });
+      expect(events).toEqual([runUpd(id)]);
+      // The session can still be read once the connection is off.
+      await send(id, "lease", { remote: { state: "off" } });
+      expect(await run(id)).toMatchObject({ sessionId: "s2", remoteState: "off", remoteSessionId: "r1", remoteUrl: `${url}2` });
+      expect(events).toEqual([runUpd(id), runUpd(id), taskUpd(taskId)]);
+    });
+
+    it.each(["https://claude.ai.evil.com/x", "https://evil.com/https://claude.ai/", "https://claude.ai@evil.com/", "https://me:pw@claude.ai/x", "https://claude.ai:8443/x", "https://www.claude.ai/x"])("doesn't save the link %s", async (url) => {
+      const { id } = await leased();
+      await send(id, "lease", { remote: { state: "connected", url } });
+      expect(await run(id)).toMatchObject({ remoteState: "connected", remoteUrl: null });
+    });
+
+    it("adds up usage, once per report", async () => {
+      const { id } = await leased();
+      await send(id, "lease", { usage: usage() });
+      await send(id, "lease", { usage: usage() });
+      await send(id, "lease", { usage: usage({ usd: 1.5, output: 25 }) });
+      expect((await run(id)).usage).toEqual({ total: { usd: 1.5, input: 10, output: 25, cacheRead: 30, cacheWrite: 40 }, last: usage({ usd: 1.5, output: 25 }) });
+      // A retry (S17) starts with the old run's last report only.
+      const retry = await leased({ usage: { last: usage() } });
+      await send(retry.id, "lease", { usage: usage({ usd: 3 }) });
+      expect((await run(retry.id)).usage).toMatchObject({ total: { usd: 2, input: 0 } });
+      expect(events).toEqual([]);
+    });
+
+    it("tells the project the task is in now", async () => {
+      const taskId = await addTask({ projectId: STORE });
+      const { id } = await leased({ taskId });
+      await send(id, "lease", { events: [say(1)] });
+      expect(events).toEqual([runUpd(id, { places: [{ type: "project", id: STORE }] })]);
+    });
+
+    it("publishes ids only", async () => {
+      const { id } = await leased(requeued, { name: "Secret task" });
+      await send(id, "lease", { events: [say(1)], sessionId: "Secret-session", remote: { state: "connected", sessionId: "Secret-remote", url: "https://claude.ai/Secret" }, usage: usage({ sessionId: "Secret-usage" }) });
+      expect(events.length).toBeGreaterThan(0);
+      expect(JSON.stringify(events)).not.toMatch(/secret|lease/i);
+    });
+
+    describe("beside other changes", () => {
+      /** Runs `first` up to its lock on the run's event table, then `second`, then lets both go on. */
+      async function stopped<A, B>(first: () => Promise<A>, second: () => Promise<B>, waits: boolean): Promise<[A, B]> {
+        let a: Promise<A> | undefined;
+        let b: Promise<B> | undefined;
+        await db().transaction(async (tx) => {
+          await tx.execute(sql`lock table ai_run_events in access exclusive mode`);
+          a = first();
+          await waiting(1);
+          b = second();
+          if (waits) await waiting(2);
+          else await b;
+        });
+        return Promise.all([a!, b!]);
+      }
+
+      it("the same batch twice at once is saved, counted and told once", async () => {
+        const { id } = await leased();
+        const body = { events: [say(1), say(2)], usage: usage() };
+        await stopped(() => send(id, "lease", body), () => send(id, "lease", body), true);
+        expect(await saved(id)).toEqual([1, 2]);
+        expect((await run(id)).usage).toMatchObject({ total: { usd: 1 } });
+        expect(events).toEqual([runUpd(id)]);
+      });
+
+      it("S8b: a claim passes over the run its old runner is taking back", async () => {
+        const { id } = await leased(requeued);
+        const [reply, job] = await stopped(() => send(id, "lease", { events: [say(1)] }), () => claim(), false);
+        expect([reply, job]).toEqual([{ cancel: false }, null]);
+        expect(await run(id)).toMatchObject({ state: "running", leaseToken: "lease", attempt: 1 });
+      });
+
+      it("S8b: the old runner waits for a claim that has the run, then is refused", async () => {
+        const { id } = await leased(requeued);
+        const [job, reply] = await stopped(() => claim(), () => refused(id, "lease", { events: [say(1)] }), true);
+        expect(reply).toEqual([409, "lease_lost"]);
+        expect(await saved(id)).toEqual([]);
+        expect(await run(id)).toMatchObject({ state: "running", leaseToken: job!.lease, attempt: 2 });
+      });
+
+      it("the requeue job leaves a run whose lease is being renewed", async () => {
+        const { id } = await leased({ leaseUntil: new Date(Date.now() - MIN) });
+        await stopped(() => send(id, "lease", { events: [say(1)] }), () => requeueRuns(WS, new Date(), 90), false);
+        expect(await run(id)).toMatchObject({ state: "running", attempt: 1 });
+        expect(await left(id)).toBeGreaterThan(0);
+      });
+
+      it.each<[string, string, (taskId: string) => Promise<unknown>]>([
+        ["a move to another project", STORE, (id) => mutate("task.move", { id, projectId: STORE })],
+        ["the task leaving the stage", WEBSITE, (id) => mutate("task.update", { id, patch: { status: "todo" } })],
+        ["the workspace's deletion", WEBSITE, async () => mutate("workspace.delete", { confirm: "noor-studio" }, new Headers({ cookie: await cookieFor(OWNER) }))],
+      ])("S8b: %s waits for the batch, then cancels; the next batch says so", async (_what, project, change) => {
+        const { id, taskId } = await leased(requeued);
+        const [reply] = await stopped(() => send(id, "lease", { events: [say(1)] }), () => change(taskId), true);
+        expect(reply).toEqual({ cancel: false });
+        expect(await run(id)).toMatchObject({ state: "canceled", leaseToken: "lease" });
+        events.length = 0;
+        expect(await send(id, "lease", { events: [say(2)] })).toEqual({ cancel: true });
+        expect(events).toEqual([runUpd(id, { places: [{ type: "project", id: project }] })]);
+      });
+
+      it("a batch waits for a change that is cancelling the run, then says so", async () => {
+        const { id, taskId } = await leased(requeued);
+        await db().insert(schema.aiRunRequests).values({ id: createId(), runId: id, workspaceId: WS, kind: "input" });
+        let both: [Promise<unknown>, ReturnType<typeof send>] | undefined;
+        await db().transaction(async (tx) => {
+          await tx.select({ id: schema.aiRunRequests.id }).from(schema.aiRunRequests).for("update");
+          const change = mutate("task.move", { id: taskId, projectId: STORE });
+          await waiting(1);
+          both = [change, send(id, "lease", { events: [say(1)] })];
+          await waiting(2);
+        });
+        expect((await Promise.all(both!))[1]).toEqual({ cancel: true });
+        expect((await run(id)).state).toBe("canceled");
+        expect(events).toContainEqual(runUpd(id, { places: [{ type: "project", id: STORE }] }));
+      });
+
+      it("batches, claims, task changes, saves and the jobs at once: nothing fails but a lost lease", async () => {
+        const rows: { id: string; taskId: string }[] = [];
+        for (let i = 0; i < 4; i++) rows.push(await leased(requeued));
+        for (let round = 0; round < 6; round++) {
+          await Promise.all([
+            ...rows.flatMap(({ id }) => [1, 2].map((n) => refused(id, "lease", { events: [say(round * 2 + n)], usage: usage({ usd: round }) }).then((e) => expect([null, "lease_lost"]).toContain(e && e[1])))),
+            ...rows.map(({ taskId }) => mutate("task.update", { id: taskId, patch: { status: round % 2 ? "progress" : "review" } })),
+            claim(),
+            save(),
+            sweepRuns(WS),
+            requeueRuns(WS, new Date(Date.now() + 5 * MIN), 90),
+            runEventsPurge(WS, new Date(Date.now() + 31 * DAY)),
+          ]);
+        }
+      });
+    });
+
+    describe("POST /api/runner/runs/:id/events", () => {
+      const token = runnerToken();
+      beforeEach(() => {
+        process.env.RUNNER_TOKEN_HASH = hex(token);
+      });
+      const auth = { authorization: `Bearer ${token}`, "x-lease-token": "lease" };
+      const post = (id: string, body: unknown, headers: Record<string, string> = auth) =>
+        eventsRoute.POST(new Request(`https://tasky.test/api/runner/runs/${id}/events`, { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) }), { params: Promise.resolve({ id }) });
+      const answerOf = async (res: Response) => [res.status, await res.json()];
+
+      it("answers the runner that holds the lease only", async () => {
+        const { id } = await leased();
+        const body = { events: [say(1)] };
+        expect(await answerOf(await post(id, body, { "x-lease-token": "lease" }))).toEqual([401, { error: "invalid_token" }]);
+        expect(await answerOf(await post(id, body, { ...auth, "x-lease-token": "other" }))).toEqual([409, { error: "lease_lost" }]);
+        expect(await answerOf(await post(id, body, { authorization: auth.authorization }))).toEqual([409, { error: "lease_lost" }]);
+        for (const unknown of [createId(), "a\0b"]) expect(await answerOf(await post(unknown, body))).toEqual([404, { error: "not_found" }]);
+        expect(await saved(id)).toEqual([]);
+        const res = await post(id, body);
+        expect(res.headers.get("cache-control")).toBe("private, no-store");
+        expect(await answerOf(res)).toEqual([200, { cancel: false }]);
+        delete process.env.RUNNER_TOKEN_HASH;
+        expect((await post(id, body)).status).toBe(404);
+      });
+
+      it("answers 400 to a body that doesn't match, and saves nothing of it", async () => {
+        const { id } = await leased();
+        for (const body of ["{", "null", { events: [say(1)], extra: 1 }, { events: [{ ...say(1), kind: "nope" }] }, { events: Array.from({ length: 65 }, (_, i) => say(i + 1)) }])
+          expect(await answerOf(await post(id, body))).toEqual([400, { error: "invalid" }]);
+        expect(await saved(id)).toEqual([]);
+      });
+
+      it("takes a body of 1 MiB, in bytes, and drops what Postgres refuses", async () => {
+        const { id } = await leased();
+        // The caps cut the text afterwards. "é" is 2 bytes.
+        const body = (bytes: number) => {
+          const empty = JSON.stringify({ events: [say(1, "a\0")] }).length;
+          return JSON.stringify({ events: [say(1, `a\0${"é".repeat((bytes - empty) / 2)}${"x".repeat((bytes - empty) % 2)}`)] });
+        };
+        expect(new TextEncoder().encode(body(1024 * 1024)).length).toBe(1024 * 1024);
+        expect((await post(id, body(1024 * 1024 + 1))).status).toBe(400);
+        expect(await saved(id)).toEqual([]);
+        expect((await post(id, body(1024 * 1024))).status).toBe(200);
+        expect(await saved(id)).toEqual([1]);
+      });
+
+      it("stops reading once a body passes 1 MiB, whatever its content-length says", async () => {
+        const { id } = await leased();
+        let chunks = 0;
+        let stopped = false;
+        const endless = new ReadableStream<Uint8Array>({
+          pull: (c) => {
+            if (++chunks > 100) return c.close();
+            c.enqueue(new Uint8Array(64 * 1024).fill(32));
+          },
+          cancel: () => void (stopped = true),
+        });
+        const request = new Request(`https://tasky.test/api/runner/runs/${id}/events`, { method: "POST", headers: { ...auth, "content-length": "10" }, body: endless, duplex: "half" } as RequestInit);
+        expect(await answerOf(await eventsRoute.POST(request, { params: Promise.resolve({ id }) }))).toEqual([400, { error: "invalid" }]);
+        expect(stopped).toBe(true);
+        expect(chunks).toBeLessThan(25);
+      });
+
+      it("logs neither text nor lease, also when it fails", async () => {
+        const lines: string[] = [];
+        for (const level of ["log", "info", "warn", "error"] as const) vi.spyOn(console, level).mockImplementation((...args) => void lines.push(args.map(String).join(" ")));
+        const { id } = await leased({ leaseToken: "private-lease" });
+        const headers = { ...auth, "x-lease-token": "private-lease" };
+        expect((await post(id, { events: [say(1)] }, headers)).status).toBe(200);
+        await db().execute(sql`alter table ai_run_events add constraint runner_test_fail check (seq <> 2) not valid`);
+        try {
+          expect(await answerOf(await post(id, { events: [say(2)] }, headers))).toEqual([500, { error: "server_error" }]);
+        } finally {
+          await db().execute(sql`alter table ai_run_events drop constraint runner_test_fail`);
+        }
+        expect(lines.join("\n")).toContain("23514");
+        expect(lines.join("\n")).toContain(id);
+        expect(lines.join("\n")).not.toMatch(/secret|private-lease/i);
+      });
     });
   });
 

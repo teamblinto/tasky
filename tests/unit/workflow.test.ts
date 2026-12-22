@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RUN_STATES } from "../../lib/runner.ts";
+import { RUN_STATES, type UsageReport } from "../../lib/runner.ts";
 import { applyTemplate, BUILTIN_TEMPLATES } from "../../lib/statusEditor.ts";
 import { DEFAULT_STATUSES, normalizeStatusList } from "../../lib/tasks.ts";
-import { ACTIVE_STATES, defaultStages, nextStage, WORKFLOW_SCHEMAS, type StageMode } from "../../lib/workflow.ts";
+import { ACTIVE_STATES, addUsage, defaultStages, nextStage, WORKFLOW_SCHEMAS, type StageMode } from "../../lib/workflow.ts";
 import type { Snapshot } from "@/server/snapshot";
 import { loadWorkflow, openStatusEditor, sedDirty, statusEditorValues } from "@/ui/places/statusEditorValues";
 import type { UiState } from "@/ui/shell/viewModel";
@@ -12,6 +12,31 @@ import { taskValues } from "@/ui/tasks/taskValues";
 const template = BUILTIN_TEMPLATES.find((t) => t.id === "tpl-workflow")!;
 const list = () => applyTemplate(template.statuses, DEFAULT_STATUSES);
 const modes: Record<string, StageMode> = { blocked: "off_path" };
+
+describe("addUsage", () => {
+  const none = { usd: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+  const report = (over: Partial<UsageReport> = {}): UsageReport => ({ sessionId: "a", usd: 1, input: 10, output: 20, cacheRead: 30, cacheWrite: 40, ...over });
+  const add = (...reports: UsageReport[]) => reports.reduce(addUsage, { total: none, last: null });
+
+  it("adds everything of a new session and the difference within one", () => {
+    expect(add(report())).toEqual({ total: { usd: 1, input: 10, output: 20, cacheRead: 30, cacheWrite: 40 }, last: report() });
+    expect(add(report(), report({ usd: 1.5, output: 25 }))).toEqual({ total: { usd: 1.5, input: 10, output: 25, cacheRead: 30, cacheWrite: 40 }, last: report({ usd: 1.5, output: 25 }) });
+    expect(add(report(), report({ sessionId: "b" })).total).toEqual({ usd: 2, input: 20, output: 40, cacheRead: 60, cacheWrite: 80 });
+    expect(addUsage({ total: none, last: report() }, report({ usd: 3 })).total).toEqual({ ...none, usd: 2 });
+  });
+
+  it("changes nothing for the same report twice", () => {
+    const once = add(report());
+    expect(addUsage(once, report())).toEqual(once);
+  });
+
+  it("counts a lower number as zero, and only what is new after it", () => {
+    const lower = add(report(), report({ usd: 0.5, input: 12 }));
+    expect(lower.total).toEqual({ usd: 1, input: 12, output: 20, cacheRead: 30, cacheWrite: 40 });
+    // An old report that came late isn't counted again by the next one.
+    expect(addUsage(lower, report({ usd: 1.25, input: 12 })).total).toMatchObject({ usd: 1.25, input: 12 });
+  });
+});
 
 describe("nextStage", () => {
   it("walks the workflow, skipping Blocked", () => {
