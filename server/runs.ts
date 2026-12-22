@@ -1,30 +1,34 @@
 // What the AI runner does with runs (docs/ai-workflow-implementation-plan.md
-// P2-2 to P2-4): it claims the next one under a lease, saves what the run
+// P2-2 to P2-5): it claims the next one under a lease, saves what the run
 // does and how it ends, which may move the task to its next stage, and a run
 // whose lease ran out comes back to the queue. Also what Tasky knows about the
-// runner itself, and what people read of a run.
+// runner itself, what people read of a run, and how they start, cancel and
+// decide about one.
 //
 // Lock order: server/runState.ts. A claim takes a workflow and a run, and the
 // `run-requeue` job a run, all with SKIP LOCKED: neither ever waits for a lock
 // another change holds, so neither can be part of a deadlock. Saving events
 // waits for the run while it holds nothing, and takes nothing after it.
-// Finishing takes the whole order: workspace, workflow, task, run.
+// Finishing, and what people do, takes the whole order: workspace, workflow,
+// task, run, then its requests and the notifications about them.
 import { randomBytes } from "node:crypto";
-import { and, asc, desc, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, lte, max, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, lte, max, or, sql, type SQL } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { createId, isValidId } from "../lib/ids.ts";
 import { isRichTextEmpty, markdownToHtml, richTextToPlain } from "../lib/richText.ts";
 import type { ClaimBody, ClaimReply, EventsBody, EventsReply, FinishBody, FinishReply, RunConfig, RunEvent, RunJob, RunState, UsageWindow } from "../lib/runner.ts";
-import { ACTIVE_STATES, addUsage, DEFAULT_LIMITS, DEFAULT_MODEL, MAX_CHANGES, nextStage, NO_USAGE, type AiRunner, type RunEventsPage, type RunUsage, type RunView, type StageMode, type TaskRun } from "../lib/workflow.ts";
-import { projectStatuses, taskFromRow, withOutOfSprint } from "../lib/tasks.ts";
+import { ACTIVE_STATES, addUsage, DEFAULT_LIMITS, DEFAULT_MODEL, MAX_CHANGES, nextStage, NO_USAGE, WORKFLOW_SCHEMAS, type AiRunner, type Decision, type RunEventsPage, type RunResult, type RunUsage, type RunView, type StageMode, type TaskRun } from "../lib/workflow.ts";
+import { projectStatuses, taskFromRow, withOutOfSprint, type Task } from "../lib/tasks.ts";
 import { cleanHtml } from "./comments.ts";
 import { publish, type Routed } from "./events.ts";
-import type { Emit, Tx } from "./mutation.ts";
-import { canRun, HttpError, isProjectMember, loadAccessData, type MemberCtx, type PlaceData, type Role } from "./policy.ts";
-import { holdWorkflow, holdWorkspace, runsAfterStatus } from "./runState.ts";
+import { defineMutation, type Emit, type Tx } from "./mutation.ts";
+import { readRequestNotes } from "./notify.ts";
+import { canRun, HttpError, loadAccessData, type MemberCtx, type RunAction } from "./policy.ts";
+import { runnerConfigured } from "./runnerConfig.ts";
+import { aiStage, askPerson, cancelRuns, holdWorkflow, holdWorkspace, runsAfterStatus, stageName, starterMayContinue } from "./runState.ts";
 import { TASK_COLUMNS } from "./snapshot.ts";
-import { actorOf, dayStart, loadWorld, lockTasks, todayIn, writeTaskChange } from "./tasks.ts";
+import { actorOf, dayStart, loadWorld, lockTasks, todayIn, writeTaskChange, type World } from "./tasks.ts";
 
 const r = schema.aiRuns;
 const t = schema.tasks;
@@ -40,8 +44,10 @@ const LEASE_MS = 60_000;
 const MAX_ATTEMPTS = 3;
 /** How long a run waits after Claude refused the login. */
 const LOGIN_WAIT_MS = 5 * 60_000;
-/** How often one finish call tries to save. */
-const FINISH_TRIES = 3;
+/** How often one finish, or what one person does with a run, is tried. */
+const TRIES = 3;
+/** How long what a run did is kept (the `run-events-purge` job). */
+export const EVENT_DAYS = 30;
 /** How full a usage window may get before no run starts. */
 const FULL_PERCENT = 85;
 /** Without a call for this long, the runner is offline. */
@@ -179,29 +185,27 @@ async function takeRun(tx: Tx, now: Date): Promise<{ runId: string; workspaceId:
   return { ...took, job };
 }
 
-/** A stage's name in its project's list: a project with a workflow has one of its own. */
-const stageName = (statuses: unknown, id: string) => ((statuses ?? []) as { id: string; name: string }[]).find((x) => x.id === id)?.name ?? id;
-
-/** What Claude is told first: a person's decision it hasn't had yet, else to go on or to start. */
-async function nextMessage(tx: Tx, run: typeof r.$inferSelect): Promise<RunJob["next"]> {
+/** The answer or the changes a run was given last, unless Claude had them: an attempt that saved something since then has. */
+async function unheard(tx: Tx, runId: string): Promise<typeof q.$inferSelect | null> {
   const [last] = await tx
     .select({
-      state: q.state,
-      payload: q.payload,
-      response: q.response,
-      // An attempt that saved something since then has had it.
+      request: q,
       heard: sql<boolean>`${exists(tx.select({ seq: e.seq }).from(e).where(and(eq(e.runId, q.runId), sql`${e.createdAt} > ${q.decidedAt}`)))}`,
     })
     .from(q)
-    .where(and(eq(q.runId, run.id), isNotNull(q.decidedAt)))
+    .where(and(eq(q.runId, runId), isNotNull(q.decidedAt)))
     .orderBy(desc(q.decidedAt))
     .limit(1);
-  if (last && !last.heard) {
-    if (last.state === "changes") return { kind: "changes", text: last.response ?? "" };
-    if (last.state === "answered") {
-      const questions = ((last.payload as { questions?: string[] }).questions ?? []).map((x, i) => `${i + 1}. ${x}`).join("\n");
-      return { kind: "answer", text: `${questions}\n\nAnswer:\n${last.response ?? ""}` };
-    }
+  return last && !last.heard && ["changes", "answered"].includes(last.request.state) ? last.request : null;
+}
+
+/** What Claude is told first: a person's decision it hasn't had yet, else to go on or to start. */
+async function nextMessage(tx: Tx, run: typeof r.$inferSelect): Promise<RunJob["next"]> {
+  const last = await unheard(tx, run.id);
+  if (last?.state === "changes") return { kind: "changes", text: last.response ?? "" };
+  if (last) {
+    const questions = ((last.payload as { questions?: string[] }).questions ?? []).map((x, i) => `${i + 1}. ${x}`).join("\n");
+    return { kind: "answer", text: `${questions}\n\nAnswer:\n${last.response ?? ""}` };
   }
   return run.sessionId ? { kind: "resume", text: "Continue from where you left off." } : { kind: "start", text: "" };
 }
@@ -415,12 +419,6 @@ export async function markRunnerOffline(now: Date): Promise<{ offline: number }>
   return { offline: set ? 1 : 0 };
 }
 
-/** Whether a run may move its task on by itself: whoever started it is still a member or above who can open its project. */
-export function starterMayContinue(roles: Map<string, Role>, data: PlaceData, run: { startedBy: string | null; projectId: string }): boolean {
-  const role = roles.get(run.startedBy ?? "");
-  return role !== "guest" && isProjectMember(role, run.startedBy ?? "", run.projectId, data);
-}
-
 /**
  * Moves the task of a run that just succeeded to its next stage, as Claude,
  * and starts that stage's run for `startedBy`. Nothing when the task isn't in
@@ -449,8 +447,10 @@ export async function advance(tx: Tx, emit: Emit, run: Pick<typeof r.$inferSelec
   const { after } = await writeTaskChange(tx, w, emit, before, withOutOfSprint({ ...before, status }, before, w.sprints), { workspaceId, userId: "", runId });
   await tx.insert(schema.auditLog).values({ id: createId(), workspaceId, actorId: null, via: "ai", action: "run.advance", targetType: "task", targetId: before.id, details: { runId, from: statusId, to: status } });
   // Completing never starts a run, also when the task repeats and reopens. Someone without a role can't start one alone.
-  await runsAfterStatus(tx, emit, { workspaceId, before, after, by: { userId: startedBy, role: w.roles.get(startedBy) ?? "guest" }, start: status !== "done" });
+  await runsAfterStatus(tx, emit, w, { workspaceId, before, after, by: { userId: startedBy, role: w.roles.get(startedBy) ?? "guest" }, start: status !== "done", ai: true });
 }
+
+const isDeadlock = (error: unknown) => (error as { cause?: { code?: string } })?.cause?.code === "40P01";
 
 /** Claude's words as a comment: the summary, then the questions as a list. */
 type Said = { html: string; text: string; questions: string[] };
@@ -473,7 +473,7 @@ function wordsOf(body: FinishBody): Said | null {
  * run's state and changes nothing; after a run went back to the queue its
  * lease is gone (409).
  * Emits, to the task's project: run upd and task upd, comment new, and what
- * `advance` emits.
+ * `advance` emits. Inbox new to the person a run now waits for.
  */
 export async function finishRun(runId: string, lease: string, body: FinishBody): Promise<FinishReply> {
   // Before the transaction: nobody waits for a lock meanwhile.
@@ -484,7 +484,7 @@ export async function finishRun(runId: string, lease: string, body: FinishBody):
     const done = await getDb()
       .transaction((tx) => finishIn(tx, (event, to) => void events.push({ event, to }), runId, lease, body, said))
       .catch((error: unknown) => {
-        if (tries < FINISH_TRIES && (error as { cause?: { code?: string } })?.cause?.code === "40P01") return null;
+        if (tries < TRIES && isDeadlock(error)) return null;
         throw error;
       });
     if (done) {
@@ -492,7 +492,7 @@ export async function finishRun(runId: string, lease: string, body: FinishBody):
       return { state: done.state };
     }
     // The runner sends it again.
-    if (tries >= FINISH_TRIES) throw new Error("the task kept changing project");
+    if (tries >= TRIES) throw new Error("the task kept changing project");
   }
 }
 
@@ -504,7 +504,7 @@ async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: 
   await holdWorkspace(tx, workspaceId);
   await holdWorkflow(tx, workspaceId, projectId);
   await lockTasks(tx, eq(t.id, taskId));
-  const [task] = await tx.select({ projectId: t.projectId }).from(t).where(eq(t.id, taskId));
+  const [task] = await tx.select({ projectId: t.projectId, pm: t.pmId, assignee: t.assigneeId }).from(t).where(eq(t.id, taskId));
   if (task && task.projectId !== projectId) return null;
   const { run } = await holdLease(tx, runId, lease);
 
@@ -532,9 +532,10 @@ async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: 
   const requeue = (inMs: number, set: Partial<typeof r.$inferInsert>) => save("queued", { nextAt: new Date(now.getTime() + inMs), leaseToken: null, ...set });
   // Not the run's fault, so it costs no attempt.
   const spared = { attempt: Math.max(0, run.attempt - 1) };
-  const ask = (kind: "result" | "input", payload: object) => tx.insert(q).values({ id: createId(), runId, workspaceId, kind, payload });
+  const ask = (w: World, kind: "result" | "input", payload?: object) =>
+    askPerson(tx, emit, w, { run, task: { id: taskId, projectId, pm: task?.pm ?? "", assignee: task?.assignee ?? "" }, kind, payload, stage: (run.config as RunConfig).stage.name });
 
-  /** By nobody but the run. No notification: the approval note covers it. */
+  /** By nobody but the run. No notification: the one about the request covers it. */
   const comment = async () => {
     if (!said?.html) return;
     await tx.insert(schema.comments).values({ id: createId(), workspaceId, taskId, authorId: null, runId, html: said.html, text: said.text });
@@ -559,7 +560,7 @@ async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: 
       return save("canceled", { finishedAt: now, error: { code: "claude_error", message: "The runner stopped this run.", retryable: true } });
     case "needs_input": {
       const saved = await save("awaiting_input");
-      await ask("input", { questions: said!.questions });
+      await ask(await loadWorld(tx, { workspaceId }), "input", { questions: said!.questions });
       await comment();
       return saved;
     }
@@ -568,13 +569,183 @@ async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: 
         ? await tx.select({ id: schema.files.id }).from(schema.files).where(and(inArray(schema.files.id, body.files), eq(schema.files.runId, runId), isNull(schema.files.deletedAt)))
         : [];
       const result = { summary: body.summary, files: [...new Set(body.files)].filter((id) => own.some((f) => f.id === id)) };
-      const { roles, data } = await loadWorld(tx, { workspaceId });
-      const approve = (run.config as RunConfig).approveAfter || !starterMayContinue(roles, data, { startedBy: run.startedBy, projectId });
+      const w = await loadWorld(tx, { workspaceId });
+      const approve = (run.config as RunConfig).approveAfter || !starterMayContinue(w.roles, w.data, { startedBy: run.startedBy, projectId });
       const saved = await save(approve ? "awaiting_approval" : "succeeded", { result, ...(approve ? {} : { finishedAt: now }) });
       await comment();
-      if (approve) await ask("result", {});
+      if (approve) await ask(w, "result");
       else await advance(tx, emit, run, run.startedBy!);
       return saved;
     }
   }
 }
+
+/** Thrown to start again with other locks. */
+class TaskMoved extends Error {}
+
+type OnTask = { tx: Tx; emit: Emit; w: World; task: Task };
+
+/**
+ * Lets a person change a run of the live task `where` finds, with everything
+ * held that the change may need (lock order: server/runState.ts), and with
+ * their role and access as they are then. 404 for whoever can't open the
+ * task's project, as if nothing were there; 403 for a guest who can.
+ *
+ * Each try is a savepoint, since the workflow to hold is the one of the
+ * task's project: when the task changed project meanwhile, or after a deadlock
+ * (a sprint change locks sprints before tasks), going back lets the locks go.
+ */
+async function onTask<T>(outer: Tx, ctx: MemberCtx, send: Emit, action: RunAction, where: SQL, change: (on: OnTask) => Promise<T>): Promise<T> {
+  const { workspaceId } = ctx;
+  const notFound = () => new HttpError(404, "not_found");
+  for (let tries = 1; ; tries++) {
+    const events: Parameters<Emit>[] = [];
+    try {
+      const done = await outer.transaction(async (tx) => {
+        const [found] = await tx.select({ id: t.id, projectId: t.projectId }).from(t).where(and(eq(t.workspaceId, workspaceId), where));
+        if (!found) throw notFound();
+        await holdWorkspace(tx, workspaceId);
+        await holdWorkflow(tx, workspaceId, found.projectId);
+        await lockTasks(tx, eq(t.id, found.id));
+        const w = await loadWorld(tx, ctx);
+        const [row] = await tx
+          .select(TASK_COLUMNS)
+          .from(t)
+          .innerJoin(schema.workspaces, and(eq(schema.workspaces.id, t.workspaceId), isNull(schema.workspaces.deletedAt)))
+          .where(and(eq(t.id, found.id), isNull(t.deletedAt)));
+        if (!row) throw notFound();
+        const task = taskFromRow(row);
+        if (task.projectId !== found.projectId) throw new TaskMoved();
+        const role = w.roles.get(ctx.userId);
+        const actor = role ? { role, userId: ctx.userId } : null;
+        if (!canRun(actor, "view", task.projectId, w.data)) throw notFound();
+        if (!canRun(actor, action, task.projectId, w.data)) throw new HttpError(403, "forbidden");
+        return change({ tx, emit: (...event) => void events.push(event), w, task });
+      });
+      for (const event of events) send(...event);
+      return done;
+    } catch (error) {
+      if (tries >= TRIES || !(error instanceof TaskMoved || isDeadlock(error))) throw error;
+    }
+  }
+}
+
+/** Tells the card and an open run panel, after commit. */
+function emitRun(emit: Emit, task: Task, runId: string) {
+  const to = { places: [{ type: "project" as const, id: task.projectId }] };
+  emit({ type: "run", id: runId, op: "upd" }, to);
+  emit({ type: "task", id: task.id, op: "upd" }, to);
+}
+
+/**
+ * Starts a run for a task that is in an AI stage. After a failed or cancelled
+ * one it is a retry (S17): the same session, with what a person said that
+ * Claude never got. Emits: run upd, task upd.
+ */
+const runStart = defineMutation({
+  name: "run.start",
+  scope: "workspace",
+  schema: WORKFLOW_SCHEMAS["run.start"],
+  run: ({ ctx, input, tx, emit }): Promise<RunResult> =>
+    onTask(tx, ctx, emit, "start", eq(t.id, input.taskId), async ({ tx, emit, task }) => {
+      if (!runnerConfigured()) throw new HttpError(409, "runner_off");
+      if (task.parent || !(await aiStage(tx, task.projectId, task.status))) throw new HttpError(409, "not_ai_stage");
+      const [last] = await tx.select().from(r).where(and(eq(r.taskId, task.id), eq(r.projectId, task.projectId), eq(r.statusId, task.status))).orderBy(desc(r.createdAt)).limit(1);
+      const old = last?.state === "failed" || last?.state === "canceled" ? last : null;
+      const id = createId();
+      const { last: reported } = usageOf(old ?? { usage: {} });
+      const made = await tx
+        .insert(r)
+        .values({
+          id,
+          workspaceId: ctx.workspaceId,
+          projectId: task.projectId,
+          taskId: task.id,
+          statusId: task.status,
+          state: "queued",
+          startedBy: ctx.userId,
+          // Not when this began: a run that ended while it waited for the task is older.
+          createdAt: sql`clock_timestamp()`,
+          ...(old && { sessionId: old.sessionId, remoteSessionId: old.remoteSessionId, remoteUrl: old.remoteUrl, remoteState: old.remoteState }),
+          ...(reported && { usage: { last: reported } }),
+        })
+        .onConflictDoNothing()
+        .returning({ id: r.id });
+      if (!made.length) throw new HttpError(409, "active");
+      const said = old && (await unheard(tx, old.id));
+      // The purge takes the events that show whether Claude had an older one.
+      if (said && said.decidedAt!.getTime() > Date.now() - EVENT_DAYS * DAY) await tx.insert(q).values({ ...said, id: createId(), runId: id });
+      emitRun(emit, task, id);
+      return { run: { id, state: "queued" } };
+    }),
+});
+
+/** Cancels an active run; the runner hears of it at its next call. Emits: as cancelRuns. */
+const runCancel = defineMutation({
+  name: "run.cancel",
+  scope: "workspace",
+  schema: WORKFLOW_SCHEMAS["run.cancel"],
+  run: ({ ctx, input, tx, emit }): Promise<RunResult> =>
+    onTask(tx, ctx, emit, "cancel", eq(t.id, sql`(select ${r.taskId} from ${r} where ${r.id} = ${input.runId})`), async ({ tx, emit }) => {
+      if (!(await cancelRuns(tx, emit, eq(r.id, input.runId))).length) throw new HttpError(409, "not_active");
+      return { run: { id: input.runId, state: "canceled" } };
+    }),
+});
+
+/** What a request becomes, by its kind. A decision that isn't here doesn't fit it. */
+const DECIDED: Record<string, Partial<Record<Decision, string>>> = {
+  start: { approve: "approved", stop: "stopped" },
+  result: { approve: "approved", changes: "changes", stop: "stopped" },
+  input: { answer: "answered", stop: "stopped" },
+};
+
+/**
+ * A person's word on what a run waits for (S3, S4, S11, S14, S15). The first
+ * one counts. `text` goes to Claude with the next claim and nowhere else.
+ * Emits: run upd, task upd, inbox upd to who was told of the request, and
+ * after an approved result what `advance` emits.
+ */
+const runDecide = defineMutation({
+  name: "run.decide",
+  scope: "workspace",
+  schema: WORKFLOW_SCHEMAS["run.decide"],
+  run: ({ ctx, input, tx, emit }): Promise<RunResult> =>
+    onTask(tx, ctx, emit, "decide", eq(t.id, sql`(select ${r.taskId} from ${r} join ${q} on ${q.runId} = ${r.id} where ${q.id} = ${input.requestId})`), async ({ tx, emit, w, task }) => {
+      const { requestId, decision } = input;
+      const [run] = await tx.select().from(r).where(eq(r.id, sql`(select ${q.runId} from ${q} where ${q.id} = ${requestId})`)).for("no key update");
+      const [{ kind }] = await tx.select({ kind: q.kind }).from(q).where(eq(q.id, requestId));
+      const state = DECIDED[kind]?.[decision];
+      if (!state) throw new HttpError(400, "invalid");
+      // The time now, with the run held: events saved while this waited came before it, so they don't count as proof that Claude had the text.
+      const decided = await tx
+        .update(q)
+        .set({ state, decidedBy: ctx.userId, decidedAt: sql`clock_timestamp()`, response: input.text || null })
+        .where(and(eq(q.id, requestId), eq(q.state, "pending")))
+        .returning({ id: q.id });
+      if (!decided.length) throw new HttpError(409, "already_decided");
+      if (state === "changes" && (await tx.$count(q, and(eq(q.runId, run.id), eq(q.state, "changes")))) > MAX_CHANGES) throw new HttpError(409, "too_many_rounds");
+      await readRequestNotes(tx, emit, ctx.workspaceId, [requestId]);
+
+      const now = new Date();
+      const save = async (state: RunState, set: Partial<typeof r.$inferInsert>): Promise<RunResult> => {
+        await tx.update(r).set({ ...set, state }).where(eq(r.id, run.id));
+        emitRun(emit, task, run.id);
+        return { run: { id: run.id, state } };
+      };
+      if (decision === "stop") return save("canceled", { finishedAt: now });
+      if (kind === "start") {
+        // Someone has to stand for the run: a guest can't, nor who left since.
+        const stays = starterMayContinue(w.roles, w.data, { startedBy: run.startedBy, projectId: task.projectId });
+        return save("queued", stays ? {} : { startedBy: ctx.userId });
+      }
+      if (decision === "approve") {
+        const saved = await save("succeeded", { finishedAt: now });
+        await advance(tx, emit, run, ctx.userId);
+        return saved;
+      }
+      // Without its token the old runner can't touch the run again.
+      return save("queued", { attempt: 0, nextAt: now, leaseToken: null, leaseUntil: null, waitReason: null });
+    }),
+});
+
+export const RUN_MUTATIONS = [runStart, runCancel, runDecide];

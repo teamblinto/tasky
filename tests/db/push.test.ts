@@ -5,7 +5,7 @@
 import { readFileSync } from "node:fs";
 import { makeSignature } from "better-auth/crypto";
 import { and, eq } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { closePool, getDb } from "@/db/client";
 import * as schema from "@/db/schema";
 import { deleteWorkspace, insertRows } from "@/db/seed/db";
@@ -27,6 +27,7 @@ Object.assign(process.env, {
 const { getAuth } = await import("@/server/auth");
 const { isPushEndpoint } = await import("@/server/push");
 const { sendPushes } = await import("@/server/pushSend");
+const { finishRun } = await import("@/server/runs");
 const { JOBS, runJob } = await import("@/server/jobs/runner");
 const inboxRoute = await import("@/app/api/w/[ws]/inbox/route");
 const mutationRoute = await import("@/app/api/w/[ws]/m/[name]/route");
@@ -355,6 +356,45 @@ describe.skipIf(!hasDb)("Web Push", () => {
       const s = service();
       expect(await sendPushes(s.send)).toMatchObject({ sent: 0, dropped: 2 });
       expect(s.got).toEqual([]);
+    });
+
+    describe("a run that waits for a person", () => {
+      const RUN = "zprun00001";
+      beforeEach(async () => {
+        process.env.RUNNER_TOKEN_HASH = "a".repeat(64);
+        await db().insert(schema.projectWorkflows).values({ projectId: WEBSITE, workspaceId: WS, enabled: true });
+        await db().insert(schema.workflowStages).values({ projectId: WEBSITE, workspaceId: WS, statusId: "progress", mode: "ai" });
+        await db().update(schema.tasks).set({ status: "progress", parentId: null }).where(eq(schema.tasks.id, DEV));
+        await db().insert(schema.aiRuns).values({ id: RUN, workspaceId: WS, projectId: WEBSITE, taskId: DEV, statusId: "progress", state: "running", startedBy: MEMBER, attempt: 1, leaseToken: "lease", leaseUntil: new Date(Date.now() + 60_000), config: { stage: { id: "progress", name: "In Progress" }, approveAfter: true } });
+        for (const who of [OWNER, MEMBER]) await on(who);
+      });
+      afterEach(() => delete process.env.RUNNER_TOKEN_HASH);
+      const finish = () => finishRun(RUN, "lease", { outcome: "completed", summary: "Secret plan", files: [] });
+
+      it("sends one push to one person, also when the finish is repeated, without Claude's words", async () => {
+        await finish();
+        await finish();
+        const s = service();
+        await sendPushes(s.send);
+        await finish();
+        await sendPushes(s.send);
+        expect(s.got.map((g) => [g.to.endpoint, g.payload.title, g.payload.body, g.payload.url])).toEqual([[browser(MEMBER).endpoint, "Website Development", "Claude finished In Progress and needs your approval", `/${SLUG}/tasks/${DEV}`]]);
+        expect((await inbox(MEMBER)).filter((x) => x.ai)).toMatchObject([{ taskId: DEV, pre: "finished In Progress and needs your approval", read: false }]);
+      });
+      it("sends none with the kind switched off", async () => {
+        await setNotif(MEMBER, { approval: false });
+        await finish();
+        expect(await queue()).toEqual([]);
+      });
+      it("sends none any more once somebody decided", async () => {
+        await finish();
+        expect(await queue()).toHaveLength(1);
+        const [request] = await db().select().from(schema.aiRunRequests).where(eq(schema.aiRunRequests.runId, RUN));
+        expect(await call(OWNER, "run.decide", { requestId: request.id, decision: "stop", text: "" })).toBe(200);
+        const s = service();
+        expect(await sendPushes(s.send)).toMatchObject({ sent: 0, dropped: 1 });
+        expect((await inbox(MEMBER)).filter((x) => x.ai)).toMatchObject([{ read: true }]);
+      });
     });
   });
 });

@@ -832,7 +832,7 @@ Every row happens in one transaction together with the listed data. "Events" are
 |---|---|---|---|---|
 | S1 | – → `queued` | Task enters an AI stage, or `run.start` | Member or above; the AI when it advances a task | Task status, run |
 | S2 | – → `awaiting_start` | As S1, for a guest or a stage with approval before | Anyone who can move the task | Task status, run, `start` request, notes |
-| S3 | `awaiting_start` → `queued` | Approve | Member or above | Request `approved`. If the starter is a guest, `started_by` becomes the approver |
+| S3 | `awaiting_start` → `queued` | Approve | Member or above | Request `approved`. If the starter is a guest, or is gone or lost the project since, `started_by` becomes the approver |
 | S4 | `awaiting_start`, `awaiting_input`, `awaiting_approval` → `canceled` | Stop | Member or above | Request `stopped`, `finished_at` |
 | S5 | `queued` → `running` | Claim | Runner | `attempt` + 1, new lease, `started_at` and `config` if empty, `wait_reason` null |
 | S6 | `running` → `queued` | `waiting`, `paused`, or `failed` with code `login` | Runner | `next_at` (reset time but at least now + 1 minute, now for `paused`, or now + 5 minutes for `login`), `wait_reason` (`usage_limit` or null), `attempt` − 1, lease and token cleared |
@@ -847,7 +847,7 @@ Every row happens in one transaction together with the listed data. "Events" are
 | S14 | `awaiting_approval` → `succeeded` | Approve | Member or above | Request `approved`, `finished_at`, then **advance** |
 | S15 | `awaiting_approval` → `queued` | Request changes, at most 5 per run | Member or above | Request `changes` with the text, `attempt` 0, `next_at` now, token cleared |
 | S16 | Any active → `canceled` | Cancel, or a path in P1-9 | Member or above; anyone for a P1-9 path | Pending request `canceled`. The lease stays until the runner confirms or it expires. When the runner says `canceled` for a run nobody cancelled: `finished_at`, lease ended, and the `error` `claude_error`, "The runner stopped this run." |
-| S17 | `failed`, `canceled` → a **new** run, `queued` | Retry | Member or above | New row that copies `session_id`, the `remote_*` columns and `usage.last`. If the old run has an `answered` or `changes` request that Claude never got, copy it too, so the text isn't lost |
+| S17 | `failed`, `canceled` → a **new** run, `queued` | Retry | Member or above | New row that copies `session_id`, the `remote_*` columns and `usage.last`. If the last decision on the old run is an `answered` or `changes` request that Claude never got, copy it too, so the text isn't lost. Not when it was decided over 30 days ago: the purge has taken the events that would show whether Claude had it |
 
 "Lease ended" means `lease_until` is null and `lease_token` stays, so a repeated finish is recognised. It applies to S9, S10, S12 and S13. "Token cleared" means both are null, so an old runner can't touch the run again.
 
@@ -1097,7 +1097,7 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 
 - `finishRun(runId: string, lease: string, body: FinishBody): Promise<FinishReply>` implements S6, S7, S8b, S9, S10, S12 and S13. Take `holdWorkspace` and `holdWorkflow`, lock the task, then the run, then check the lease. If the task's project changed while waiting for it, or after a deadlock, start again, at most three tries. The comment's HTML is made before the transaction. If the run was cancelled meanwhile, end the lease, save usage and return `canceled`. `canceled` for a run nobody cancelled ends it as `canceled` too, with an `error` (S16). The notes of S10 and S12 come with P2-5.
 - `advance(tx, emit, run, startedBy: string)` as described under 6.1. The caller holds the workspace, the workflow and the task, and has saved the run as `succeeded` first. The audit action is `run.advance`.
-- `starterMayContinue(roles, data, run): boolean`: `isProjectMember(...)` and the role isn't `guest`. False gives S12.
+- `starterMayContinue(roles, data, run): boolean` (in `server/runState.ts` since P2-5): `isProjectMember(...)` and the role isn't `guest`. False gives S12.
 - `completed` and `needs_input` add one comment on the task: `author_id` null, `run_id` set, HTML from `cleanHtml(markdownToHtml(summary))` (`lib/richText.ts`), because Claude writes Markdown, plus the questions as a list. Without any visible text there is no comment. It sends `comment new`, and no "commented" notification, because the approval note covers it.
 - `files` must be ids of files with this `run_id`. Others are dropped.
 - The `input` request of `needs_input` has the payload `{ questions: string[] }`. The claim (P2-2) reads it to send the questions along with the answer.
@@ -1123,18 +1123,19 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 ```
 
 - The app sends these with `postMutation`, never through the store, so the tab gets its own live events. Each publishes `run` and `task upd`.
-- `run.start` starts a run for a top-level task in an AI stage. A subtask gives `not_ai_stage`. If the newest run in this stage is `failed` or `canceled`, it is a retry (S17). Pressing Start counts as the approval before the stage.
+- `run.start` starts a run for a top-level task in an AI stage. A subtask gives `not_ai_stage`. If the newest run in this stage of this project is `failed` or `canceled`, it is a retry (S17). Pressing Start counts as the approval before the stage.
 - `run.decide`: `start` accepts approve and stop; `result` accepts approve, changes and stop; `input` accepts answer and stop. Anything else, or an empty text for `changes` or `answer`, is 400. Lock task, then run. Then
 
   ```sql
-  update ai_run_requests set state = $1, decided_by = $2, decided_at = now(), response = $3 where id = $4 and state = 'pending' returning run_id
+  update ai_run_requests set state = $1, decided_by = $2, decided_at = clock_timestamp(), response = $3 where id = $4 and state = 'pending' returning run_id
   ```
 
-  No row means 409 `already_decided`. A sixth `changes` on a run is 409 `too_many_rounds`.
-- All three call `canRun` with fresh access data and return `{ run: { id, state } }`.
+  The time is the one with the run locked, not `now()` (when the transaction began): events of the old runner that were saved while the decision waited would otherwise count as proof that Claude had the text. No row means 409 `already_decided`. A sixth `changes` on a run is 409 `too_many_rounds`.
+- All three call `canRun` with fresh access data and return `{ run: { id, state } }`. They hold workspace, workflow and task first and then read role and access. If the task changed project meanwhile, or after a deadlock, they go back to a savepoint and try again, three times at most.
+- 404 for whoever can't open the project, 403 for a guest who can. NUL and half surrogate pairs in `text` are 400, since Postgres can't keep them as typed.
 - `deciders(roles, data, run, task): string[]` in `server/runState.ts`: the starter if they are a member or above with access; otherwise the task's manager, else its assignee, by the same test; otherwise the workspace owner. One person.
-- When a request is created (S2, S10, S12), notify them: kind `approval`, `ai: true`, `parts` given directly as `{ pre: text, hl: "", post: "", ai: "1" }` (`noteParts` would split a stage name such as "Ready to ship"), `dedupeKey: "run-request:" + requestId`, and text "needs your approval to start {stage}", "finished {stage} and needs your approval" or "has a question about {stage}". Someone who moved the task themselves gets no note, because they already see the request.
-- When a request is decided or cancelled, mark its notes as read and send `inbox` to those people.
+- When a request is created (S2, S10, S12), notify them: kind `approval`, `ai: true`, `parts` given directly as `{ pre: text, hl: "", post: "", ai: "1" }` (`noteParts` would split a stage name such as "Ready to ship"), `dedupeKey: "run-request:" + requestId`, and text "needs your approval to start {stage}", "finished {stage} and needs your approval" or "has a question about {stage}". Someone who moved the task themselves gets no note, because they already see the request. When Claude moved it (**advance**), they do.
+- When a request is decided or cancelled, mark its notes as read and send `inbox` to those people. `cancelRuns` does it, so every path in P1-9 does.
 
 **T3 Code to reuse:** none.
 **Tests:** DB: S3, S4, S11, S14, S15, S16 and S17; two parallel decisions give one success and one 409, and one advance; a guest gets 403 on all three; access removed between opening and deciding gives 404 or 403; the approver becomes the next starter; the sixth round; who is notified in each of the three cases; one push per request; the kind switched off.

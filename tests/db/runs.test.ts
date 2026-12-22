@@ -1,8 +1,8 @@
 // When a task's AI run starts and stops (server/runState.ts), against real
 // Postgres: every path that changes a task's status, project or parent
 // (docs/ai-workflow-implementation-plan.md P1-9), two changes at once, who may
-// read a run and its events, how a run ends and moves its task on (P2-4), and
-// the `run-sweep` job.
+// read a run and its events, how a run ends and moves its task on (P2-4), how
+// people start, cancel and decide, and who is told (P2-5), and the `run-sweep` job.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { makeSignature } from "better-auth/crypto";
@@ -50,6 +50,7 @@ const finishRoute = await import("@/app/api/runner/runs/[id]/finish/route");
 const db = () => getDb();
 const SLUG = "noor-studio";
 const OWNER = "demo-omar";
+const MANAGER = "demo-amina";
 const MEMBER = "demo-yusuf";
 const GUEST = "demo-ibrahim";
 // Website (shared with the guest) and Online Store are in the folder Client sites of Noor Studio.
@@ -134,7 +135,7 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
     const seed = JSON.parse(readFileSync("fixtures/seed.json", "utf8")) as SeedFile;
     await deleteWorkspace(db(), WS);
     await insertRows(db(), seedToRows(seed).rows);
-    for (const uid of [OWNER, MEMBER, GUEST]) cookies[uid] = await cookieFor(uid);
+    for (const uid of [OWNER, MANAGER, MEMBER, GUEST]) cookies[uid] = await cookieFor(uid);
     await db().update(schema.tasks).set({ status: "todo", repeat: null }).where(eq(schema.tasks.workspaceId, WS));
     await workflow(WEBSITE);
     events.length = 0;
@@ -142,6 +143,8 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
   afterAll(async () => {
     delete process.env.RUNNER_TOKEN_HASH;
     setPublisher(undefined);
+    // One row for all workspaces, made by the claims here.
+    await db().delete(schema.aiRunnerStatus);
     await closePool();
   });
 
@@ -647,8 +650,6 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
     });
 
     it("follows the task to another project: its members can read the run, the old one's can't", async () => {
-      const MANAGER = "demo-amina";
-      cookies[MANAGER] = await cookieFor(MANAGER);
       await takeOff(MEMBER, STORE);
       await takeOff(MANAGER, WEBSITE);
       const id = await working(PLAN);
@@ -706,6 +707,40 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
     const claim = async () => (await claimRun({ version: "1", want: 1, login: { ok: true, endsAt: null }, usage: null })).run;
     /** In how many seconds the run is tried again. */
     const dueIn = async (id: string) => Math.round(((await run(id)).nextAt.getTime() - Date.now()) / 1000);
+
+    /** Holds a lock while `first` runs into it and `second` waits too, then lets both go on. */
+    async function inTurn<A, B>(hold: (tx: Tx) => Promise<unknown>, first: () => Promise<A>, second: () => Promise<B>, waits = true): Promise<[A, B]> {
+      let a: Promise<A> | undefined;
+      let b: Promise<B> | undefined;
+      await db().transaction(async (tx) => {
+        await hold(tx);
+        a = first();
+        await waiting(1);
+        b = second();
+        if (waits) await waiting(2);
+        else await b;
+      });
+      return Promise.all([a!, b!]);
+    }
+    /** A finish stops here with everything written but the next run; so does a change that writes an audit row. */
+    const atAudit = (tx: Tx) => tx.execute(sql`lock table audit_log in share mode`);
+    /** A change that cancels the run stops here, with all its other locks. */
+    const atRun = (tx: Tx) => tx.select({ id: schema.aiRuns.id }).from(schema.aiRuns).for("no key update");
+
+    // Every kind of change that takes the run or its stage away, as the owner.
+    const stages = (over: Record<string, string> = {}) => LIST.map((s) => ({ statusId: s.id, mode: over[s.id] ?? (s.id === "blocked" ? "off_path" : s.id === "todo" || s.id === "done" ? "manual" : "ai"), instruction: "", approveBefore: false, approveAfter: false, model: null, limits: {} }));
+    const changes: [string, string, () => unknown][] = [
+      ["a person moving the task on", "task.update", () => ({ id: PLAN, patch: { status: "review" } })],
+      ["a person completing it", "task.update", () => ({ id: PLAN, patch: { status: "done" } })],
+      ["a move to another project", "task.move", () => ({ id: PLAN, projectId: STORE })],
+      ["it becoming a subtask", "task.setParent", () => ({ id: PLAN, parent: DEV })],
+      ["its deletion", "task.delete", () => ({ id: PLAN })],
+      ["a workflow save that makes the stages manual", "workflow.save", () => saveBody({ statuses: LIST, stages: stages({ [PLANNING]: "manual", progress: "manual" }) })],
+      ["the workflow turned off", "workflow.save", () => saveBody({ enabled: false, statuses: LIST, stages: stages() })],
+      ["the statuses leaving the list", "statuses.set", () => ({ placeType: "project", placeId: WEBSITE, statuses: LIST.filter((s) => s.id !== PLANNING && s.id !== "progress") })],
+      ["the project's deletion", "project.delete", () => ({ id: WEBSITE })],
+      ["the workspace's deletion", "workspace.delete", () => ({ confirm: SLUG })],
+    ];
 
     describe("S13 and what comes next", () => {
       it("saves the result, comments as Claude, and starts the next stage for the same person", async () => {
@@ -797,7 +832,7 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
         expect(await comments()).toMatchObject([{ authorId: null, runId: id }]);
         expect((await task(PLAN)).status).toBe(PLANNING);
         expect(await runs(PLAN)).toEqual([[PLANNING, "awaiting_approval"]]);
-        expect(told()).toEqual([`comment ${PLAN} new`, `run ${id} upd`, `task ${PLAN} upd`]);
+        expect(told()).toEqual([`comment ${PLAN} new`, expect.stringMatching(/^inbox \S+ new$/), `run ${id} upd`, `task ${PLAN} upd`]);
       };
       it("with approval after the stage", async () => waits(await leased({}, { approveAfter: true })));
       const member = (set: Partial<typeof schema.memberships.$inferInsert>) => db().update(schema.memberships).set(set).where(and(eq(schema.memberships.workspaceId, WS), eq(schema.memberships.userId, MEMBER)));
@@ -821,7 +856,7 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
       expect(await requests(id)).toMatchObject([{ kind: "input", state: "pending", payload: { questions: ["Which `colour`?", "How\nmany?"] } }]);
       expect(await comments()).toMatchObject([{ authorId: null, runId: id, html: "<p>Secret work</p><ol><li>Which <code>colour</code>?</li><li>How many?</li></ol>" }]);
       expect((await task(PLAN)).status).toBe(PLANNING);
-      expect(told()).toEqual([`comment ${PLAN} new`, `run ${id} upd`, `task ${PLAN} upd`]);
+      expect(told()).toEqual([`comment ${PLAN} new`, `inbox ${MEMBER} new`, `run ${id} upd`, `task ${PLAN} upd`]);
     });
 
     it("S10: shows the questions also after a code block that never ends", async () => {
@@ -879,6 +914,8 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
         ["a login that failed for good, by the runner's word", broke({ code: "login", retryable: false }), 300, null],
       ])("S6: %s queues again and costs no attempt, however many there were", async (_what, body, seconds, wait) => {
         const id = await leased({ attempt: 3 });
+        // From now: the table was made when the file was loaded.
+        if (body.outcome === "waiting") body.resumesAt = new Date(Date.now() + seconds * 1000).toISOString();
         expect(await finishRun(id, "lease", { ...body, usage, sessionId: "s1" })).toEqual({ state: "queued" });
         expect(await run(id)).toMatchObject({ state: "queued", attempt: 2, waitReason: wait, leaseToken: null, leaseUntil: null, error: null, finishedAt: null, sessionId: "s1", usage: { total: { usd: 1 } } });
         expect(Math.abs((await dueIn(id)) - seconds)).toBeLessThan(30);
@@ -988,25 +1025,6 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
     });
 
     describe("beside other changes", () => {
-      /** Holds a lock while `first` runs into it and `second` waits too, then lets both go on. */
-      async function inTurn<A, B>(hold: (tx: Tx) => Promise<unknown>, first: () => Promise<A>, second: () => Promise<B>, waits = true): Promise<[A, B]> {
-        let a: Promise<A> | undefined;
-        let b: Promise<B> | undefined;
-        await db().transaction(async (tx) => {
-          await hold(tx);
-          a = first();
-          await waiting(1);
-          b = second();
-          if (waits) await waiting(2);
-          else await b;
-        });
-        return Promise.all([a!, b!]);
-      }
-      /** A finish stops here with everything written but the next run; so does a change that writes an audit row. */
-      const atAudit = (tx: Tx) => tx.execute(sql`lock table audit_log in share mode`);
-      /** A change that cancels the run stops here, with all its other locks. */
-      const atRun = (tx: Tx) => tx.select({ id: schema.aiRuns.id }).from(schema.aiRuns).for("no key update");
-
       it.each<[string, FinishBody, string, number]>([
         ["S13", completed(), "succeeded", 1],
         ["S10", asks, "awaiting_input", 1],
@@ -1052,20 +1070,6 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
         expect(await inTurn(atRun, () => finishRun(stale, "lease", completed()), () => sweepRuns(WS))).toEqual([{ state: "succeeded" }, { canceled: 0 }]);
       });
 
-      // Every kind of change that takes the run or its stage away, as the owner.
-      const stages = (over: Record<string, string> = {}) => LIST.map((s) => ({ statusId: s.id, mode: over[s.id] ?? (s.id === "blocked" ? "off_path" : s.id === "todo" || s.id === "done" ? "manual" : "ai"), instruction: "", approveBefore: false, approveAfter: false, model: null, limits: {} }));
-      const changes: [string, string, () => unknown][] = [
-        ["a person moving the task on", "task.update", () => ({ id: PLAN, patch: { status: "review" } })],
-        ["a person completing it", "task.update", () => ({ id: PLAN, patch: { status: "done" } })],
-        ["a move to another project", "task.move", () => ({ id: PLAN, projectId: STORE })],
-        ["it becoming a subtask", "task.setParent", () => ({ id: PLAN, parent: DEV })],
-        ["its deletion", "task.delete", () => ({ id: PLAN })],
-        ["a workflow save that makes the stages manual", "workflow.save", () => saveBody({ statuses: LIST, stages: stages({ [PLANNING]: "manual", progress: "manual" }) })],
-        ["the workflow turned off", "workflow.save", () => saveBody({ enabled: false, statuses: LIST, stages: stages() })],
-        ["the statuses leaving the list", "statuses.set", () => ({ placeType: "project", placeId: WEBSITE, statuses: LIST.filter((s) => s.id !== PLANNING && s.id !== "progress") })],
-        ["the project's deletion", "project.delete", () => ({ id: WEBSITE })],
-        ["the workspace's deletion", "workspace.delete", () => ({ confirm: SLUG })],
-      ];
       it.each(changes)("%s waits for the finish, then cancels the next run", async (_what, name, body) => {
         const id = await leased();
         const [reply, res] = await inTurn(atAudit, () => finishRun(id, "lease", completed()), () => call(OWNER, name, body()));
@@ -1177,6 +1181,627 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
           const done = await db().$count(schema.aiRuns, and(inArray(schema.aiRuns.id, ids), eq(schema.aiRuns.state, "succeeded")));
           expect((await db().$count(schema.comments)) - before).toBe(done);
         }
+      });
+    });
+
+    describe("start, cancel and decide", () => {
+      type Decision = "approve" | "changes" | "stop" | "answer";
+      const LEASED = { leaseToken: "lease", leaseUntil: new Date(Date.now() + 10 * MIN) };
+      const reply = (res: Awaited<ReturnType<typeof call>>) => ({ status: res.status, run: (res.body.result as { run?: { id: string; state: string } } | undefined)?.run, error: res.body.error });
+      const act = async (who: string, name: string, body: unknown) => reply(await call(who, name, body));
+      const start = (who = MEMBER, taskId = PLAN) => act(who, "run.start", { taskId });
+      const cancel = (runId: string, who = MEMBER) => act(who, "run.cancel", { runId });
+      const decide = (requestId: string, decision: Decision, text = "", who = MEMBER) => act(who, "run.decide", { requestId, decision, text });
+      const no = (status: number, error: string) => ({ status, run: undefined, error });
+      const pending = async (runId: string) => (await requests(runId)).find((x) => x.state === "pending")!;
+      const notes = () => db().select().from(schema.notifications).where(sql`${schema.notifications.dedupeKey} like 'run-request:%'`).orderBy(schema.notifications.seq);
+      const revoke = (userId: string, placeId = WEBSITE) => ({ workspaceId: WS, placeType: "project" as const, placeId, userId, kind: "revoke" as const });
+      const people = (pmId: string | null, assigneeId: string | null) => db().update(schema.tasks).set({ pmId, assigneeId }).where(eq(schema.tasks.id, PLAN));
+
+      type Kind = "start" | "result" | "input";
+      const STATE = { start: "awaiting_start", result: "awaiting_approval", input: "awaiting_input" };
+      /** A run in Plan that waits for a person, made the way the app makes it, with nothing told yet. `starter` is told about `result` and `input`. */
+      async function asked(kind: Kind, starter = kind === "start" ? GUEST : MEMBER) {
+        if (kind === "start") {
+          await people(MEMBER, null);
+          await setStatus(PLAN, PLANNING, starter);
+        } else await finishRun(await leased({ startedBy: starter }, { approveAfter: kind === "result" }), "lease", kind === "result" ? completed() : asks);
+        const [r] = await active(PLAN);
+        expect(r.state).toBe(STATE[kind]);
+        events.length = 0;
+        return { id: r.id, request: (await pending(r.id)).id };
+      }
+      const toProject = { places: [{ type: "project", id: WEBSITE }] };
+      /** What every change of a run sends, and nothing of what was said. */
+      const toldAll = (id: string) => {
+        for (const event of [{ type: "run", id, op: "upd" }, { type: "task", id: PLAN, op: "upd" }]) expect(events).toContainEqual({ event, to: toProject });
+        expect(JSON.stringify(events)).not.toMatch(/secret/i);
+      };
+
+      describe("deciding", () => {
+        it("S3: approving a start queues the run; it is still the member's who moved the task", async () => {
+          await patchStage(PLANNING, { approveBefore: true });
+          const { id, request } = await asked("start", MEMBER);
+          expect(await decide(request, "approve", "", OWNER)).toEqual({ status: 200, run: { id, state: "queued" }, error: undefined });
+          expect(await run(id)).toMatchObject({ state: "queued", startedBy: MEMBER, attempt: 0, finishedAt: null });
+          expect(await requests(id)).toMatchObject([{ kind: "start", state: "approved", decidedBy: OWNER, decidedAt: expect.any(Date), response: null }]);
+          toldAll(id);
+          expect(await claim()).toMatchObject({ id, next: { kind: "start" } });
+        });
+
+        it("S3: the approver of a guest's run becomes its starter", async () => {
+          const { id, request } = await asked("start");
+          expect((await run(id)).startedBy).toBe(GUEST);
+          await decide(request, "approve");
+          expect(await run(id)).toMatchObject({ state: "queued", startedBy: MEMBER });
+        });
+
+        it("S3: so does the approver when the starter is gone or lost the project", async () => {
+          await patchStage(PLANNING, { approveBefore: true });
+          const { id, request } = await asked("start", MEMBER);
+          await db().insert(schema.placeAccess).values(revoke(MEMBER));
+          await decide(request, "approve", "", OWNER);
+          expect((await run(id)).startedBy).toBe(OWNER);
+        });
+
+        it.each<Kind>(["start", "result", "input"])("S4: stopping ends a run that waits (%s)", async (kind) => {
+          const { id, request } = await asked(kind);
+          expect(await decide(request, "stop")).toMatchObject({ status: 200, run: { id, state: "canceled" } });
+          expect(await run(id)).toMatchObject({ state: "canceled", finishedAt: expect.any(Date), leaseUntil: null });
+          expect(await requests(id)).toMatchObject([{ state: "stopped", decidedBy: MEMBER }]);
+          expect((await task(PLAN)).status).toBe(PLANNING);
+          expect(await active(PLAN)).toEqual([]);
+          toldAll(id);
+        });
+
+        it("S11: an answer goes to Claude as typed, and nowhere else", async () => {
+          const lines: string[] = [];
+          for (const level of ["log", "info", "warn", "error"] as const) vi.spyOn(console, level).mockImplementation((...args) => void lines.push(args.map(String).join(" ")));
+          const { id, request } = await asked("input");
+          await db().update(schema.aiRuns).set({ attempt: 3, sessionId: "s1" }).where(eq(schema.aiRuns.id, id));
+          const text = "  Secret <b>blue</b>\n\n\t100 % \u{1f600} ";
+          expect(await decide(request, "answer", text)).toMatchObject({ status: 200, run: { id, state: "queued" } });
+          vi.restoreAllMocks();
+          expect(await run(id)).toMatchObject({ state: "queued", attempt: 0, leaseToken: null, leaseUntil: null, waitReason: null });
+          expect(await requests(id)).toMatchObject([{ kind: "input", state: "answered", decidedBy: MEMBER, response: text }]);
+          toldAll(id);
+          expect(lines.join("\n")).toContain("run.decide");
+          expect(lines.join("\n")).not.toMatch(/secret/i);
+          expect(JSON.stringify(await db().select().from(schema.auditLog))).not.toMatch(/secret <b>/i);
+          expect(JSON.stringify(await notes())).not.toMatch(/secret/i);
+          // The old runner has nothing to do with it any more.
+          expect(await refused(id, "lease", completed())).toEqual(LOST);
+          expect(await claim()).toMatchObject({ id, attempt: 1, next: { kind: "answer", text: `1. Which \`colour\`?\n2. How\nmany?\n\nAnswer:\n${text}` } });
+        });
+
+        it("S11: an answer given while the old runner's last events are saved still reaches Claude", async () => {
+          const { id, request } = await asked("input");
+          await db().update(schema.aiRuns).set({ sessionId: "s1" }).where(eq(schema.aiRuns.id, id));
+          let answering: ReturnType<typeof decide> | undefined;
+          await db().transaction(async (tx) => {
+            await tx.select().from(schema.tasks).where(eq(schema.tasks.id, PLAN)).for("no key update");
+            answering = decide(request, "answer", "Blue");
+            await waiting(1);
+            await saveEvents(id, "lease", { events: [{ seq: 9, kind: "message", payload: { text: "late" } }] });
+          });
+          expect((await answering!).status).toBe(200);
+          expect(await claim()).toMatchObject({ id, next: { kind: "answer" } });
+        });
+
+        it("S14: approving a result moves the task on, for the approver from then on", async () => {
+          const { id, request } = await asked("result");
+          expect(await decide(request, "approve", "", OWNER)).toMatchObject({ status: 200, run: { id, state: "succeeded" } });
+          expect(await run(id)).toMatchObject({ state: "succeeded", finishedAt: expect.any(Date), startedBy: MEMBER });
+          expect(await requests(id)).toMatchObject([{ kind: "result", state: "approved", decidedBy: OWNER }]);
+          expect((await task(PLAN)).status).toBe("progress");
+          expect(await active(PLAN)).toMatchObject([{ statusId: "progress", state: "queued", startedBy: OWNER }]);
+          expect(await history()).toMatchObject([{ actorId: null, runId: id }]);
+          expect(await byAi()).toMatchObject([{ action: "run.advance" }]);
+          toldAll(id);
+        });
+
+        it("S15: asking for changes sends the run back with the text, five times at most", async () => {
+          const { id } = await asked("result");
+          for (let round = 1; round <= 5; round++) {
+            expect(await decide((await pending(id)).id, "changes", `Round ${round}`)).toMatchObject({ status: 200, run: { id, state: "queued" } });
+            expect(await run(id)).toMatchObject({ attempt: 0, leaseToken: null, leaseUntil: null, waitReason: null });
+            expect((await requests(id)).find((x) => x.response === `Round ${round}`)).toMatchObject({ kind: "result", state: "changes", decidedBy: MEMBER });
+            const job = (await claim())!;
+            expect(job).toMatchObject({ id, attempt: 1, next: { kind: "changes", text: `Round ${round}` } });
+            await db().update(schema.aiRuns).set({ config: { stage: { id: PLANNING, name: "Stage" }, approveAfter: true } }).where(eq(schema.aiRuns.id, id));
+            await finishRun(id, job.lease, completed());
+          }
+          const last = await pending(id);
+          expect(await decide(last.id, "changes", "Round 6")).toEqual(no(409, "too_many_rounds"));
+          expect(await pending(id)).toEqual(last);
+          expect((await run(id)).state).toBe("awaiting_approval");
+          expect((await decide(last.id, "approve")).status).toBe(200);
+        });
+
+        it("refuses what a request doesn't take, a blank text and one that is too long or can't be stored", async () => {
+          const wrong: Record<Kind, Decision[]> = { start: ["changes", "answer"], result: ["answer"], input: ["approve", "changes"] };
+          for (const kind of ["start", "result", "input"] as const) {
+            await db().delete(schema.aiRuns);
+            await db().update(schema.tasks).set({ status: "todo" }).where(eq(schema.tasks.id, PLAN));
+            const { id, request } = await asked(kind);
+            const before = await everything(id);
+            for (const decision of wrong[kind]) expect(await decide(request, decision, "Text"), `${kind} ${decision}`).toEqual(no(400, "invalid"));
+            if (kind !== "start") for (const text of ["", " \n\t", "x".repeat(10_001), "a\0b", "\ud800"]) expect(await decide(request, kind === "result" ? "changes" : "answer", text)).toEqual(no(400, "invalid"));
+            expect(await act(MEMBER, "run.decide", { requestId: request, decision: "stop", text: "", extra: 1 })).toEqual(no(400, "invalid"));
+            expect(await everything(id)).toEqual(before);
+            if (kind === "input") expect((await decide(request, "answer", "x".repeat(10_000))).status).toBe(200);
+          }
+          // "tool" comes later.
+          await db().update(schema.aiRunRequests).set({ kind: "tool", state: "pending" });
+          expect(await decide((await db().select().from(schema.aiRunRequests))[0].id, "approve")).toEqual(no(400, "invalid"));
+        });
+
+        it("a decided or cancelled request can't be decided again", async () => {
+          const { id, request } = await asked("result");
+          await decide(request, "stop");
+          const before = await everything(id);
+          for (const decision of ["approve", "changes", "stop"] as const) expect(await decide(request, decision, "Text", OWNER)).toEqual(no(409, "already_decided"));
+          expect(await everything(id)).toEqual(before);
+          const other = await asked("input");
+          await cancel(other.id);
+          expect(await decide(other.request, "answer", "Text")).toEqual(no(409, "already_decided"));
+        });
+      });
+
+      describe("cancelling", () => {
+        it.each(ACTIVE_STATES)("S16: a run that is %s, once, keeping the lease", async (state) => {
+          const id = await leased({ ...LEASED, state });
+          await db().insert(schema.aiRunRequests).values({ id: createId(), runId: id, workspaceId: WS, kind: "input" });
+          expect(await cancel(id)).toMatchObject({ status: 200, run: { id, state: "canceled" } });
+          expect(await run(id)).toMatchObject({ ...LEASED, state: "canceled", finishedAt: expect.any(Date), error: null });
+          expect(await requests(id)).toMatchObject([{ state: "canceled", decidedBy: null }]);
+          expect((await task(PLAN)).status).toBe(PLANNING);
+          toldAll(id);
+          expect(await cancel(id)).toEqual(no(409, "not_active"));
+          // The runner hears it, and then the lease ends.
+          expect(await saveEvents(id, "lease", { events: [] })).toEqual({ cancel: true });
+          expect(await finishRun(id, "lease", { outcome: "canceled" })).toEqual({ state: "canceled" });
+          expect((await run(id)).leaseUntil).toBeNull();
+        });
+
+        it("S16: leaves the task's other runs, and refuses one that ended", async () => {
+          const old = await leased({ state: "succeeded" });
+          const id = await leased();
+          expect(await cancel(old)).toEqual(no(409, "not_active"));
+          expect((await active(PLAN)).map((x) => x.id)).toEqual([id]);
+        });
+      });
+
+      describe("starting", () => {
+        const at = (status: string, taskId = PLAN) => db().update(schema.tasks).set({ status }).where(eq(schema.tasks.id, taskId));
+
+        it("starts a task that is in an AI stage; pressing Start is the approval before", async () => {
+          await patchStage(PLANNING, { approveBefore: true });
+          await at(PLANNING);
+          const res = await start();
+          expect(res).toMatchObject({ status: 200, run: { state: "queued" } });
+          expect(await active(PLAN)).toMatchObject([{ id: res.run!.id, workspaceId: WS, projectId: WEBSITE, statusId: PLANNING, state: "queued", startedBy: MEMBER, attempt: 0, sessionId: null, remoteState: "off", usage: {} }]);
+          expect(await requests(res.run!.id)).toEqual([]);
+          toldAll(res.run!.id);
+          expect(await start()).toEqual(no(409, "active"));
+          expect(await claim()).toMatchObject({ id: res.run!.id, next: { kind: "start", text: "" } });
+        });
+
+        it("refuses a manual stage, one off the path, a subtask, a workflow that is off and a project without one", async () => {
+          for (const status of ["todo", "blocked", "done"]) {
+            await at(status);
+            expect(await start(), status).toEqual(no(409, "not_ai_stage"));
+          }
+          await at(PLANNING, PREP);
+          expect(await start(MEMBER, PREP)).toEqual(no(409, "not_ai_stage"));
+          await at(PLANNING);
+          await db().update(schema.projectWorkflows).set({ enabled: false });
+          expect(await start()).toEqual(no(409, "not_ai_stage"));
+          await db().delete(schema.projectWorkflows);
+          expect(await start()).toEqual(no(409, "not_ai_stage"));
+          expect(await allRuns()).toEqual([]);
+        });
+
+        it("refuses without a runner", async () => {
+          await at(PLANNING);
+          delete process.env.RUNNER_TOKEN_HASH;
+          expect(await start()).toEqual(no(409, "runner_off"));
+          expect(await allRuns()).toEqual([]);
+        });
+
+        const session = { sessionId: "s1", remoteSessionId: "r1", remoteUrl: "https://claude.ai/code/r1", remoteState: "connected" };
+        it.each(["failed", "canceled"])("S17: after a %s run it is a retry, which goes on in the same session", async (state) => {
+          const old = await leased({ ...session, state, attempt: 3, usage: { total: { usd: 3 }, last: usage }, error: { code: "network", message: "x" }, result: { summary: "x", files: [] }, waitReason: "retry" });
+          const res = await start(OWNER);
+          expect(res).toMatchObject({ status: 200, run: { state: "queued" } });
+          expect(res.run!.id).not.toBe(old);
+          expect(await run(res.run!.id)).toMatchObject({ ...session, state: "queued", startedBy: OWNER, attempt: 0, usage: { last: usage }, config: null, error: null, result: null, waitReason: null, leaseToken: null, leaseUntil: null, startedAt: null });
+          expect((await run(res.run!.id)).usage).not.toHaveProperty("total");
+          expect((await run(old)).state).toBe(state);
+          expect((await run(res.run!.id)).createdAt.getTime()).toBeGreaterThan((await run(old)).createdAt.getTime());
+          // Not before the old runner let go of its process.
+          await db().update(schema.aiRuns).set({ leaseUntil: null }).where(eq(schema.aiRuns.id, old));
+          expect(await claim()).toMatchObject({ id: res.run!.id, sessionId: "s1", next: { kind: "resume" } });
+        });
+
+        it("S17: only the newest run of this stage in this project counts", async () => {
+          const day = (n: number) => new Date(Date.now() - n * 86_400_000);
+          await leased({ ...session, state: "failed", createdAt: day(3) });
+          await leased({ state: "succeeded", createdAt: day(2) });
+          await addRun(PLAN, { ...session, state: "failed", statusId: "progress", createdAt: day(1) });
+          await addRun(PLAN, { ...session, state: "canceled", statusId: PLANNING, projectId: STORE, createdAt: day(1) });
+          expect(await run((await start()).run!.id)).toMatchObject({ sessionId: null, remoteState: "off", usage: {} });
+        });
+
+        type Request = Partial<typeof schema.aiRunRequests.$inferInsert>;
+        const HOUR = 60 * MIN;
+        const ago = (ms: number) => new Date(Date.now() - ms);
+        const answered: Request = { kind: "input", state: "answered", payload: { questions: ["Which?"] }, response: "Blue", decidedBy: OWNER, decidedAt: ago(HOUR) };
+        const retry = async (list: Request[], heardAt?: Date) => {
+          const old = await leased({ ...session, state: "failed", leaseUntil: null });
+          await db().insert(schema.aiRunRequests).values(list.map((x) => ({ id: createId(), runId: old, workspaceId: WS, kind: "input", ...x })));
+          if (heardAt) await db().insert(schema.aiRunEvents).values({ runId: old, seq: 1, kind: "message", payload: { text: "x" }, createdAt: heardAt });
+          return (await start()).run!.id;
+        };
+        it.each<[string, Request, object]>([
+          ["an answer", answered, { kind: "answer", text: "1. Which?\n\nAnswer:\nBlue" }],
+          ["changes", { ...answered, kind: "result", state: "changes", payload: {} }, { kind: "changes", text: "Blue" }],
+        ])("S17: takes along %s Claude never got, also over a second retry", async (_what, request, next) => {
+          const id = await retry([request], ago(2 * HOUR));
+          expect(await requests(id)).toMatchObject([{ ...request, workspaceId: WS }]);
+          await db().update(schema.aiRuns).set({ state: "failed" }).where(eq(schema.aiRuns.id, id));
+          const again = (await start()).run!.id;
+          expect(await requests(again)).toHaveLength(1);
+          expect(await claim()).toMatchObject({ id: again, next });
+        });
+
+        it.each<[string, Request[], Date | undefined]>([
+          ["Claude had", [answered], ago(HOUR / 2)],
+          ["from before the purge, which takes the proof that Claude had it", [{ ...answered, decidedAt: ago(30 * 24 * HOUR + MIN) }], undefined],
+          ["with a later decision after it", [answered, { kind: "result", state: "stopped", decidedAt: ago(MIN) }], undefined],
+          ["that only approved the start, or was cancelled", [{ kind: "start", state: "approved", decidedAt: ago(HOUR) }, { state: "canceled" }], undefined],
+        ])("S17: leaves out a request %s", async (_what, list, heardAt) => {
+          const id = await retry(list, heardAt);
+          expect(await requests(id)).toEqual([]);
+          expect(await claim()).toMatchObject({ id, next: { kind: "resume" } });
+        });
+      });
+
+      describe("who may", () => {
+        /** The three calls, each on something it would work on, and what must not change. */
+        const calls: [string, () => Promise<{ body: Record<string, string>; id: string }>][] = [
+          ["run.start", async () => ({ id: await leased({ state: "failed", leaseUntil: null }), body: { taskId: PLAN } })],
+          ["run.cancel", async () => { const id = await leased(); return { id, body: { runId: id } }; }],
+          ["run.decide", async () => { const { id, request } = await asked("result"); return { id, body: { requestId: request, decision: "approve", text: "" } }; }],
+        ];
+        const UNKNOWN = no(404, "not_found");
+
+        it.each(calls)("%s: refuses a guest, and looks like nothing is there to whoever can't open the project", async (name, make) => {
+          const { id, body } = await make();
+          const before = await everything(id);
+          expect(await act(GUEST, name, body)).toEqual(no(403, "forbidden"));
+          await db().delete(schema.placeAccess).where(eq(schema.placeAccess.userId, GUEST));
+          await db().insert(schema.placeAccess).values(revoke(MEMBER));
+          const key = Object.keys(body)[0];
+          for (const who of [GUEST, MEMBER]) {
+            expect(await act(who, name, body), who).toEqual(UNKNOWN);
+            expect(await act(who, name, { ...body, [key]: createId() }), who).toEqual(UNKNOWN);
+          }
+          expect(await act(OWNER, name, { ...body, [key]: "a\0b" })).toEqual(no(400, "invalid"));
+          expect((await mutationRoute.POST(post("nobody", `/api/w/${SLUG}/m/${name}`, body), { params: Promise.resolve({ ws: SLUG, name }) })).status).toBe(401);
+          expect(await everything(id)).toEqual(before);
+          // And it would have worked.
+          expect((await act(OWNER, name, body)).status).toBe(200);
+        });
+
+        it.each(calls)("%s: finds nothing from another workspace, or of a deleted task", async (name, make) => {
+          const { id, body } = await make();
+          const other = "runs-test-ws";
+          await db().insert(schema.workspaces).values({ id: other, slug: other, name: other, ownerId: OWNER });
+          try {
+            await db().insert(schema.memberships).values({ workspaceId: other, userId: OWNER, email: "o@example.com", role: "owner", status: "active" } as typeof schema.memberships.$inferInsert);
+            const res = await mutationRoute.POST(post(OWNER, `/api/w/${other}/m/${name}`, body), { params: Promise.resolve({ ws: other, name }) });
+            expect([res.status, await res.json()]).toEqual([404, { error: "not_found" }]);
+          } finally {
+            await db().delete(schema.workspaces).where(eq(schema.workspaces.id, other));
+          }
+          await db().update(schema.tasks).set({ deletedAt: new Date() }).where(eq(schema.tasks.id, PLAN));
+          const before = await everything(id);
+          expect(await act(OWNER, name, body)).toEqual(UNKNOWN);
+          expect(await everything(id)).toEqual(before);
+        });
+
+        const lost: [string, (tx: Tx) => Promise<unknown>, object][] = [
+          ["the project", (tx) => tx.insert(schema.placeAccess).values(revoke(MEMBER)), UNKNOWN],
+          ["the workspace", (tx) => tx.delete(schema.memberships).where(and(eq(schema.memberships.workspaceId, WS), eq(schema.memberships.userId, MEMBER))), UNKNOWN],
+          ["the role", (tx) => tx.update(schema.memberships).set({ role: "guest" }).where(and(eq(schema.memberships.workspaceId, WS), eq(schema.memberships.userId, MEMBER))), UNKNOWN],
+        ];
+        it.each(calls.flatMap(([name, make]) => lost.map(([what, change, answer]) => [name, what, make, change, answer] as const)))("%s: refuses who lost %s while it waited", async (name, _what, make, change, answer) => {
+          const { id, body } = await make();
+          const before = await everything(id);
+          let acting: ReturnType<typeof act> | undefined;
+          await db().transaction(async (tx) => {
+            await tx.select().from(schema.tasks).where(eq(schema.tasks.id, PLAN)).for("no key update");
+            acting = act(MEMBER, name, body);
+            await waiting(1);
+            await change(tx);
+          });
+          expect(await acting).toEqual(answer);
+          expect(await everything(id)).toEqual(before);
+        });
+      });
+
+      describe("beside other changes", () => {
+        it.each<[Kind, Decision, Decision, string]>([
+          ["result", "approve", "approve", "succeeded"],
+          ["result", "approve", "stop", "succeeded"],
+          ["result", "changes", "approve", "queued"],
+          ["input", "answer", "answer", "queued"],
+          ["start", "approve", "stop", "queued"],
+        ])("two decisions about a %s at once, %s and %s: one counts", async (kind, first, second, state) => {
+          const { id, request } = await asked(kind);
+          const [a, b] = await inTurn(atRun, () => decide(request, first, "First"), () => decide(request, second, "Second", OWNER));
+          expect([a.status, b]).toEqual([200, no(409, "already_decided")]);
+          expect((await run(id)).state).toBe(state);
+          expect(await requests(id)).toMatchObject([{ decidedBy: MEMBER, response: "First" }]);
+          const advanced = state === "succeeded" ? 1 : 0;
+          expect([(await byAi()).length, (await history()).length, (await allRuns()).length - 1]).toEqual([advanced, advanced, advanced]);
+        });
+
+        it("two starts at once leave one run", async () => {
+          await leased({ state: "failed", leaseUntil: null });
+          const [a, b] = await inTurn((tx) => tx.select().from(schema.tasks).where(eq(schema.tasks.id, PLAN)).for("no key update"), () => start(), () => start(OWNER));
+          expect([a.status, b]).toEqual([200, no(409, "active")]);
+          expect(await active(PLAN)).toHaveLength(1);
+        });
+
+        it("a decision and a cancel at once: whichever is first counts", async () => {
+          const one = await asked("result");
+          expect(await inTurn(atRun, () => cancel(one.id), () => decide(one.request, "approve"))).toMatchObject([{ status: 200 }, no(409, "already_decided")]);
+          expect(await byAi()).toEqual([]);
+          const two = await asked("result");
+          expect(await inTurn(atRun, () => decide(two.request, "approve"), () => cancel(two.id))).toMatchObject([{ status: 200 }, no(409, "not_active")]);
+          expect(await active(PLAN)).toMatchObject([{ statusId: "progress", state: "queued" }]);
+        });
+
+        it("a decision and the same finish again: both are answered, and nothing is saved twice", async () => {
+          const { id, request } = await asked("result");
+          expect(await inTurn(atRun, () => decide(request, "approve"), () => finishRun(id, "lease", completed()))).toMatchObject([{ status: 200 }, { state: "succeeded" }]);
+          expect([(await comments()).length, (await byAi()).length, (await requests(id)).length]).toEqual([1, 1, 1]);
+        });
+
+        it("a cancel and a finish at once: whichever is first counts", async () => {
+          const one = await leased();
+          expect(await inTurn(atRun, () => cancel(one), () => finishRun(one, "lease", completed({ usage })))).toMatchObject([{ status: 200 }, { state: "canceled" }]);
+          expect(await comments()).toEqual([]);
+          const two = await leased();
+          expect(await inTurn(atAudit, () => finishRun(two, "lease", completed()), () => cancel(two))).toMatchObject([{ state: "succeeded" }, no(409, "not_active")]);
+          expect(await active(PLAN)).toMatchObject([{ statusId: "progress" }]);
+        });
+
+        // As for a finish: every change that takes the run or its stage away.
+        const status = (body: () => unknown) => (body() as { patch?: { status: string } }).patch?.status;
+        it.each(changes)("%s waits for an approval, then cancels the next run", async (_what, name, body) => {
+          const { request } = await asked("result");
+          const [a, b] = await inTurn(atAudit, () => decide(request, "approve"), () => call(OWNER, name, body()));
+          expect([a.status, b.status]).toEqual([200, 200]);
+          expect((await runs(PLAN)).slice(0, 2)).toEqual([[PLANNING, "succeeded"], ["progress", "canceled"]]);
+          expect((await active()).map((x) => x.statusId)).toEqual(status(body) === "review" ? ["review"] : []);
+        });
+        it.each(changes)("an approval waits for %s, then changes nothing", async (what, name, body) => {
+          const { id, request } = await asked("result");
+          const [a, b] = await inTurn(atRun, () => call(OWNER, name, body()), () => decide(request, "approve"));
+          expect(a.status).toBe(200);
+          expect(b).toEqual(/deletion/.test(what) ? no(404, "not_found") : no(409, "already_decided"));
+          expect(await run(id)).toMatchObject({ state: "canceled" });
+          expect(await requests(id)).toMatchObject([{ state: "canceled", decidedBy: null }]);
+          expect(await byAi()).toEqual([]);
+        });
+        it.each(changes)("a start waits for %s, then finds the task as it is now", async (what, name, body) => {
+          await leased({ state: "failed", leaseUntil: null });
+          // Task changes write no audit row; they stop at the task.
+          const hold = name.startsWith("task.") ? (tx: Tx) => tx.select().from(schema.tasks).where(eq(schema.tasks.id, PLAN)).for("no key update") : atAudit;
+          const [a, b] = await inTurn(hold, () => call(OWNER, name, body()), () => start());
+          expect(a.status).toBe(200);
+          expect(b).toEqual(/deletion/.test(what) ? no(404, "not_found") : no(409, status(body) === "review" ? "active" : "not_ai_stage"));
+          expect((await active()).map((x) => x.statusId)).toEqual(status(body) === "review" ? ["review"] : []);
+        });
+
+        it("follows a task that changed project while it waited, for someone who can't open the new one", async () => {
+          await db().insert(schema.placeAccess).values(revoke(MEMBER, STORE));
+          const { id, request } = await asked("result");
+          const [a, b] = await inTurn(atRun, () => call(OWNER, "task.move", { id: PLAN, projectId: STORE }), () => decide(request, "approve"));
+          expect([a.status, b]).toEqual([200, no(404, "not_found")]);
+          expect(await run(id)).toMatchObject({ state: "canceled" });
+        });
+
+        it("holds the workflow of the project the task turns out to be in", async () => {
+          await workflow(STORE, { [PLANNING]: "ai", progress: "ai" });
+          await db().insert(schema.workflowStages).values({ projectId: STORE, workspaceId: WS, statusId: PLANNING, mode: "ai" });
+          await db().update(schema.projects).set({ statuses: LIST }).where(eq(schema.projects.id, STORE));
+          const { id, request } = await asked("result");
+          let deciding: ReturnType<typeof decide> | undefined;
+          await db().transaction(async (stop) => {
+            await atAudit(stop);
+            await db().transaction(async (tx) => {
+              // By hand: task.move would cancel the run.
+              await tx.update(schema.tasks).set({ projectId: STORE }).where(eq(schema.tasks.id, PLAN));
+              await tx.update(schema.aiRuns).set({ projectId: STORE }).where(eq(schema.aiRuns.id, id));
+              deciding = decide(request, "approve");
+              await waiting(1);
+            });
+            // It is about to write the audit row now. A save of that workflow would have to wait.
+            await vi.waitFor(async () => {
+              const { rows } = await db().execute<{ n: number }>(sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like 'insert into "audit_log"%'`);
+              expect(rows[0].n).toBe(1);
+            }, { timeout: 10_000 });
+            await expect(db().select().from(schema.projectWorkflows).where(eq(schema.projectWorkflows.projectId, STORE)).for("update", { noWait: true })).rejects.toMatchObject({ cause: { code: "55P03" } });
+          });
+          expect(await deciding).toMatchObject({ status: 200, run: { state: "succeeded" } });
+          expect(await active(PLAN)).toMatchObject([{ projectId: STORE, statusId: "progress" }]);
+          for (const x of events.filter((x) => x.event.type !== "inbox")) expect(x.to).toEqual({ places: [{ type: "project", id: STORE }] });
+        });
+
+        it("a retry is newer than the run that ended while it waited", async () => {
+          await db().update(schema.tasks).set({ status: PLANNING }).where(eq(schema.tasks.id, PLAN));
+          let starting: ReturnType<typeof start> | undefined;
+          let old = "";
+          await db().transaction(async (tx) => {
+            await tx.select().from(schema.tasks).where(eq(schema.tasks.id, PLAN)).for("no key update");
+            starting = start();
+            await waiting(1);
+            old = await addRun(PLAN, { statusId: PLANNING, state: "failed", sessionId: "s1" });
+          });
+          const made = await run((await starting!).run!.id);
+          expect(made.sessionId).toBe("s1");
+          expect(made.createdAt.getTime()).toBeGreaterThan((await run(old)).createdAt.getTime());
+        });
+
+        it("goes again after a deadlock with a sprint change, and decides once", async () => {
+          const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+          await db().update(schema.sprints).set({ status: "planned" }).where(eq(schema.sprints.workspaceId, WS));
+          const sprint = createId();
+          await db().insert(schema.sprints).values({ id: sprint, workspaceId: WS, name: "Now", status: "active", start: day(-7), end: day(7) });
+          const { id, request } = await asked("result");
+          await db().update(schema.tasks).set({ sprintId: null, outOfSprint: null, start: day(0), due: day(1) }).where(eq(schema.tasks.id, PLAN));
+          let deciding: ReturnType<typeof decide> | undefined;
+          await db().transaction(async (tx) => {
+            await tx.execute(sql`set local deadlock_timeout = '20s'`);
+            await tx.select().from(schema.sprints).where(eq(schema.sprints.id, sprint)).for("update");
+            deciding = decide(request, "approve");
+            await waiting(1);
+            await tx.update(schema.tasks).set({ name: "In the sprint change" }).where(eq(schema.tasks.id, PLAN));
+          });
+          expect(await deciding).toMatchObject({ status: 200, run: { id, state: "succeeded" } });
+          expect(await task(PLAN)).toMatchObject({ name: "In the sprint change", status: "progress", outOfSprint: sprint });
+          expect([(await history()).length, (await byAi()).length, (await active(PLAN)).length]).toEqual([1, 1, 1]);
+          // What the first try would have sent isn't sent.
+          expect(events.filter((x) => x.event.type === "run" && x.event.id === id)).toHaveLength(1);
+        }, 15_000);
+
+        it("decisions, cancels, starts, finishes, moves, notes and the jobs at once: nothing fails", async () => {
+          for (let round = 0; round < 6; round++) {
+            await db().delete(schema.aiRuns);
+            const { id, request } = await asked("result");
+            const fine = (p: Promise<{ status: number }>) => p.then((x) => expect([200, 409]).toContain(x.status));
+            await Promise.all([
+              ...[MEMBER, OWNER].map((who) => fine(decide(request, round % 2 ? "approve" : "changes", "Text", who))),
+              fine(cancel(id)),
+              fine(start()),
+              finishRun(id, "lease", completed()).catch((x: { code?: string }) => expect(x.code).toBe("lease_lost")),
+              fine(call(OWNER, "task.update", { id: PLAN, patch: { status: round % 3 ? "review" : PLANNING } })),
+              fine(call(OWNER, "workflow.save", saveBody({ statuses: LIST, stages: stages() }))),
+              ...[MEMBER, OWNER].map((who) => fine(call(who, "inbox.markAllRead", {}))),
+              claim(),
+              sweepRuns(WS),
+            ]);
+            expect((await active(PLAN)).length).toBeLessThanOrEqual(1);
+            expect(await requests(id)).toMatchObject([{ state: expect.not.stringMatching("pending") }]);
+          }
+        });
+      });
+
+      describe("who is told", () => {
+        const note = (recipientId: string, text: string) => ({ recipientId, actorId: null, workspaceId: WS, kind: "task", taskId: PLAN, readAt: null, parts: { pre: text, hl: "", post: "", ai: "1" } });
+        const TEXT = { start: "needs your approval to start Plan", result: "finished Stage and needs your approval", input: "has a question about Stage" };
+
+        it.each<[Kind, string]>([["start", MEMBER], ["result", MEMBER], ["input", MEMBER]])("%s: one person, once, with the stage and nothing Claude said", async (kind, who) => {
+          await people(MANAGER, OWNER);
+          if (kind === "start") {
+            await people(MEMBER, OWNER);
+            await setStatus(PLAN, PLANNING, GUEST);
+          } else {
+            const id = await leased({}, { approveAfter: kind === "result" });
+            for (let i = 0; i < 3; i++) await finishRun(id, "lease", kind === "result" ? completed() : asks);
+          }
+          const [r] = await active(PLAN);
+          expect(await notes()).toMatchObject([{ ...note(who, TEXT[kind]), dedupeKey: `run-request:${(await pending(r.id)).id}` }]);
+          expect((await notes())[0].parts).toEqual(note(who, TEXT[kind]).parts);
+          expect(events.filter((x) => x.event.type === "inbox" && x.event.id === who)).toContainEqual({ event: { type: "inbox", id: who, op: "new" }, to: { userId: who } });
+        });
+
+        it("two finishes at the same moment tell once", async () => {
+          const id = await leased();
+          const finish = () => finishRun(id, "lease", asks);
+          await inTurn(atRun, finish, finish);
+          expect(await notes()).toHaveLength(1);
+        });
+
+        const guest = () => db().update(schema.memberships).set({ role: "guest" }).where(and(eq(schema.memberships.workspaceId, WS), eq(schema.memberships.userId, MEMBER)));
+        it.each<[string, string, () => Promise<unknown>]>([
+          ["the task's manager for a guest's run", MANAGER, () => people(MANAGER, MEMBER)],
+          ["the assignee when there is no manager", MEMBER, () => people(null, MEMBER)],
+          ["the assignee when the manager can't open the project", MEMBER, async () => { await people(MANAGER, MEMBER); await db().insert(schema.placeAccess).values(revoke(MANAGER)); }],
+          ["the owner when both can't decide", OWNER, async () => { await people(GUEST, MEMBER); await guest(); }],
+          ["the owner when there is neither", OWNER, () => people(null, null)],
+        ])("tells %s", async (_what, who, prepare) => {
+          await prepare();
+          await finishRun(await leased({ startedBy: GUEST }), "lease", completed());
+          expect(await notes()).toMatchObject([note(who, TEXT.result)]);
+        });
+
+        it("doesn't tell the person who moved the task, but tells them when Claude did", async () => {
+          for (const id of [PLANNING, "progress"]) await patchStage(id, { approveBefore: true });
+          await setStatus(PLAN, PLANNING, MEMBER);
+          expect(await notes()).toEqual([]);
+          await db().delete(schema.aiRuns);
+          await finishRun(await leased(), "lease", completed());
+          expect(await notes()).toMatchObject([note(MEMBER, "needs your approval to start In Progress")]);
+        });
+
+        it("keeps a stage name whole that reads like a sentence", async () => {
+          await db().update(schema.projects).set({ statuses: LIST.map((x) => (x.id === PLANNING ? { ...x, name: "Ready to ship" } : x)) }).where(eq(schema.projects.id, WEBSITE));
+          await asked("start");
+          expect((await notes())[0].parts).toEqual({ pre: "needs your approval to start Ready to ship", hl: "", post: "", ai: "1" });
+        });
+
+        it("tells nobody who turned the kind off", async () => {
+          await db().update(schema.memberships).set({ profile: { notif: { approval: false } } }).where(and(eq(schema.memberships.workspaceId, WS), eq(schema.memberships.userId, MEMBER)));
+          const { id } = await asked("input");
+          expect(await notes()).toEqual([]);
+          expect(await requests(id)).toHaveLength(1);
+        });
+
+        const isRead = async () => {
+          expect(await notes()).toMatchObject([{ recipientId: MEMBER, readAt: expect.any(Date) }]);
+          expect(events).toContainEqual({ event: { type: "inbox", id: MEMBER, op: "upd" }, to: { userId: MEMBER } });
+        };
+        it.each<[Kind, Decision]>([["start", "approve"], ["start", "stop"], ["result", "approve"], ["result", "changes"], ["result", "stop"], ["input", "answer"], ["input", "stop"]])("a %s decided with %s marks its note read, whoever decided", async (kind, decision) => {
+          const { request } = await asked(kind);
+          expect((await notes())[0].readAt).toBeNull();
+          await decide(request, decision, "Text", OWNER);
+          await isRead();
+        });
+        it("so does cancelling the run", async () => {
+          await cancel((await asked("result")).id, OWNER);
+          await isRead();
+        });
+        it.each(changes)("so does %s", async (_what, name, body) => {
+          await asked("result");
+          await ok(OWNER, name, body());
+          await isRead();
+        });
+        it("so does a move of the project to a place without the status, and the sweep", async () => {
+          await asked("result");
+          await db().update(schema.projects).set({ statuses: null }).where(eq(schema.projects.id, WEBSITE));
+          await ok(OWNER, "project.move", { id: WEBSITE, spaceId: INTERNAL, folderId: null });
+          await isRead();
+          await db().delete(schema.notifications).where(eq(schema.notifications.workspaceId, WS));
+          await db().update(schema.projects).set({ statuses: LIST }).where(eq(schema.projects.id, WEBSITE));
+          await asked("result");
+          await db().update(schema.projectWorkflows).set({ enabled: false });
+          await sweepRuns(WS);
+          await isRead();
+        });
+        it("leaves other notes unread, and sends nothing for one that was read", async () => {
+          const { request } = await asked("result");
+          await db().insert(schema.notifications).values({ id: createId(), workspaceId: WS, recipientId: MEMBER, kind: "task", taskId: PLAN, parts: {}, dedupeKey: "run-request:other" });
+          await call(MEMBER, "inbox.mark", { ids: [(await notes())[0].id], read: true });
+          events.length = 0;
+          await decide(request, "stop");
+          expect((await notes()).map((x) => !!x.readAt)).toEqual([true, false]);
+          expect(events.filter((x) => x.event.type === "inbox")).toEqual([]);
+        });
       });
     });
 

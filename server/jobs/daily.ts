@@ -11,6 +11,7 @@ import { TRASH_DAYS } from "../../lib/trash.ts";
 import { deleteObject, storage } from "../bucket.ts";
 import { revoke } from "../collab/revoke.ts";
 import { logLine } from "../log.ts";
+import { EVENT_DAYS } from "../runs.ts";
 import { purgeEntries } from "../trash.ts";
 
 const DAY = 86_400_000;
@@ -62,8 +63,6 @@ export async function runTrashPurge(workspaceId: string, now: Date): Promise<Rec
   }
   return { ...counts, files: objects };
 }
-
-const EVENT_DAYS = 30;
 
 /**
  * `run-events-purge`: what AI runs did more than 30 days ago. The runs stay,

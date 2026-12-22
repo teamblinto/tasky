@@ -387,7 +387,7 @@ const taskCreate = defineMutation({
     // "added subtask “X”" on the parent; creation itself is shown from created_by/at (history.js:236-245).
     if (parent) await record(tx, ctx, [{ taskId: parent.id, type: "subtask", to: t.name, subId: t.id, at: new Date() }]);
     await notifyTaskChange(await notifier(tx, ctx, w.data, emit), w, null, t);
-    await runsAfterStatus(tx, emit, { workspaceId: ctx.workspaceId, before: null, after: t, by: ctx, start: true });
+    await runsAfterStatus(tx, emit, w, { workspaceId: ctx.workspaceId, before: null, after: t, by: ctx, start: true });
     emit(ev("task", t.id, "new"), atProjects(t.projectId));
     if (parent) emit(ev("task", parent.id, "upd"), atProjects(t.projectId));
     return { tasks: await rowsOf(tx, ctx, w, [t.id]), removed: [] };
@@ -415,7 +415,7 @@ const taskUpdate = defineMutation({
     after = syncTaskEstimate(withOutOfSprint(after, before, w.sprints), before);
     const { after: saved, copy } = await writeTaskChange(tx, w, emit, before, after, ctx, { copyId: input.copyId });
     // Completing never starts a run, also when the task repeats and reopens.
-    await runsAfterStatus(tx, emit, { workspaceId: ctx.workspaceId, before, after: saved, by: ctx, start: after.status !== "done" });
+    await runsAfterStatus(tx, emit, w, { workspaceId: ctx.workspaceId, before, after: saved, by: ctx, start: after.status !== "done" });
     return { tasks: await rowsOf(tx, ctx, w, [before.id, ...(copy ? [copy.id] : [])]), removed: [] };
   },
 });
@@ -459,7 +459,7 @@ const taskMove = defineMutation({
     // Its subtasks' runs too; only the task itself can start one.
     await cancelRuns(tx, emit, inArray(schema.aiRuns.taskId, ids));
     const after = { ...root, projectId: input.projectId, parent: "", status: statusForPlacement(root.status, list) };
-    await runsAfterStatus(tx, emit, { workspaceId: ctx.workspaceId, before: null, after, by: ctx, start: true });
+    await runsAfterStatus(tx, emit, w, { workspaceId: ctx.workspaceId, before: null, after, by: ctx, start: true });
     return { tasks: await rowsOf(tx, ctx, w, ids), removed: [] };
   },
 });
@@ -480,7 +480,7 @@ const taskSetParent = defineMutation({
     if (parent && !canNestUnder(await projectTree(tx, ctx, t.projectId), t.id, parent.id, w.subtaskLevels)) throw new HttpError(409, "too_deep");
     const after = withParentSprint({ ...t, parent: input.parent }, parent, w.sprints);
     await tx.update(schema.tasks).set(columns(diff(t, after))).where(eq(schema.tasks.id, t.id));
-    await runsAfterStatus(tx, emit, { workspaceId: ctx.workspaceId, before: t, after, by: ctx, start: false });
+    await runsAfterStatus(tx, emit, w, { workspaceId: ctx.workspaceId, before: t, after, by: ctx, start: false });
     emit(ev("task", t.id, "upd"), atProjects(t.projectId));
     return { tasks: await rowsOf(tx, ctx, w, [t.id]), removed: [] };
   },

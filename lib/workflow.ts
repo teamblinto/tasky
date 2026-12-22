@@ -2,6 +2,7 @@
 // them, which stage comes next, and the default stages of the "Workflow"
 // status template. Pure; docs/ai-workflow-implementation-plan.md.
 import { z } from "zod";
+import { ID_PATTERN } from "./ids.ts";
 import { RUN_STATES, type RunEvent, type RunState, type UsageReport, type UsageWindow } from "./runner.ts";
 import { statusSchema } from "./taskMutations.ts";
 import type { Status } from "./tasks.ts";
@@ -27,6 +28,10 @@ export type RunUsage = { total: Omit<UsageReport, "sessionId">; last: UsageRepor
 export const NO_USAGE: RunUsage = { total: { usd: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, last: null };
 /** How often changes can be asked for in one run. */
 export const MAX_CHANGES = 5;
+
+/** What a person can say to a run's request. */
+export const DECISIONS = ["approve", "changes", "stop", "answer"] as const;
+export type Decision = (typeof DECISIONS)[number];
 
 /** GET /api/w/:ws/runs/:id */
 export type RunView = {
@@ -61,6 +66,7 @@ export type AiRunner = { state: "ok" | "offline" | "login" | "limit"; until: str
 
 const instruction = z.string().max(20_000);
 const model = z.enum(MODELS).nullable();
+const id = z.string().regex(ID_PATTERN);
 
 export const WORKFLOW_SCHEMAS = {
   "workflow.save": z
@@ -99,7 +105,24 @@ export const WORKFLOW_SCHEMAS = {
         .max(50),
     })
     .strict(),
+  /** 409 `active`, `not_ai_stage` or `runner_off`. */
+  "run.start": z.object({ taskId: id }).strict(),
+  /** 409 `not_active`. */
+  "run.cancel": z.object({ runId: id }).strict(),
+  /** `text`: the changes or the answer, as typed. 409 `already_decided` or `too_many_rounds`. */
+  "run.decide": z
+    .object({
+      requestId: id,
+      decision: z.enum(DECISIONS),
+      // Postgres can't store NUL, and would change half a surrogate pair.
+      text: z.string().max(10_000).refine((x) => !/\0|\p{Surrogate}/u.test(x)),
+    })
+    .strict()
+    .refine((a) => !!a.text.trim() || (a.decision !== "changes" && a.decision !== "answer")),
 } as const;
+
+/** What `run.start`, `run.cancel` and `run.decide` answer. */
+export type RunResult = { run: { id: string; state: RunState } };
 
 /** The "Workflow" template's stages, in its order. */
 const DEFAULT_STAGES: { mode: StageMode; instruction: string; approveAfter: boolean }[] = [
