@@ -908,7 +908,7 @@ type EventsBody = {
   usage?: UsageReport;
 };
 type UsageReport = { sessionId: string; usd: number; input: number; output: number; cacheRead: number; cacheWrite: number };   // totals of the session
-type EventsReply = { cancel: boolean };
+type EventsReply = { cancel: boolean };              // true: canceled, or failed with runner_lost. Stop
 
 // POST /api/runner/runs/:id/finish
 type FinishBody = { usage?: UsageReport; sessionId?: string } & (
@@ -1058,14 +1058,14 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 
 **Changes**
 
-- `saveEvents(runId: string, lease: string, body: EventsBody): Promise<EventsReply>`: check the lease token; insert events; save `session_id` and `remote_*`; add usage; if `lease_until` isn't null and the state is `running` or `canceled`, set it to now + 60 s. After the commit publish `{ type: "run", id: runId, op: "upd" }` to the project if any event was new or `remote` changed. Publish `task upd` only if `remote.state` changed. S8b publishes both, because the card and an open panel change. `cancel` is true when the state is `canceled`. What `remote` leaves out keeps its value.
+- `saveEvents(runId: string, lease: string, body: EventsBody): Promise<EventsReply>`: check the lease token; insert events; save `session_id` and `remote_*`; add usage; if `lease_until` isn't null and the state is `running` or `canceled`, set it to now + 60 s. After the commit publish `{ type: "run", id: runId, op: "upd" }` to the project if any event was new or `remote` changed. Publish `task upd` only if `remote.state` changed. S8b publishes both, because the card and an open panel change. `cancel` is true when the state is `canceled`, or `failed` with code `runner_lost` (the third lost lease): nobody would take the result. A requeued run that its old runner takes back (S8b) answers false. What `remote` leaves out keeps its value.
 - Access to a run always follows the task's **current** project, not `ai_runs.project_id`. A deleted task gives 404. Live events go to the current project too.
 - S8b happens here and in `finishRun`, through one function `holdLease(tx, runId, lease)`. It locks the run, renews the lease and returns `{ run, tookBack }`. `finishRun` locks the task before it, and sends the events of S8b itself when `tookBack`.
-- `cancelRuns` (P1-9) sends `run upd` next to `task upd`, so an open run panel notices a cancel.
+- `cancelRuns` (P1-9) sends `run upd` next to `task upd`, and so do the claim and `run-requeue` (P2-2), so an open run panel notices every change of state.
 - Limit the body to 1 MiB while reading it, then parse.
 - `addUsage(prev: RunUsage, r: UsageReport): RunUsage` in `lib/workflow.ts`, with `RunUsage = { total: Omit<UsageReport, "sessionId">; last: UsageReport | null }`. Same session: add the difference. New session: add everything. A lower number than before counts as zero, and `last` keeps the higher one. The same report twice changes nothing.
 - `remote_url` is saved only if it is `https://claude.ai/…`.
-- `GET …/runs/:id` answers `RunView`. `stage` is the stage's name, `instruction` the stage's instruction as the run got it, without the project's. `model` and `instruction` are missing until the first claim:
+- `GET …/runs/:id` answers `RunView`. `stage` is the stage's name, `instruction` the stage's instruction as the run got it, without the project's. `model` and `instruction` are missing until the first claim, and `instruction` also when the task is now in another project than the run started in:
 
   ```ts
   type RunView = {
@@ -1084,7 +1084,7 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 - Daily job `run-events-purge`: delete events older than 30 days, in the style of `runTrashPurge`.
 
 **T3 Code to reuse:** batch limits from `ProviderCommitBatch.ts` 15–22 (values only).
-**Tests:** DB: the same batch twice saves once and sends one `run` event at most; an old lease gives 409 and saves nothing; an expired but not requeued lease is renewed; a requeued run goes back to its old runner (S8b), but not once it was claimed again; after `task.move` the new project's members can read the run and the old one's can't; a cancelled run answers `cancel: true`; no published event has text in it (`setPublisher`); a guest gets the reduced view and 404 on events; someone without project access gets 404; the purge keeps `result`. Unit `workflow.test.ts`: `addUsage`.
+**Tests:** DB: the same batch twice saves once and sends one `run` event at most; an old lease gives 409 and saves nothing; an expired but not requeued lease is renewed; a requeued run goes back to its old runner (S8b), but not once it was claimed again; after `task.move` the new project's members can read the run and the old one's can't; a cancelled run answers `cancel: true`, and so does one that failed with `runner_lost`; no published event has text in it (`setPublisher`); a guest gets the reduced view and 404 on events; someone without project access gets 404; the purge keeps `result`. Unit `workflow.test.ts`: `addUsage`.
 **Done when:** the tests pass.
 
 ### P2-4: Finish a run and advance the task (M)
@@ -1213,7 +1213,7 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 | Load error | "Couldn't load this run" and **Try again**. The decision buttons still work |
 | `already_decided` | "Someone else already decided" and reload |
 | Runner offline or login needed | "The AI runner is offline" or "Claude needs to be signed in again. Runs will continue after that." |
-| Guest | State, result and files. No feed, usage, link or buttons |
+| Guest | State, why and until when it waits, result, files, the error (code and message) and the pending request with its questions. No feed, usage, model, instruction, link or buttons |
 | Mobile | In the detail's main tab, full width, buttons stacked and at least 44 px high, the feed scrolls with the page |
 
 - E2E servers get `RUNNER_TOKEN_HASH` for a fixed test token. The test plays the runner through the API.

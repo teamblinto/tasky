@@ -185,8 +185,8 @@ The task's project is resolved **by `project_id` only** (F11). Comments, reactio
 | Members directory | all + emails | all + emails | all + emails | people sharing a project, **no emails** | `TMB:8890-8921` (UI only, F2) |
 | Spaces/folders: create, rename, delete, statuses | ✓ | ✓ (not where taken off) | — | — | `P:444-460` |
 | Project: AI workflow, read and save (`workflow.save`; session only, no API tokens; others get 403 on save, 404 on read) | ✓ | proj | — | — | `server/workflow.ts` |
-| AI run: read its state, result, files and pending request | proj | proj | proj | proj | `canRun`; by the task's current project, 404 otherwise. Session only, no API tokens |
-| AI run: read its events, usage, model, instruction and Claude app link | proj | proj | proj | — | `canRun`; guests get 404 on the events, and the run without the other fields |
+| AI run: read its state, result, files, error (code and message) and pending request | proj | proj | proj | proj | `canRun`; by the task's current project, 404 otherwise. Session only, no API tokens |
+| AI run: read its events, usage, model, instruction and Claude app link | proj | proj | proj | — | `canRun`; guests get 404 on the events, and the run without the other fields. The instruction is left out for everyone once the task is in another project than the run started in |
 | AI run: start by putting a task in an AI stage | proj | proj | proj | proj, but it waits for a member's approval | `server/runState.ts`. Also waits when the stage needs approval first. Nothing starts without `RUNNER_TOKEN_HASH` |
 | AI run: cancel by moving or deleting its task | proj | proj | proj | proj | follows "edit task"; changing the workflow or the places cancels too |
 | Space/folder/project share lists | ✓ | ✓ except managers and owner | — | — | `TM:842-855`, `P:402-436` |

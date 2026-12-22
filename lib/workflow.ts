@@ -46,7 +46,8 @@ export type RunView = {
   error: { code: string; message: string } | null;
   /** The one that waits for a person. */
   request: { id: string; kind: "start" | "result" | "input" | "tool"; questions: string[]; changesLeft: number } | null;
-  // Left out for guests. `model` and `instruction` (the stage's) are missing until the first claim too.
+  // Left out for guests. `model` and `instruction` (the stage's) are missing until the first claim
+  // too, and `instruction` once the task is in another project.
   usage?: RunUsage["total"];
   model?: string;
   instruction?: string;

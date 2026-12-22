@@ -184,8 +184,12 @@ describe.skipIf(!hasDb)("Phase 16: scheduled jobs", () => {
       expect(await run(first.id)).toMatchObject({ ...queued, attempt: 1, nextAt: new Date(NOW.getTime() + 60_000) });
       expect(await run(second.id)).toMatchObject({ ...queued, attempt: 2, nextAt: new Date(NOW.getTime() + 120_000) });
       expect(await run(third.id)).toMatchObject({ state: "failed", attempt: 3, leaseToken: "lease", leaseUntil: null, finishedAt: NOW, error: { code: "runner_lost", message: expect.any(String), retryable: true } });
-      expect(events).toHaveLength(3);
-      for (const { taskId } of [first, second, third]) expect(events).toContainEqual({ event: { type: "task", id: taskId, op: "upd" }, to: at });
+      // An open panel reloads on the run's event: nothing else follows the third loss.
+      expect(events).toHaveLength(6);
+      for (const { id, taskId } of [first, second, third]) {
+        expect(events).toContainEqual({ event: { type: "task", id: taskId, op: "upd" }, to: at });
+        expect(events).toContainEqual({ event: { type: "run", id, op: "upd" }, to: at });
+      }
       events.length = 0;
       expect(await requeueRuns(WS, NOW, 90)).toEqual({ requeued: 0, lost: 0 });
       expect(events).toEqual([]);

@@ -36,8 +36,11 @@ const FULL_PERCENT = 85;
 /** Without a call for this long, the runner is offline. */
 const OFFLINE_MS = 2 * 60_000;
 
-const taskChanged = (workspaceId: string, taskId: string, projectId: string) =>
-  publish(workspaceId, [{ event: { type: "task", id: taskId, op: "upd" }, to: { places: [{ type: "project", id: projectId }] } }], null);
+/** Tells the card and an open run panel. */
+function runChanged(workspaceId: string, { runId, taskId, projectId }: { runId: string; taskId: string; projectId: string }) {
+  const to = { places: [{ type: "project" as const, id: projectId }] };
+  publish(workspaceId, [{ event: { type: "task", id: taskId, op: "upd" }, to }, { event: { type: "run", id: runId, op: "upd" }, to }], null);
+}
 
 type RunnerStatus = typeof s.$inferSelect;
 type StatusChange = Partial<RunnerStatus> & { state: AiRunner["state"] };
@@ -87,14 +90,14 @@ async function nextRun(now: Date): Promise<RunJob | null> {
   for (;;) {
     const took = await getDb().transaction((tx) => takeRun(tx, now));
     if (!took) return null;
-    // Emits: task upd, for the claimed run and for each one the daily limit holds back.
-    taskChanged(took.workspaceId, took.taskId, took.projectId);
+    // Emits: task upd and run upd, for the claimed run and for each one the daily limit holds back.
+    runChanged(took.workspaceId, took);
     if (took.job) return took.job;
   }
 }
 
 /** Takes the next due run: claims it, or puts it off when its project is at its daily limit (`job` null). Null when none is due. */
-async function takeRun(tx: Tx, now: Date): Promise<{ workspaceId: string; projectId: string; taskId: string; job: RunJob | null } | null> {
+async function takeRun(tx: Tx, now: Date): Promise<{ runId: string; workspaceId: string; projectId: string; taskId: string; job: RunJob | null } | null> {
   const at = sql`${now.toISOString()}::timestamptz`;
   // The workflow is held too: the settings read below stay as they are, and a
   // save that raises the limit doesn't miss a run that is just being put off.
@@ -118,7 +121,8 @@ async function takeRun(tx: Tx, now: Date): Promise<{ workspaceId: string; projec
     .innerJoin(p, eq(p.projectId, r.projectId))
     .innerJoin(g, and(eq(g.projectId, r.projectId), eq(g.statusId, r.statusId)))
     .where(eq(r.id, rows[0].id));
-  const took = { workspaceId: run.workspaceId, projectId: task.projectId, taskId: run.taskId };
+  const ids = { workspaceId: run.workspaceId, projectId: task.projectId, taskId: run.taskId };
+  const took = { runId: run.id, ...ids };
 
   if (!run.startedAt) {
     // shortcut: two claims at the same moment may pass the limit by one. Lock the workflow `for no key update` if it must be exact.
@@ -154,7 +158,7 @@ async function takeRun(tx: Tx, now: Date): Promise<{ workspaceId: string; projec
     lease,
     attempt,
     nextSeq: (seq ?? 0) + 1,
-    ...took,
+    ...ids,
     name: `${task.name} · ${config.stage.name}`,
     sessionId: run.sessionId,
     remoteSessionId: run.remoteSessionId,
@@ -264,7 +268,8 @@ export async function saveEvents(runId: string, lease: string, body: EventsBody)
   if (forRun) events.push({ event: { type: "run", id: runId, op: "upd" }, to });
   if (forTask) events.push({ event: { type: "task", id: run.taskId, op: "upd" }, to });
   if (events.length) publish(run.workspaceId, events, null);
-  return { cancel: run.state === "canceled" };
+  // A run given up at its third lost lease has no use for the work either.
+  return { cancel: run.state === "canceled" || (run.state === "failed" && (run.error as { code?: string } | null)?.code === "runner_lost") };
 }
 
 /** The run, if `ctx` may do `action` to it: by the project its task is in now, never for a deleted task. */
@@ -276,13 +281,14 @@ async function openRun(ctx: MemberCtx, runId: string, action: "view" | "events")
     .from(r)
     .innerJoin(t, eq(t.id, r.taskId))
     .where(and(eq(r.id, runId), eq(r.workspaceId, ctx.workspaceId), isNull(t.deletedAt)));
-  return row && canRun(actorOf(ctx), action, row.projectId, await loadAccessData(ctx.workspaceId, db)) ? row.run : null;
+  return row && canRun(actorOf(ctx), action, row.projectId, await loadAccessData(ctx.workspaceId, db)) ? row : null;
 }
 
 /** One run for the run panel, or null when `ctx` can't read it. */
 export async function loadRun(ctx: MemberCtx, runId: string): Promise<RunView | null> {
-  const run = await openRun(ctx, runId, "view");
-  if (!run) return null;
+  const open = await openRun(ctx, runId, "view");
+  if (!open) return null;
+  const { run, projectId } = open;
   const db = getDb();
   const config = run.config as RunConfig | null;
   const result = run.result as { summary: string; files: string[] } | null;
@@ -324,7 +330,9 @@ export async function loadRun(ctx: MemberCtx, runId: string): Promise<RunView | 
       ? {}
       : {
           usage: usageOf(run).total,
-          ...(config ? { model: config.model, instruction: config.stageInstruction } : {}),
+          ...(config ? { model: config.model } : {}),
+          // A setting of the project the run started in, so not for the people of one the task moved to.
+          ...(config && run.projectId === projectId ? { instruction: config.stageInstruction } : {}),
           remote: { state: run.remoteState, url: run.remoteUrl },
         }),
   };
@@ -334,12 +342,11 @@ const EVENTS_PAGE = 500;
 
 /** What a run did after event `after`, in order, or null when `ctx` can't read it. */
 export async function loadRunEvents(ctx: MemberCtx, runId: string, after: number): Promise<RunEventsPage | null> {
-  const run = await openRun(ctx, runId, "events");
-  if (!run) return null;
+  if (!(await openRun(ctx, runId, "events"))) return null;
   const rows = await getDb()
     .select()
     .from(e)
-    .where(and(eq(e.runId, run.id), gt(e.seq, after)))
+    .where(and(eq(e.runId, runId), gt(e.seq, after)))
     .orderBy(asc(e.seq))
     .limit(EVENTS_PAGE + 1);
   return {
@@ -352,7 +359,7 @@ export async function loadRunEvents(ctx: MemberCtx, runId: string, after: number
  * The `run-requeue` job: queues a run whose lease ran out again, or ends it at
  * its third loss, and ends the lease of a run that is over. The token stays,
  * so the old runner can still go on with it until someone else claims it.
- * Emits: task upd.
+ * Emits: task upd and run upd.
  *
  * Nothing until the app has been up for 90 seconds: a deploy can outlast the
  * leases, and the runner needs a moment to renew them.
@@ -382,11 +389,11 @@ export async function requeueRuns(workspaceId: string, now: Date, uptime = proce
         .where(eq(r.id, id));
       if (run.state !== "running") return null;
       const [task] = await tx.select({ projectId: t.projectId }).from(t).where(eq(t.id, run.taskId));
-      return { lost, taskId: run.taskId, projectId: task.projectId };
+      return { lost, runId: id, taskId: run.taskId, projectId: task.projectId };
     });
     if (!changed) continue;
     counts[changed.lost ? "lost" : "requeued"]++;
-    taskChanged(workspaceId, changed.taskId, changed.projectId);
+    runChanged(workspaceId, changed);
   }
   return counts;
 }

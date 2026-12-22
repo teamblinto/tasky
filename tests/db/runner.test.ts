@@ -212,6 +212,7 @@ describe.skipIf(!hasDb)("claiming a run", () => {
     expect(events).toEqual([
       { ws: WS, event: { type: "settings", id: WS, op: "upd" }, to: "workspace" },
       { ws: WS, event: { type: "task", id: taskId, op: "upd" }, to: { places: [{ type: "project", id: WEBSITE }] } },
+      { ws: WS, event: { type: "run", id, op: "upd" }, to: { places: [{ type: "project", id: WEBSITE }] } },
     ]);
     expect(await claim(now)).toBeNull();
   });
@@ -335,6 +336,7 @@ describe.skipIf(!hasDb)("claiming a run", () => {
       const midnight = new Date("2026-12-11T18:00:00Z");
       for (const id of [second, third]) expect(await run(id)).toMatchObject({ state: "queued", waitReason: "daily_limit", nextAt: midnight, attempt: 0, startedAt: null, config: null });
       expect(told("task").sort()).toEqual([(await run(second)).taskId, (await run(third)).taskId].sort());
+      expect(told("run").sort()).toEqual([second, third].sort());
       expect(await claim(new Date(midnight.getTime() - 1))).toBeNull();
       expect((await claim(midnight))?.id).toBe(second);
       expect(await run(second)).toMatchObject({ waitReason: null });
@@ -656,6 +658,20 @@ describe.skipIf(!hasDb)("claiming a run", () => {
       // The task's deletion is no reason to leave the process running.
       await mutate("task.delete", { id: taskId });
       expect(await send(id, "lease")).toEqual({ cancel: true });
+    });
+
+    it("tells a runner that comes back to stop once its run was given up, not while it was only requeued", async () => {
+      const over = { leaseUntil: new Date(Date.now() - MIN) };
+      const [requeuedRun, givenUp] = [await leased({ ...over, attempt: 2 }), await leased({ ...over, attempt: 3 })];
+      expect(await requeueRuns(WS, new Date(), 90)).toEqual({ requeued: 1, lost: 1 });
+      expect(await send(requeuedRun.id, "lease", { events: [say(1)] })).toEqual({ cancel: false });
+      expect((await run(requeuedRun.id)).state).toBe("running");
+      expect(await send(givenUp.id, "lease", { events: [say(1)] })).toEqual({ cancel: true });
+      expect(await run(givenUp.id)).toMatchObject({ state: "failed", leaseUntil: null, error: { code: "runner_lost" } });
+      expect(await saved(givenUp.id)).toEqual([1]);
+      // Any other failure was the runner's own answer.
+      const other = await leased({ state: "failed", leaseUntil: null, error: { code: "network", message: "Lost", retryable: false } });
+      expect(await send(other.id, "lease")).toEqual({ cancel: false });
     });
 
     it("never starts a lease that has ended again", async () => {

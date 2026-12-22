@@ -723,7 +723,7 @@ While it works, the runner calls `POST /api/runner/runs/:id/events` at least eve
 1. renews the lease for 60 seconds. A run that was only requeued goes back to its old runner, as long as nobody claimed it since.
 2. saves the new events (each number once), Claude's session, the link to the Claude app and the usage.
 3. tells the task's current project after the commit, with ids only: `run` when something is new, `task` when the card changes.
-4. answers `cancel: true` when the run was cancelled meanwhile.
+4. answers `cancel: true` when the run was cancelled meanwhile, or given up at its third lost lease.
 
 Lock order for everything that touches runs: places, workspace, workflow, tasks by `seq`, runs (`server/runState.ts`). The claim and `run-requeue` lock with `SKIP LOCKED`, so they never wait for another change. Saving events waits for its run while it holds nothing else. While a project's workflow is being saved, its runs are passed over until the next call.
 

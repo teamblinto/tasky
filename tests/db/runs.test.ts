@@ -643,12 +643,18 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
       await takeOff(MEMBER, STORE);
       await takeOff(MANAGER, WEBSITE);
       const id = await working(PLAN);
+      await db().update(schema.aiRuns).set({ config }).where(eq(schema.aiRuns.id, id));
       await addEvents(id, 1);
+      expect((await get(MEMBER, id)).body.run).toMatchObject({ instruction: "Do the work" });
       const seen = async () => [(await get(MEMBER, id)).status, (await feed(MEMBER, id)).status, (await get(MANAGER, id)).status, (await feed(MANAGER, id)).status, (await get(GUEST, id)).status];
       expect(await seen()).toEqual([200, 200, 404, 404, 200]);
       await ok(OWNER, "task.move", { id: PLAN, projectId: STORE });
       expect(await run(id)).toMatchObject({ projectId: WEBSITE, state: "canceled" });
       expect(await seen()).toEqual([404, 404, 200, 200, 404]);
+      // The instruction is a setting of the project the run started in.
+      const moved = (await get(MANAGER, id)).body.run;
+      expect(moved).toMatchObject({ stage: "Build", model: "opus" });
+      expect(moved).not.toHaveProperty("instruction");
     });
   });
 
