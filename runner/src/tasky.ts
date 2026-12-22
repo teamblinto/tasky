@@ -1,6 +1,7 @@
 // Calls to Tasky's runner API (docs/ai-workflow-implementation-plan.md §6.2).
-// Network errors, 429 and 5xx are tried again until the caller's signal aborts
-// or the run's lease turns out to be lost. Nothing here writes a log, and no
+// Network errors, 408, 429, 5xx and a 4xx that isn't Tasky's (a proxy's) are
+// tried again until the caller's signal aborts or the run's lease turns out to
+// be lost. Nothing here writes a log, and no
 // error holds the address, the token or anything that was sent.
 //
 // What the callers must do themselves: remove secrets from a text before it
@@ -12,6 +13,17 @@ const MAX_WAIT = 30_000;
 /** A `retry-after` is obeyed up to this. */
 const MAX_RETRY_AFTER = 300_000;
 const MAX_BODY = 1024 * 1024;
+/** Tries at an answer with status 2xx that isn't Tasky's, about 8 minutes of them. */
+const MAX_BAD_ANSWERS = 20;
+
+/** A 2xx answer that isn't Tasky's: a sign-in page, another site. */
+class BadAnswer extends Error {
+  readonly status: number;
+  constructor(status: number) {
+    super("Not Tasky's answer");
+    this.status = status;
+  }
+}
 
 /** The run isn't this runner's any more. Send nothing more for it. After a finish: there is nothing left to do. */
 export class LeaseLost extends Error {
@@ -60,7 +72,7 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
     // composite for as long as its source lives, and `stop` lives as long as the process.
     const either = c.signal ?? c.stop ?? new AbortController().signal;
 
-    for (let tries = 0; ; tries++) {
+    for (let tries = 0, bad = 0; ; tries++) {
       if (c.lease && lost.has(c.lease)) throw new LeaseLost();
       c.signal?.throwIfAborted();
       let wait = Math.min(1000 * 2 ** tries, MAX_WAIT);
@@ -81,18 +93,25 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
         });
         if (res.ok) return await read(res);
         const code = await errorCode(res);
-        if (res.status === 401) throw new BadToken();
-        if (c.lease && res.status === 409 && (code === "lease_lost" || code === "unknown")) {
-          lost.add(c.lease);
-          throw new LeaseLost();
+        // Only Tasky's own refusal is final: a proxy's 4xx must not drop a finish.
+        const temporary = res.status === 408 || res.status === 429 || res.status >= 500 || (res.status >= 400 && code === "unknown");
+        if (!temporary) {
+          if (res.status === 401) throw new BadToken();
+          if (c.lease && code === "lease_lost") {
+            lost.add(c.lease);
+            throw new LeaseLost();
+          }
+          throw new TaskyError(res.status, code);
         }
-        if (res.status !== 429 && res.status < 500) throw new TaskyError(res.status, code);
         wait = Math.max(wait, retryAfter(res));
         why = `HTTP ${res.status}`;
       } catch (error) {
         if (error instanceof LeaseLost || error instanceof BadToken || error instanceof TaskyError) throw error;
         c.signal?.throwIfAborted();
-        why = networkCode(error);
+        if (error instanceof BadAnswer) {
+          if (++bad === MAX_BAD_ANSWERS) throw new TaskyError(error.status, "bad_answer");
+          why = "bad answer";
+        } else why = networkCode(error);
       } finally {
         clearTimeout(timer);
         c.signal?.removeEventListener("abort", abort);
@@ -104,18 +123,18 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
     }
   }
 
-  const post = <T>(name: string, path: string, body: unknown, c: Call = {}) =>
-    call(name, path, { ...c, method: "POST", type: "application/json", body: typeof body === "string" ? body : JSON.stringify(body) }, (res) => res.json() as Promise<T>);
+  const post = <T>(name: string, path: string, body: unknown, is: (answer: Partial<T>) => boolean, c: Call = {}) =>
+    call(name, path, { ...c, method: "POST", type: "application/json", body: typeof body === "string" ? body : JSON.stringify(body) }, answer<T>(is));
 
   const runPath = (run: string, what: string) => `runs/${encodeURIComponent(run)}/${what}`;
 
   return {
     /** `stop` ends the retrying only: a claim on its way may come back with a run. */
-    claim: (body: ClaimBody, stop?: AbortSignal) => post<ClaimReply>("claim", "claim", fitClaim(body), { stop }),
+    claim: (body: ClaimBody, stop?: AbortSignal) => post<ClaimReply>("claim", "claim", fitClaim(body), (a) => Array.isArray(a.remove), { stop }),
 
     /** Sent in as many calls as their number and size need. An empty list renews the lease. */
     async sendEvents(run: string, lease: string, body: EventsBody, signal?: AbortSignal): Promise<EventsReply> {
-      const send = (b: unknown) => post<EventsReply>("events", runPath(run, "events"), b, { lease, signal });
+      const send = (b: unknown) => post<EventsReply>("events", runPath(run, "events"), b, (a) => typeof a.cancel === "boolean", { lease, signal });
       let cancel = false;
       for (const batch of batches(fitEvents(body))) {
         const sent = JSON.stringify(batch);
@@ -141,7 +160,7 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
 
     /** Tried until Tasky has it: a lost result means the run is paid for again. */
     async finish(run: string, lease: string, body: FinishBody, signal?: AbortSignal): Promise<FinishReply> {
-      const send = (b: string) => post<FinishReply>("finish", runPath(run, "finish"), b, { lease, signal });
+      const send = (b: string) => post<FinishReply>("finish", runPath(run, "finish"), b, (a) => typeof a.state === "string", { lease, signal });
       const full = fitFinish(body);
       const bare: FinishBody = { ...full, usage: undefined, sessionId: undefined, ...(full.outcome === "completed" ? { files: [] } : {}) };
       const failed: FinishBody = { outcome: "failed", code: "bad_result", message: "Tasky refused the result of this run.", retryable: false };
@@ -158,7 +177,8 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
       throw refused;
     },
 
-    getTask: (run: string, lease: string, signal?: AbortSignal) => call("task", runPath(run, "task"), { lease, signal }, (res) => res.json() as Promise<TaskForRun>),
+    getTask: (run: string, lease: string, signal?: AbortSignal) =>
+      call("task", runPath(run, "task"), { lease, signal }, answer<TaskForRun>((a) => typeof a.name === "string")),
 
     getFile: (run: string, lease: string, id: string, signal?: AbortSignal) =>
       call("file", runPath(run, `files?${new URLSearchParams({ id })}`), { lease, signal }, async (res) => new Uint8Array(await res.arrayBuffer())),
@@ -166,7 +186,7 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
     async putFile(run: string, lease: string, file: { id: string; name: string; data: Uint8Array<ArrayBuffer> }, signal?: AbortSignal): Promise<void> {
       const path = runPath(run, `files?${new URLSearchParams({ id: file.id, name: file.name })}`);
       try {
-        await call("upload", path, { method: "POST", lease, signal, type: "application/octet-stream", body: file.data }, (res) => res.arrayBuffer());
+        await call("upload", path, { method: "POST", lease, signal, type: "application/octet-stream", body: file.data }, answer<{ id: string }>((a) => typeof a.id === "string"));
       } catch (error) {
         // The runner chose the id, so this file is already there.
         if (!(error instanceof TaskyError && error.code === "id_conflict")) throw error;
@@ -188,6 +208,18 @@ export function sleep(ms: number, signal: AbortSignal): Promise<void> {
     signal.addEventListener("abort", end);
   });
 }
+
+/** Reads a 2xx answer's JSON, and throws BadAnswer unless it `is` what this call gets from Tasky. */
+const answer =
+  <T>(is: (body: Partial<T>) => boolean) =>
+  async (res: Response): Promise<T> => {
+    const body = (await res.json().catch((error: unknown) => {
+      // Anything else is the connection, not the answer.
+      throw error instanceof SyntaxError ? new BadAnswer(res.status) : error;
+    })) as Partial<T> | null;
+    if (!body || !is(body)) throw new BadAnswer(res.status);
+    return body as T;
+  };
 
 /** Tasky's error code, and nothing else that an answer may hold. */
 async function errorCode(res: Response): Promise<string> {

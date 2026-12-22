@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { claimBody, eventsBody, finishBody, type FinishBody, type RunEvent } from "../../lib/runner.ts";
-import { BadToken, createTasky, LeaseLost, TaskyError } from "../src/tasky.ts";
+import { BadToken, createTasky, LeaseLost, TaskyError, type Tasky } from "../src/tasky.ts";
 import { fakeTasky, type Answer, type Call } from "./fake-tasky.ts";
 
 const TOKEN = `tskr_${"a".repeat(43)}`;
@@ -105,10 +105,13 @@ describe("refusals", () => {
     expect(t.calls).toHaveLength(1);
   });
 
-  it("says nothing of the address, the token or the body in an error", async () => {
-    const s = stubbed(reply(403, { error: `Bearer ${TOKEN} https://tasky.example` }));
-    const error = (await s.tasky.getTask(RUN, LEASE).catch((e: unknown) => e)) as TaskyError;
-    expect(error.message).toBe("Tasky answered 403 (unknown)");
+  it("says nothing of the address, the token or the body in an error or a retry", async () => {
+    vi.useFakeTimers();
+    const s = stubbed(reply(403, { error: `Bearer ${TOKEN} https://tasky.example` }), reply(403, { error: "forbidden" }));
+    const failed = s.tasky.getTask(RUN, LEASE).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(((await failed) as TaskyError).message).toBe("Tasky answered 403 (forbidden)");
+    expect(s.retries).toEqual(["task: HTTP 403"]);
   });
 
   it("does not follow a redirect", async () => {
@@ -132,20 +135,20 @@ describe("memory", () => {
   // AbortSignal.any keeps a little of every composite of a signal that lives as long as the process (Node 22).
   it("builds no composite signal, so a long-lived one keeps nothing of a call", async () => {
     const any = vi.spyOn(AbortSignal, "any");
-    const s = stubbed(reply(200, IDLE));
+    const s = stubbed(reply(200, IDLE), reply(200, { cancel: false }));
     const process = new AbortController();
     await s.tasky.claim(CLAIM, process.signal);
-    await s.tasky.sendEvents(RUN, LEASE, { events: [] }, process.signal).catch(() => undefined);
+    await s.tasky.sendEvents(RUN, LEASE, { events: [] }, process.signal);
     expect(any).not.toHaveBeenCalled();
     any.mockRestore();
   });
 
   it("leaves no listener on the caller's signal", async () => {
-    const s = stubbed(reply(200, IDLE));
+    const s = stubbed(reply(200, { name: "A task" }));
     const process = new AbortController();
     const added = vi.spyOn(process.signal, "addEventListener");
     const removed = vi.spyOn(process.signal, "removeEventListener");
-    await s.tasky.getTask(RUN, LEASE, process.signal).catch(() => undefined);
+    await s.tasky.getTask(RUN, LEASE, process.signal);
     expect(removed.mock.calls.length).toBe(added.mock.calls.length);
   });
 
@@ -244,6 +247,56 @@ describe("retries", () => {
     stop.abort();
     await done;
     expect(s.fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("answers that are not Tasky's", () => {
+  const page = (status: number) => new Response("<html>Sign in to the network</html>", { status });
+
+  it.each([401, 403, 404, 408, 409, 413, 400])("keeps a finish through a proxy's %i", async (status) => {
+    vi.useFakeTimers();
+    const s = stubbed(page(status), page(status), reply(200, { state: "succeeded" }));
+    const done = s.tasky.finish(RUN, LEASE, { outcome: "paused" });
+    await vi.advanceTimersByTimeAsync(3_000);
+    await expect(done).resolves.toEqual({ state: "succeeded" });
+    expect(s.gaps()).toEqual([1000, 2000]);
+  });
+
+  it("retries a 408 whatever its body", async () => {
+    vi.useFakeTimers();
+    const s = stubbed(reply(408, { error: "timeout" }), reply(200, { state: "succeeded" }));
+    const done = s.tasky.finish(RUN, LEASE, { outcome: "paused" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(done).resolves.toEqual({ state: "succeeded" });
+  });
+
+  it.each([
+    ["a page", () => page(200)],
+    ["someone else's JSON", () => reply(200, {})],
+    ["null", () => reply(200, null)],
+  ])("does not take %s with status 200 for an answer, and gives up after a while", async (_, answer) => {
+    vi.useFakeTimers();
+    const s = stubbed(answer);
+    const failed = s.tasky.finish(RUN, LEASE, { outcome: "paused" }).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(await failed).toMatchObject({ status: 200, code: "bad_answer" });
+    expect(s.fetch).toHaveBeenCalledTimes(20);
+    expect(s.gaps().slice(0, 7)).toEqual([1000, 2000, 4000, 8000, 16000, 30000, 30000]);
+    expect(s.retries[0]).toBe("finish: bad answer");
+  });
+
+  it.each<[string, (t: Tasky) => Promise<unknown>]>([
+    ["claim", (t) => t.claim(CLAIM)],
+    ["events", (t) => t.sendEvents(RUN, LEASE, { events: [] })],
+    ["task", (t) => t.getTask(RUN, LEASE)],
+    ["upload", (t) => t.putFile(RUN, LEASE, { id: "file123456", name: "a.txt", data: new Uint8Array([1]) })],
+  ])("checks the answer to %s", async (name, call) => {
+    vi.useFakeTimers();
+    const s = stubbed(page(200));
+    const failed = call(s.tasky).catch((e: unknown) => e);
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(await failed).toMatchObject({ code: "bad_answer" });
+    expect(s.retries[0]).toBe(`${name}: bad answer`);
   });
 });
 
