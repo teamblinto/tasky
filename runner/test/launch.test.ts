@@ -2,7 +2,7 @@
 // systemd. Units here are called tasky-test-… and live in a slice of their own,
 // so a run on this machine is never touched.
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type { SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
@@ -157,7 +157,7 @@ describe("without systemd", () => {
     await expect(checkSystemd()).rejects.toThrow("systemd user manager");
     await expect(stopScope(newName())).rejects.toThrow("did not stop");
     await expect(stopLeftovers(SLICE)).rejects.toThrow("did not stop");
-    expect(await wasKilledForMemory(newName())).toBe(false);
+    await expect(wasKilledForMemory(newName())).rejects.toThrow("memory");
     expect(existsSync(ran)).toBe(false);
   });
 
@@ -322,7 +322,8 @@ describe("with a systemd that fails", () => {
   it("says so when it can't tell whether a scope is gone", async () => {
     await expect(stopScope(newName())).rejects.toThrow("did not stop");
     await expect(stopLeftovers(SLICE)).rejects.toThrow("did not stop");
-    expect(await wasKilledForMemory(newName())).toBe(false);
+    // Not "no": the caller would take a killed run for a finished one.
+    await expect(wasKilledForMemory(newName())).rejects.toThrow("memory");
   });
 
   it("gives up on a stop that hangs", async () => {
@@ -431,18 +432,75 @@ describe.runIf(works)("in a systemd scope", () => {
 
   describe("out of memory", () => {
     const EAT = "const a = []; for (let i = 0; i < 25; i++) a.push(Buffer.alloc(10 << 20, 1)); console.log('survived')";
-    const eat = (name: string) => sh(`sleep 60 >/dev/null 2>&1 & echo $!; ${process.execPath} -e "${EAT}"; echo after`, { name, limits: { ...LIMITS, memoryMax: "100M" } });
+    const eat = (name: string, first = "") => sh(`${first} sleep 60 >/dev/null 2>&1 & echo $!; ${process.execPath} -e "${EAT}"; echo after`, { name, limits: { ...LIMITS, memoryMax: "100M" } });
 
     it("is seen after the scope is gone, once, and the failed unit is removed", async () => {
       const name = newName();
       const p = eat(name);
-      expect(await p.exit).not.toBe(0);
+      // No word on the exit code: the kernel ends only the child, and the shell can finish with 0
+      // before systemd ends the rest.
+      await p.exit;
       expect(p.out()).not.toContain("survived");
       const [sleep] = await pids(p.out);
       expect(await wasKilledForMemory(name)).toBe(true);
       expect(alive(sleep)).toBe(false);
       gone(name);
       expect(await wasKilledForMemory(name)).toBe(false);
+    }, 20_000);
+
+    it.each([false, true])("is seen when the process itself exits 0 (stopScope first: %s)", async (stopFirst) => {
+      const name = newName();
+      const p = eat(name, "trap 'exit 0' TERM;");
+      expect(await p.exit).toBe(0);
+      expect(p.out()).not.toContain("survived");
+      if (stopFirst) await stopScope(name);
+      expect(await wasKilledForMemory(name)).toBe(true);
+      gone(name);
+    }, 20_000);
+
+    /** systemd answers but never notes the kill: only the kernel's count tells. */
+    const unnoted = async (name: string) => {
+      const script = `${process.execPath} -e "${EAT}"; echo after; exec sleep 60`;
+      const limits = ["MemoryMax=100M", "MemorySwapMax=0", "OOMPolicy=continue"].map((p) => `--property=${p}`);
+      const child = spawn("systemd-run", ["--user", "--scope", "--quiet", `--slice=${SLICE}`, `--unit=${name}.scope`, ...limits, "sh", "-c", script], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+      started.push(child);
+      let out = "";
+      child.stdout!.on("data", (d) => (out += d));
+      await vi.waitFor(() => expect(out).toBe("after\n"), 10_000);
+      expect(property(`${name}.scope`, "Result")).toBe("success");
+    };
+
+    it.each([false, true])("is seen by the kernel's count when systemd hasn't noted it (stopScope first: %s)", async (stopFirst) => {
+      const name = newName();
+      await unnoted(name);
+      if (stopFirst) await stopScope(name);
+      expect(await wasKilledForMemory(name)).toBe(true);
+      gone(name);
+      expect(await wasKilledForMemory(name)).toBe(false);
+    }, 20_000);
+
+    it("noted by stopScope does not count for the next run of the name", async () => {
+      const name = newName();
+      await unnoted(name);
+      await stopScope(name);
+      expect(await sh("true", { name }).exit).toBe(0);
+      expect(await wasKilledForMemory(name)).toBe(false);
+    }, 20_000);
+
+    it("can't be ruled out for an empty scope that systemd hasn't ended", async () => {
+      const name = newName();
+      systemctl("start", SLICE);
+      const group = `${property(SLICE, "ControlGroup")}/${name}.scope`;
+      mkdirSync(`/sys/fs/cgroup${group}`);
+      const bin = path.join(dir, "bin");
+      mkdirSync(bin);
+      writeFileSync(path.join(bin, "systemctl"), `#!/bin/sh\nprintf 'ActiveState=active\\nResult=success\\nControlGroup=${group}\\n'\n`, { mode: 0o755 });
+      vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+      try {
+        await expect(wasKilledForMemory(name)).rejects.toThrow("memory");
+      } finally {
+        rmdirSync(`/sys/fs/cgroup${group}`);
+      }
     }, 20_000);
 
     it("is still seen after stopScope, called at once", async () => {
