@@ -77,7 +77,7 @@ Library facts were checked on 2026-11-30 against npm and the official docs: `nex
    Managed Postgres (PITR)                  R2 private bucket
 ```
 
-**One process does everything.** At 30–100 users one instance is plenty: no Redis, no queue and no separate worker. Horizontal scaling (a Redis extension for Hocuspocus and the event bus) is "later".
+**One process does everything, except Claude's work.** At 30–100 users one instance is plenty: no Redis and no queue service. The one separate worker is the optional AI runner: a program on its own server that asks for work over `/api/runner/*` ([§10.1](#101-the-ai-runners-queue)) and never touches the database. Horizontal scaling (a Redis extension for Hocuspocus and the event bus) is "later".
 
 **Why two live channels.** Hocuspocus stateless messages belong to a document (`onStateless({document})`). Pushing workspace-wide invalidations through them would need a dummy "control" document per user, open on every page even when no editor is, and coupled to Hocuspocus v4 internals. SSE is about 60 lines of our own code, reconnects on its own through `EventSource`, and lives independently of editors. Both channels run in the same process and share the same session check and policy.
 
@@ -703,10 +703,22 @@ All jobs run from one `setInterval(60 s)` in `server.ts`. Each one:
 | Daily digest | Preference (TMB:10550) with no UI and no generating code | **No job** ([feature-inventory decision 2](feature-inventory.md#open-product-decisions-consolidated)) | — |
 | — (v2 only) | — | Queued pushes left by a failure or a restart, every minute (`server/pushSend.ts`) | Rows are leased with `FOR UPDATE SKIP LOCKED` |
 | — (v2 only) | — | `run-sweep`, every minute: cancels active AI runs that no longer fit their task, stage or workflow, and all of them without a runner (`server/runState.ts`) | Cancelled runs don't match again |
+| — (v2 only) | — | `run-requeue`, every minute, once the app has been up for 90 seconds: AI runs whose lease ran out go back to the queue, or fail at the third loss (`server/runs.ts`) | One transaction per run, `SKIP LOCKED`; the lease is cleared |
+| — (v2 only) | — | `runner-status`, every minute: the AI runner is `offline` after 2 minutes without a call. One row for all workspaces | The state is then already `offline` |
 | — (v2 only) | — | Expired sessions and verifications, daily | Idempotent |
 | — (v2 only) | — | Log docs over 1 MiB, daily | — |
 
 Jobs emit invalidations through the same recipient function as requests.
+
+### 10.1 The AI runner's queue
+
+`ai_runs` is the queue. The runner calls `POST /api/runner/claim` (`server/runs.ts`) every few seconds. Each call:
+1. saves the runner's report in `ai_runner_status`. The state is `login` without a Claude login, `limit` while a usage window is at 85% or more, else `ok`. Only `ok` gets work.
+2. picks the next due run: the most urgent task first, then the oldest run. A run waits while an earlier run of the same task still holds a lease.
+3. puts the run off until the workspace's next midnight if its project is at its daily limit. Resumed runs don't count.
+4. gives it out under a lease of 60 seconds, with a new token. The settings are saved in `config` at the first claim and stay the same for the whole run.
+
+Lock order for everything that touches runs: places, workspace, workflow, tasks by `seq`, runs (`server/runState.ts`). The claim and `run-requeue` lock with `SKIP LOCKED`, so they never wait for another change. While a project's workflow is being saved, its runs are passed over until the next call.
 
 ---
 

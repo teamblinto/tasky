@@ -161,6 +161,11 @@ To change the token without a gap, set both hashes, separated by a comma, and
 deploy; give the runner the new token; then remove the old hash and deploy
 again.
 
+If a token leaked, replace the hash with the new one instead of adding it, and
+deploy: the old token works until then. To switch AI runs off, `gh secret delete
+RUNNER_TOKEN_HASH --env test`, then deploy. A value that isn't 64 hex
+characters is ignored without an error, so a mistyped hash also leaves them off.
+
 ### Backup bucket
 
 1. A private R2 bucket, used for nothing else.

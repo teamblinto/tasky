@@ -14,7 +14,9 @@ import { appOrigin, executeMutation, type MutationDef, type Tx } from "../mutati
 import { MUTATIONS } from "../mutations.ts";
 import { HttpError, membershipFor, type MemberCtx, type Role } from "../policy.ts";
 import { buildSnapshot, type Snapshot } from "../snapshot.ts";
-import { todayIn } from "../tasks.ts";
+import { timeIn, todayIn } from "../tasks.ts";
+
+export { dayStart, timeIn } from "../tasks.ts";
 
 /** A failure the AI app can read and act on. */
 export class ToolError extends Error {}
@@ -160,21 +162,6 @@ export class Workspace {
     return `${appOrigin()}/${this.ctx.slug}${path}`;
   }
 }
-
-/** When `date` starts in `timeZone`. */
-export function dayStart(date: string, timeZone: string): Date {
-  const utc = Date.parse(`${date}T00:00:00Z`);
-  // The zone's clock read as if it were UTC, minus the real time: its offset then.
-  const offset = (at: number) => {
-    const day = new Date(at);
-    return Date.parse(`${todayIn(timeZone, day)}T${timeIn(timeZone, day)}:00Z`) - Math.floor(at / 60_000) * 60_000;
-  };
-  // Twice: the offset at UTC midnight may not be the one at local midnight (a clock change).
-  return new Date(utc - offset(utc - offset(utc)));
-}
-
-/** "HH:MM" on the clock in `timeZone`. */
-export const timeIn = (timeZone: string, at: Date) => new Intl.DateTimeFormat("en-GB", { timeZone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(at);
 
 const MESSAGES: Record<string, string> = {
   forbidden: "This person isn't allowed to do that.",

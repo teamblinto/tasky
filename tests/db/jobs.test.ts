@@ -8,6 +8,8 @@
 //   objects, and old batch-deleted comments and time entries
 // - inbox-cap keeps the newest 200 and every unread one
 // - doc-size-log logs ids and sizes only; expired sessions and verifications go
+// - run-requeue brings lost AI runs back, and ends them at the third loss;
+//   runner-status reports a runner that went quiet
 // - daily jobs write one job_runs row per workspace-local day
 import { readFileSync } from "node:fs";
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -25,6 +27,7 @@ if (!hasDb && process.env.REQUIRE_DB === "1") throw new Error("REQUIRE_DB=1 but 
 
 const { setPublisher } = await import("@/server/events");
 const { JOBS, runJob } = await import("@/server/jobs/runner");
+const { requeueRuns } = await import("@/server/runs");
 const { runRepeats } = await import("@/server/jobs/repeats");
 const { fileKey, getObject, putObject } = await import("@/server/bucket");
 
@@ -159,6 +162,85 @@ describe.skipIf(!hasDb)("Phase 16: scheduled jobs", () => {
       for (let i = 5; i < 10; i++) await repeating(`Overlap ${i}`, isoDaysFrom(TODAY, -1));
       await Promise.all([runRepeats(WS, TODAY, NOW), runRepeats(WS, TODAY, NOW)]);
       for (let i = 0; i < 10; i++) expect(await named(`Overlap ${i}`)).toHaveLength(2);
+    });
+  });
+
+  describe("run-requeue", () => {
+    const lost = async (over: Partial<typeof schema.aiRuns.$inferInsert> = {}) => {
+      const id = nid();
+      const taskId = nid();
+      await db().insert(schema.tasks).values({ id: taskId, workspaceId: WS, projectId: WEBSITE, name: "AI task", status: "progress", priority: "Normal" });
+      await db().insert(schema.aiRuns).values({ id, workspaceId: WS, projectId: WEBSITE, taskId, statusId: "progress", state: "running", attempt: 1, leaseToken: "lease", leaseUntil: new Date(NOW.getTime() - 1), ...over });
+      return { id, taskId };
+    };
+    const run = async (id: string) => (await db().select().from(schema.aiRuns).where(eq(schema.aiRuns.id, id)))[0];
+    const at = { places: [{ type: "project", id: WEBSITE }] };
+
+    it("queues a lost run again after a growing wait, keeping its token, and ends it at the third loss", async () => {
+      const [first, second, third] = [await lost(), await lost({ attempt: 2 }), await lost({ attempt: 3 })];
+      expect(await requeueRuns(WS, NOW, 90)).toEqual({ requeued: 2, lost: 1 });
+      const queued = { state: "queued", waitReason: "retry", leaseToken: "lease", leaseUntil: null, finishedAt: null };
+      expect(await run(first.id)).toMatchObject({ ...queued, attempt: 1, nextAt: new Date(NOW.getTime() + 60_000) });
+      expect(await run(second.id)).toMatchObject({ ...queued, attempt: 2, nextAt: new Date(NOW.getTime() + 120_000) });
+      expect(await run(third.id)).toMatchObject({ state: "failed", attempt: 3, leaseToken: "lease", leaseUntil: null, finishedAt: NOW, error: { code: "runner_lost", message: expect.any(String), retryable: true } });
+      expect(events).toHaveLength(3);
+      for (const { taskId } of [first, second, third]) expect(events).toContainEqual({ event: { type: "task", id: taskId, op: "upd" }, to: at });
+      events.length = 0;
+      expect(await requeueRuns(WS, NOW, 90)).toEqual({ requeued: 0, lost: 0 });
+      expect(events).toEqual([]);
+    });
+
+    it("leaves live leases, and only ends the lease of a run that is over", async () => {
+      const live = await lost({ leaseUntil: new Date(NOW.getTime() + 1) });
+      const canceled = await lost({ state: "canceled" });
+      expect(await requeueRuns(WS, NOW, 90)).toEqual({ requeued: 0, lost: 0 });
+      expect(await run(live.id)).toMatchObject({ state: "running", leaseUntil: new Date(NOW.getTime() + 1) });
+      expect(await run(canceled.id)).toMatchObject({ state: "canceled", leaseToken: "lease", leaseUntil: null });
+      expect(events).toEqual([]);
+    });
+
+    it("does nothing until the app has been up for 90 seconds", async () => {
+      const { id } = await lost();
+      expect(await requeueRuns(WS, NOW, 89.9)).toEqual({ requeued: 0, lost: 0 });
+      expect((await run(id)).state).toBe("running");
+    });
+
+    it("leaves a run someone else is changing for the next time", async () => {
+      const { id } = await lost();
+      await db().transaction(async (tx) => {
+        await tx.update(schema.aiRuns).set({ leaseUntil: new Date(NOW.getTime() + 60_000) }).where(eq(schema.aiRuns.id, id));
+        expect(await requeueRuns(WS, NOW, 90)).toEqual({ requeued: 0, lost: 0 });
+      });
+      await requeueRuns(WS, NOW, 90);
+      expect((await run(id)).state).toBe("running");
+    });
+
+    it("two at once count a loss once", async () => {
+      const { id } = await lost();
+      const both = await Promise.all([requeueRuns(WS, NOW, 90), requeueRuns(WS, NOW, 90)]);
+      expect(both.reduce((n, c) => n + c.requeued, 0)).toBe(1);
+      expect((await run(id)).state).toBe("queued");
+    });
+
+    it("runs every minute", () => expect(job("run-requeue").daily).toBe(false));
+  });
+
+  describe("runner-status", () => {
+    afterEach(() => db().delete(schema.aiRunnerStatus));
+
+    it("reports a runner not seen for over two minutes as offline, once", async () => {
+      await db().insert(schema.projectWorkflows).values({ projectId: WEBSITE, workspaceId: WS, enabled: true });
+      expect(job("runner-status").daily).toBe(false);
+      await runJob(job("runner-status"));
+      expect(await db().select().from(schema.aiRunnerStatus)).toEqual([]);
+      await db().insert(schema.aiRunnerStatus).values({ lastSeen: new Date(NOW.getTime() - 120_000), state: "limit", pausedUntil: new Date(NOW.getTime() + DAY), usage: [] });
+      await runJob(job("runner-status"));
+      expect(events).toEqual([]);
+      vi.setSystemTime(new Date(NOW.getTime() + 1));
+      await runJob(job("runner-status"));
+      await runJob(job("runner-status"));
+      expect(await db().select().from(schema.aiRunnerStatus)).toMatchObject([{ state: "offline", pausedUntil: null }]);
+      expect(events).toEqual([{ event: { type: "settings", id: WS, op: "upd" }, to: "workspace" }]);
     });
   });
 

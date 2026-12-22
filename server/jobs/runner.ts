@@ -13,6 +13,7 @@ import { todayIn } from "../tasks.ts";
 import { runAuthCleanup, runDocSizeLog, runInboxCap, runTrashPurge } from "./daily.ts";
 import { runDueReminders } from "./due.ts";
 import { runRepeats } from "./repeats.ts";
+import { markRunnerOffline, requeueRuns } from "../runs.ts";
 import { sweepRuns } from "../runState.ts";
 import { kickPush } from "../pushSend.ts";
 import { dateParts } from "../../lib/dateFormat.ts";
@@ -32,6 +33,8 @@ export type Job = {
 export const JOBS: Job[] = [
   { name: "repeats", daily: false, run: (ws, today, now) => runRepeats(ws, today, now) },
   { name: "run-sweep", daily: false, run: (ws) => sweepRuns(ws) },
+  { name: "run-requeue", daily: false, run: (ws, _today, now) => requeueRuns(ws, now) },
+  { name: "runner-status", daily: false, run: (_ws, _today, now) => markRunnerOffline(now) },
   // After `repeats`, which may have moved a missed task on.
   { name: "due-reminders", daily: true, fromHour: 8, run: (ws, today) => runDueReminders(ws, today) },
   { name: "trash-purge", daily: true, run: (ws, _today, now) => runTrashPurge(ws, now) },
