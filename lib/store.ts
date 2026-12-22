@@ -43,9 +43,10 @@ function writes(name: string, args: Record<string, unknown>): { keys: string[]; 
   const fields = (kind: string, value: unknown) => Object.keys((value ?? {}) as object).map((field) => `${kind}:${id}:${field}`);
   switch (name) {
     case "task.update": {
-      // Completing a repeating task again could move its dates on again.
+      // A status change sent again could undo a later move and start an AI run
+      // again (and completing a repeating task could move its dates on again).
       const patch = args.patch as { status?: string } | undefined;
-      return { keys: fields("task", patch), safe: patch?.status !== "done" };
+      return { keys: fields("task", patch), safe: patch?.status === undefined };
     }
     case "note.update":
       return { keys: fields("note", args.patch), safe: true };
