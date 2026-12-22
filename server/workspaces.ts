@@ -20,6 +20,7 @@ import type { AppEvent } from "./events.ts";
 import { logLine } from "./log.ts";
 import { defineMutation, type MutationDef, type Tx } from "./mutation.ts";
 import { HttpError, type MemberCtx } from "./policy.ts";
+import { cancelRuns } from "./runState.ts";
 import { audit } from "./settings.ts";
 import { requireRecentSignIn } from "./tokens.ts";
 
@@ -52,6 +53,7 @@ const workspaceDelete = defineMutation({
     const now = new Date();
     await tx.update(schema.workspaces).set({ deletedAt: now, deletedBy: ctx.userId }).where(eq(schema.workspaces.id, ws.id));
     await audit(tx, ctx, "workspace.delete", "workspace", ws.id, { purgeAt: purgeAt(now).toISOString() });
+    await cancelRuns(tx, emit, eq(schema.aiRuns.workspaceId, ws.id));
     emit(ev("access", ws.id, "upd"), "workspace");
     emit(ev("settings", ws.id, "upd"), "workspace");
     return { purgeAt: purgeAt(now).toISOString() };

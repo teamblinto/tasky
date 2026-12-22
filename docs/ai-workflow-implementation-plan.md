@@ -694,17 +694,21 @@ The whole request must stay under the 256 KB body limit in `server/mutation.ts`;
 
 ```ts
 /** Cancels matching active runs and their pending requests. Emits task upd. Returns the cancelled runs. */
-export async function cancelRuns(tx: Tx, emit: Emit, where: SQL): Promise<{ id: string; taskId: string }[]>;
-/** Call after a task's status, project or parent was written, with the task row locked. Cancels a run of another stage, then starts one when the task just entered an AI stage. */
-export async function runsAfterStatus(tx: Tx, w: World, emit: Emit, p: { workspaceId: string; before: Task | null; after: Task; by: { userId: string; role: Role }; start: boolean }): Promise<void>;
+export async function cancelRuns(tx: Tx, emit: Emit, where: SQL | undefined): Promise<{ id: string; taskId: string }[]>;
+/** Call after a task's status, project or parent was written, with the task row locked. Cancels the run of the stage it left, then starts one when the task just entered an AI stage. */
+/** Before anything else in a change that may start a run (P2-4 and P2-5 too): keeps the project's workflow as it is until commit. */
+export async function holdWorkflow(tx: Tx, workspaceId: string, projectId: string | SQL): Promise<void>;
+/** Before locking tasks in a change that takes stages away: waits for whoever holds the workflows. */
+export async function lockWorkflows(tx: Tx, projectIds: string[]): Promise<void>;
+export async function runsAfterStatus(tx: Tx, emit: Emit, p: { workspaceId: string; before: Task | null; after: Task; by: { userId: string; role: Role }; start: boolean }): Promise<void>;
 ```
 
-- **Lock order everywhere:** task rows in `seq` order, then run rows, all `for no key update`.
+- **Lock order everywhere:** the `project_workflows` row (`for key share` to start a run, `for update` to change stages), then task rows in `seq` order, then run rows, both `for no key update`.
 - `remapStatuses` and `deleteProjects` get an `emit` parameter. Pass it at their five calls (`server/places.ts` 220, 276, 309, 376, 413).
 - `cancelRuns` sets `state = 'canceled'`, `finished_at = now()`, and leaves `lease_token` and `lease_until`, so the runner can still stop its process and no other run starts in that folder. Pending requests become `canceled`.
 - "Entered" means `before` is null, or its status, project or parent differs from `after`. A run starts only if `start` is true, the workflow is on, the stage's mode is `ai`, `after.parent === ""` and `runnerConfigured()` is true. Insert with `on conflict do nothing`.
 - New state: `awaiting_start` plus a `start` request when the person is a guest or the stage has `approve_before`; otherwise `queued`.
-- Add a job `run-sweep` (every tick) that cancels active runs when the task is deleted, is now a subtask or has another status, when the workflow is off or the stage isn't `ai` any more, and when `runnerConfigured()` is false. It repairs data after a rollback, after the feature is switched off, and when a stage changed at the same moment as a task.
+- Add a job `run-sweep` (every tick) that cancels active runs when the task is deleted, is now a subtask or has another status, when the workflow is off or the stage isn't `ai` any more, and when `runnerConfigured()` is false. It repairs data after a rollback, after the feature is switched off, and when a run no longer has its task's project.
 
 MCP tools use the same mutations, so they need no calls of their own.
 
@@ -727,7 +731,7 @@ Every path, each with its own test in `runs.test.ts` (tests set `RUNNER_TOKEN_HA
 | 13 | Folder moved or deleted, or project moved, and the status is reset | `remapStatuses`, which now returns the reset ids | Cancels only the reset ones |
 | 14 | Project, folder or space deleted | `deleteProjects` | Cancels |
 | 15 | Task deleted, with subtasks | `taskDelete` | Cancels |
-| 16 | Task or project restored, undo of a delete | No call | Nothing |
+| 16 | Task restored, undo of a delete (a deleted project can't be restored) | No call | Nothing |
 | 17 | Repeat reopens the task or makes a copy, from `taskUpdate` and from the job | `taskUpdate` with `start: false` when it repeated; `repeatOne` | Cancels, starts nothing, copy has no run |
 | 18 | Workflow turned off, stage changed from AI, or workspace deleted | `workflowSave`, `workspaceDelete` | Cancels |
 

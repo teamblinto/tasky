@@ -7,7 +7,7 @@
 // project (a move: the old and the new one), published after commit.
 // Input schemas and the client's optimistic applies: lib/taskMutations.ts;
 // the domain rules both run: lib/tasks.ts, lib/repeat.ts.
-import { and, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, notInArray, or, sql, type SQL } from "drizzle-orm";
 import * as schema from "../db/schema.ts";
 import { createId } from "../lib/ids.ts";
 import { nextOccurrence } from "../lib/repeat.ts";
@@ -37,6 +37,7 @@ import {
 import type { AppEvent, Route } from "./events.ts";
 import { defineMutation, type Emit, type Tx } from "./mutation.ts";
 import { canPlace, canTask, HttpError, isProjectMember, loadAccessData, type MemberCtx, type PlaceData, type Role, type TaskAction } from "./policy.ts";
+import { cancelRuns, holdWorkflow, lockWorkflows, runsAfterStatus } from "./runState.ts";
 import { loadTasks, TASK_COLUMNS } from "./snapshot.ts";
 import { notifier, type Notify } from "./notify.ts";
 import { loadTaskDetail } from "./taskDetail.ts";
@@ -138,14 +139,19 @@ async function projectTree(tx: Tx, ctx: MemberCtx, projectId: string): Promise<R
   return Object.fromEntries(rows.map((r) => [r.id, { id: r.id, parent: r.parentId ?? "" }]));
 }
 
-/**
- * Loads a task as loadTask does, holding it and its subtasks until commit.
- * Locked in `seq` order, as every loop that writes several tasks goes, so two can't deadlock.
- */
+/** Holds these tasks until commit. Locked in `seq` order, as every loop that writes several tasks goes, so two can't deadlock. */
+export async function lockTasks(tx: Tx, where: SQL): Promise<void> {
+  await tx.select({ id: schema.tasks.id }).from(schema.tasks).where(where).orderBy(schema.tasks.seq).for("no key update");
+}
+
+/** A project's live tasks whose status isn't one of `ids`. */
+export const statusGone = (projectId: string, ids: string[]) => and(eq(schema.tasks.projectId, projectId), isNull(schema.tasks.deletedAt), sql`not (${schema.tasks.status} = any(${sql.param(ids)}::text[]))`)!;
+
+/** Loads a task as loadTask does, holding it and its subtasks until commit. */
 async function lockSubtree(tx: Tx, ctx: MemberCtx, w: World, id: string): Promise<Task> {
   const t = await loadTask(tx, ctx, w, id);
   const ids = subtreeIds(await projectTree(tx, ctx, t.projectId), id);
-  await tx.select({ id: schema.tasks.id }).from(schema.tasks).where(inArray(schema.tasks.id, ids)).orderBy(schema.tasks.seq).for("no key update");
+  await lockTasks(tx, inArray(schema.tasks.id, ids));
   // Read again: what was committed while it waited.
   return loadTask(tx, ctx, w, id);
 }
@@ -315,6 +321,7 @@ const taskCreate = defineMutation({
   scope: "workspace",
   schema: TASK_SCHEMAS["task.create"],
   run: async ({ ctx, input, tx, emit }): Promise<TaskResult> => {
+    await holdWorkflow(tx, ctx.workspaceId, input.projectId);
     const w = await loadWorld(tx, ctx);
     allowTask(ctx, w, "create", input.projectId);
     assertMembers(w, input.projectId, [input.assignee, input.pm]);
@@ -364,6 +371,7 @@ const taskCreate = defineMutation({
     // "added subtask “X”" on the parent; creation itself is shown from created_by/at (history.js:236-245).
     if (parent) await record(tx, ctx, [{ taskId: parent.id, type: "subtask", to: t.name, subId: t.id, at: new Date() }]);
     await notifyTaskChange(await notifier(tx, ctx, w.data, emit), w, null, t);
+    await runsAfterStatus(tx, emit, { workspaceId: ctx.workspaceId, before: null, after: t, by: ctx, start: true });
     emit(ev("task", t.id, "new"), atProjects(t.projectId));
     if (parent) emit(ev("task", parent.id, "upd"), atProjects(t.projectId));
     return { tasks: await rowsOf(tx, ctx, w, [t.id]), removed: [] };
@@ -376,6 +384,7 @@ const taskUpdate = defineMutation({
   scope: "workspace",
   schema: TASK_SCHEMAS["task.update"],
   run: async ({ ctx, input, tx, emit }): Promise<TaskResult> => {
+    if (input.patch.status !== undefined) await holdWorkflow(tx, ctx.workspaceId, sql`(select ${schema.tasks.projectId} from ${schema.tasks} where ${schema.tasks.id} = ${input.id})`);
     const w = await loadWorld(tx, ctx);
     const before = await loadTask(tx, ctx, w, input.id, { lock: true });
     allowTask(ctx, w, "edit", before.projectId);
@@ -388,7 +397,9 @@ const taskUpdate = defineMutation({
     // An unknown status is undone (TM:1335-1343).
     if (p.status !== undefined && !projectStatuses(w.places, before.projectId).some((s) => s.id === p.status)) after.status = before.status;
     after = syncTaskEstimate(withOutOfSprint(after, before, w.sprints), before);
-    const { copy } = await writeTaskChange(tx, w, emit, before, after, ctx, { copyId: input.copyId });
+    const { after: saved, copy } = await writeTaskChange(tx, w, emit, before, after, ctx, { copyId: input.copyId });
+    // Completing never starts a run, also when the task repeats and reopens.
+    await runsAfterStatus(tx, emit, { workspaceId: ctx.workspaceId, before, after: saved, by: ctx, start: after.status !== "done" });
     return { tasks: await rowsOf(tx, ctx, w, [before.id, ...(copy ? [copy.id] : [])]), removed: [] };
   },
 });
@@ -399,6 +410,7 @@ const taskMove = defineMutation({
   scope: "workspace",
   schema: TASK_SCHEMAS["task.move"],
   run: async ({ ctx, input, tx, emit }): Promise<TaskResult> => {
+    await holdWorkflow(tx, ctx.workspaceId, input.projectId);
     const w = await loadWorld(tx, ctx);
     const root = await lockSubtree(tx, ctx, w, input.id);
     allowTask(ctx, w, "move", root.projectId, input.projectId);
@@ -408,6 +420,7 @@ const taskMove = defineMutation({
     const list = projectStatuses(w.places, input.projectId);
     const now = new Date();
     const lines: Line[] = [];
+    const moved: { before: Task; after: Task }[] = [];
     const moving = await loadTasks(tx, ctx.workspaceId, [root.projectId], ids);
     // A status the new project lacks becomes To Do, and that notifies as any change does (TM:1335-1360).
     const notify = await notifier(tx, ctx, w.data, emit);
@@ -426,8 +439,10 @@ const taskMove = defineMutation({
       lines.push(...activityFor(before, after, { repeated: false, parentLive: false, at: now }));
       await notifyTaskChange(notify, w, before, after);
       emit(ev("task", before.id, "upd"), atProjects(root.projectId, input.projectId));
+      moved.push({ before, after });
     }
     await record(tx, ctx, lines);
+    for (const m of moved) await runsAfterStatus(tx, emit, { workspaceId: ctx.workspaceId, ...m, by: ctx, start: true });
     return { tasks: await rowsOf(tx, ctx, w, ids), removed: [] };
   },
 });
@@ -447,6 +462,7 @@ const taskSetParent = defineMutation({
     if (parent && !canNestUnder(await projectTree(tx, ctx, t.projectId), t.id, parent.id, w.subtaskLevels)) throw new HttpError(409, "too_deep");
     const after = withParentSprint({ ...t, parent: input.parent }, parent, w.sprints);
     await tx.update(schema.tasks).set(columns(diff(t, after))).where(eq(schema.tasks.id, t.id));
+    await runsAfterStatus(tx, emit, { workspaceId: ctx.workspaceId, before: t, after, by: ctx, start: false });
     emit(ev("task", t.id, "upd"), atProjects(t.projectId));
     return { tasks: await rowsOf(tx, ctx, w, [t.id]), removed: [] };
   },
@@ -490,6 +506,7 @@ const taskDelete = defineMutation({
       favoriteIds: favs.map((f) => f.id),
     });
     await tx.update(schema.tasks).set({ deletedAt: now, deletedBatch: batch, trashId }).where(inArray(schema.tasks.id, ids));
+    await cancelRuns(tx, emit, inArray(schema.aiRuns.taskId, ids));
     if (me && me.order.some((id) => ids.includes(id))) await tx.update(schema.memberships).set({ priorityOrder: me.order.filter((id) => !ids.includes(id)) }).where(mine);
     if (favs.length) await tx.delete(schema.favorites).where(and(eq(schema.favorites.workspaceId, ctx.workspaceId), eq(schema.favorites.userId, ctx.userId), eq(schema.favorites.targetType, "task"), inArray(schema.favorites.targetId, ids)));
     for (const id of ids) emit(ev("task", id, "del"), atProjects(root.projectId));
@@ -521,9 +538,10 @@ const prioritySet = defineMutation({
 /**
  * Writes a place's status list (null: inherit; the workspace: placeId unused),
  * sends each task whose status left its project's list back to To Do, which it
- * returns, and drops that status's workflow stage, whether the workflow is on
- * or off. `only` keeps the reset to one project. Emits: task upd for each task
- * reset. The caller has checked that the person may, and that the list is valid.
+ * returns, cancels their runs, and drops that status's workflow stage, whether
+ * the workflow is on or off. `only` keeps the reset to one project. Emits:
+ * task upd for each task reset. The caller has checked that the person may,
+ * and that the list is valid.
  */
 export async function applyStatuses(
   tx: Tx,
@@ -550,21 +568,27 @@ export async function applyStatuses(
   const reset: { id: string; projectId: string }[] = [];
   // Each reset is a status change, notified as the prototype's setState does (TMB:12140-12152, TM:1353-1360).
   const notify = await notifier(tx, ctx, w.data, emit);
-  for (const p of w.data.projects) {
-    if (only && p.id !== only) continue;
-    const list = projectStatuses(after, p.id);
-    const ids = list.map((s) => s.id);
+  const projects = w.data.projects
+    .filter((p) => !only || p.id === only)
+    .map((p) => {
+      const list = projectStatuses(after, p.id);
+      const ids = list.map((s) => s.id);
+      return { id: p.id, list, ids, gone: statusGone(p.id, ids) };
+    });
+  if (projects.length) {
+    await lockWorkflows(tx, projects.map((p) => p.id));
+    await lockTasks(tx, or(...projects.map((p) => p.gone))!);
+  }
+  for (const p of projects) {
     // Another project's list can't change with a project's, and `w` may be stale about its stages.
-    if (place.type !== "project" || p.id === place.id) await tx.delete(schema.workflowStages).where(and(eq(schema.workflowStages.projectId, p.id), notInArray(schema.workflowStages.statusId, ids)));
-    const gone = and(eq(schema.tasks.projectId, p.id), isNull(schema.tasks.deletedAt), sql`not (${schema.tasks.status} = any(${sql.param(ids)}::text[]))`);
-    // Locked in `seq` order, as every loop that writes several tasks goes, so two can't deadlock.
-    await tx.select({ id: schema.tasks.id }).from(schema.tasks).where(gone).orderBy(schema.tasks.seq).for("no key update");
-    const rows = await tx.update(schema.tasks).set({ status: "todo" }).where(gone).returning({ id: schema.tasks.id, assignee: schema.tasks.assigneeId, pm: schema.tasks.pmId });
+    if (place.type !== "project" || p.id === place.id) await tx.delete(schema.workflowStages).where(and(eq(schema.workflowStages.projectId, p.id), notInArray(schema.workflowStages.statusId, p.ids)));
+    const rows = await tx.update(schema.tasks).set({ status: "todo" }).where(p.gone).returning({ id: schema.tasks.id, assignee: schema.tasks.assigneeId, pm: schema.tasks.pmId });
     reset.push(...rows.map((r) => ({ id: r.id, projectId: p.id })));
-    const text = `changed status to ${list.find((s) => s.id === "todo")?.name || "todo"}`;
+    const text = `changed status to ${p.list.find((s) => s.id === "todo")?.name || "todo"}`;
     for (const r of rows) for (const to of new Set([r.assignee ?? "", r.pm ?? ""])) await notify({ to, kind: "status", taskId: r.id, projectId: p.id, text });
   }
   for (const r of reset) emit(ev("task", r.id, "upd"), atProjects(r.projectId));
+  if (reset.length) await cancelRuns(tx, emit, inArray(schema.aiRuns.taskId, reset.map((r) => r.id)));
   return reset;
 }
 

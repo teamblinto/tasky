@@ -15,6 +15,7 @@ import { nextOccurrence } from "../../lib/repeat.ts";
 import { taskFromRow, withOpenSprint, type Task } from "../../lib/tasks.ts";
 import { publish, type Routed } from "../events.ts";
 import { isProjectMember } from "../policy.ts";
+import { cancelRuns } from "../runState.ts";
 import { TASK_COLUMNS } from "../snapshot.ts";
 import { columns, diff, insertRepeatCopy, loadWorld, record, type World } from "../tasks.ts";
 
@@ -71,6 +72,8 @@ async function repeatOne(workspaceId: string, w: World, id: string, today: strin
       await insertRepeatCopy(tx, by, id, copy, now);
       events.push({ event: { type: "task", id: copy.id, op: "new" }, to: at(copy.projectId) });
     }
+    // The time it was working on is over; a repeat never starts a run.
+    await cancelRuns(tx, (event, to) => void events.push({ event, to }), eq(schema.aiRuns.taskId, id));
     return true;
   });
   // After commit, routed like a request's events (SEC-16).

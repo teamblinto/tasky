@@ -5,13 +5,15 @@
 // audit rows (share changes; deletion of spaces, folders and projects) and
 // emits {type,id,op} events with their route, published after commit by runMutation.
 // Input schemas and the client's optimistic applies: lib/places.ts.
-import { and, asc, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import * as schema from "../db/schema.ts";
 import { createId } from "../lib/ids.ts";
 import { PLACE_SCHEMAS, reorderIds } from "../lib/places.ts";
 import type { AppEvent, Route } from "./events.ts";
-import { defineMutation, type Tx } from "./mutation.ts";
+import { defineMutation, type Emit, type Tx } from "./mutation.ts";
 import { canChangeShareOf, canPlace, HttpError, loadAccessData, type MemberCtx, type PlaceAction, type PlaceRef, type PlaceType, type Role } from "./policy.ts";
+import { cancelRuns, lockWorkflows } from "./runState.ts";
+import { lockTasks, statusGone } from "./tasks.ts";
 
 /** The built-in status ids (prototype model/defaults.js DEFAULT_STATUSES). */
 const DEFAULT_STATUS_IDS = ["todo", "progress", "review", "blocked", "done"];
@@ -66,10 +68,12 @@ async function keepInheritedAccess(tx: Tx, ctx: MemberCtx, left: { type: "space"
  * Tasks of `projectIds` whose status isn't in their project's list (project
  * → folder → space → workspace → defaults) go back to To Do, as after a
  * move in the prototype (remapProjectStatuses, folders.js:67-88), and their
- * workflow stages for the statuses that list lacks are dropped.
+ * runs are cancelled. The projects' workflow stages for the statuses that
+ * list lacks are dropped.
  */
-async function remapStatuses(tx: Tx, ctx: MemberCtx, projectIds: string[]) {
+async function remapStatuses(tx: Tx, ctx: MemberCtx, emit: Emit, projectIds: string[]) {
   if (!projectIds.length) return;
+  await lockWorkflows(tx, projectIds);
   const [ws] = await tx.select({ statuses: schema.workspaces.statuses }).from(schema.workspaces).where(eq(schema.workspaces.id, ctx.workspaceId));
   const rows = await tx
     .select({ id: schema.projects.id, p: schema.projects.statuses, f: schema.folders.statuses, s: schema.spaces.statuses })
@@ -77,24 +81,27 @@ async function remapStatuses(tx: Tx, ctx: MemberCtx, projectIds: string[]) {
     .innerJoin(schema.spaces, eq(schema.spaces.id, schema.projects.spaceId))
     .leftJoin(schema.folders, and(eq(schema.folders.id, schema.projects.folderId), isNull(schema.folders.deletedAt)))
     .where(inArray(schema.projects.id, projectIds));
-  for (const r of rows) {
+  const lists = rows.map((r) => {
     const list = (r.p ?? r.f ?? r.s ?? ws?.statuses) as { id?: unknown }[] | null;
-    const ids = Array.isArray(list) ? list.map((x) => String(x?.id)) : DEFAULT_STATUS_IDS;
-    await tx.delete(schema.workflowStages).where(and(eq(schema.workflowStages.projectId, r.id), notInArray(schema.workflowStages.statusId, ids)));
-    await tx
-      .update(schema.tasks)
-      .set({ status: "todo" })
-      .where(and(eq(schema.tasks.projectId, r.id), isNull(schema.tasks.deletedAt), sql`not (${schema.tasks.status} = any(${sql.param(ids)}::text[]))`));
-  }
+    return { id: r.id, ids: Array.isArray(list) ? list.map((x) => String(x?.id)) : DEFAULT_STATUS_IDS };
+  });
+  // An empty `or` would match every task.
+  if (!lists.length) return;
+  const gone = or(...lists.map((l) => statusGone(l.id, l.ids)))!;
+  await lockTasks(tx, gone);
+  for (const { id, ids } of lists) await tx.delete(schema.workflowStages).where(and(eq(schema.workflowStages.projectId, id), notInArray(schema.workflowStages.statusId, ids)));
+  const reset = await tx.update(schema.tasks).set({ status: "todo" }).where(gone).returning({ id: schema.tasks.id });
+  if (reset.length) await cancelRuns(tx, emit, inArray(schema.aiRuns.taskId, reset.map((r) => r.id)));
 }
 
 /**
  * Soft-deletes projects with their tasks and project notes: one Trash entry
  * per root task and per note, all in `batch` (TM:1169-1182, 1287-1305).
- * Their favourites leave everyone's list.
+ * The tasks' runs are cancelled, and their favourites leave everyone's list.
  */
-async function deleteProjects(tx: Tx, ctx: MemberCtx, projectIds: string[], batch: string, now: Date) {
+async function deleteProjects(tx: Tx, ctx: MemberCtx, emit: Emit, projectIds: string[], batch: string, now: Date) {
   if (!projectIds.length) return { tasks: 0, notes: 0 };
+  await lockWorkflows(tx, projectIds);
   await tx.update(schema.projects).set({ deletedAt: now, deletedBatch: batch }).where(inArray(schema.projects.id, projectIds));
 
   const [me] = await tx
@@ -109,10 +116,12 @@ async function deleteProjects(tx: Tx, ctx: MemberCtx, projectIds: string[], batc
         .where(and(eq(schema.favorites.workspaceId, ctx.workspaceId), eq(schema.favorites.userId, ctx.userId), eq(schema.favorites.targetType, "task")))
     ).map((f) => f.id),
   );
+  const inProjects = and(inArray(schema.tasks.projectId, projectIds), isNull(schema.tasks.deletedAt))!;
+  await lockTasks(tx, inProjects);
   const tasks = await tx
     .select({ id: schema.tasks.id, parentId: schema.tasks.parentId, name: schema.tasks.name, projectId: schema.tasks.projectId })
     .from(schema.tasks)
-    .where(and(inArray(schema.tasks.projectId, projectIds), isNull(schema.tasks.deletedAt)));
+    .where(inProjects);
   const byId = new Map(tasks.map((t) => [t.id, t]));
   const rootOf = (id: string): string => {
     const seen = new Set<string>();
@@ -144,6 +153,7 @@ async function deleteProjects(tx: Tx, ctx: MemberCtx, projectIds: string[], batc
     });
     await tx.update(schema.tasks).set({ deletedAt: now, deletedBatch: batch, trashId }).where(inArray(schema.tasks.id, ids));
   }
+  await cancelRuns(tx, emit, eq(schema.tasks.deletedBatch, batch));
 
   const notes = await tx
     .select({ id: schema.notes.id, title: schema.notes.title, projectId: schema.notes.projectId })
@@ -219,7 +229,7 @@ const spaceDelete = defineMutation({
     const now = new Date();
     const projectIds = data.projects.filter((p) => p.spaceId === input.id).map((p) => p.id);
     const folderIds = data.folders.filter((f) => f.spaceId === input.id).map((f) => f.id);
-    const gone = await deleteProjects(tx, ctx, projectIds, batch, now);
+    const gone = await deleteProjects(tx, ctx, emit, projectIds, batch, now);
     if (folderIds.length) await tx.update(schema.folders).set({ deletedAt: now, deletedBatch: batch }).where(inArray(schema.folders.id, folderIds));
     await dropFolderFavorites(tx, ctx, folderIds);
     const [space] = await tx.update(schema.spaces).set({ deletedAt: now, deletedBatch: batch }).where(eq(schema.spaces.id, input.id)).returning({ name: schema.spaces.name });
@@ -278,6 +288,7 @@ const folderMove = defineMutation({
     await remapStatuses(
       tx,
       ctx,
+      emit,
       moving.map((p) => p.id),
     );
     emit(ev("folder", input.id, "upd"), at("folder", input.id));
@@ -311,6 +322,7 @@ const folderDelete = defineMutation({
     await remapStatuses(
       tx,
       ctx,
+      emit,
       moving.map((p) => p.id),
     );
     await dropFolderFavorites(tx, ctx, [input.id]);
@@ -375,7 +387,7 @@ const projectMove = defineMutation({
     // It goes last in its new place, as in the prototype (folders.js:120-129).
     const position = await nextPosition(tx, schema.projects, and(live(schema.projects, ctx.workspaceId), eq(schema.projects.spaceId, input.spaceId), sql`${schema.projects.id} <> ${p.id}`));
     await tx.update(schema.projects).set({ spaceId: input.spaceId, folderId: input.folderId, position }).where(eq(schema.projects.id, p.id));
-    await remapStatuses(tx, ctx, [p.id]);
+    await remapStatuses(tx, ctx, emit, [p.id]);
     emit(ev("project", p.id, "upd"), at("project", p.id));
   },
 });
@@ -412,7 +424,7 @@ const projectDelete = defineMutation({
     await allow(tx, ctx, "delete", { type: "project", id: input.id });
     const batch = createId();
     const [p] = await tx.select({ name: schema.projects.name }).from(schema.projects).where(eq(schema.projects.id, input.id));
-    const gone = await deleteProjects(tx, ctx, [input.id], batch, new Date());
+    const gone = await deleteProjects(tx, ctx, emit, [input.id], batch, new Date());
     await audit(tx, ctx, "project.delete", "project", input.id, { name: p?.name, batch, ...gone });
     emit(ev("project", input.id, "del"), at("project", input.id));
     return { batch };
