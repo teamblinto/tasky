@@ -126,7 +126,7 @@ const visibleProjects = (ctx: MemberCtx, w: World) => w.data.projects.filter((p)
 /** The result: the sprint list as the caller sees it, and the committed rows of the changed tasks they can see. */
 async function result(tx: Tx, ctx: MemberCtx, w: World | null, taskIds: string[]): Promise<SprintResult> {
   const world = w ?? (taskIds.length ? await loadWorld(tx, ctx) : null);
-  const tasks = world && taskIds.length ? Object.values(await loadTasks(tx, ctx.workspaceId, visibleProjects(ctx, world), taskIds)) : [];
+  const tasks = world && taskIds.length ? Object.values(await loadTasks(tx, ctx, visibleProjects(ctx, world), taskIds)) : [];
   return { sprints: await loadSprints(tx, ctx), tasks };
 }
 
@@ -254,7 +254,7 @@ const sprintComplete = defineMutation({
     const w = await loadWorld(tx, ctx);
     const [ws] = await tx.select({ settings: schema.workspaces.settings }).from(schema.workspaces).where(eq(schema.workspaces.id, ctx.workspaceId));
     const list: Sprint[] = rows.map((r) => ({ id: r.id, name: r.name, goal: r.goal, status: r.status, start: r.start ?? "", end: r.end ?? "", excludedDays: r.excludedDays ?? [], createdAt: r.createdAt.getTime() }));
-    const all = await loadTasks(tx, ctx.workspaceId, w.data.projects.map((p) => p.id));
+    const all = await loadTasks(tx, ctx, w.data.projects.map((p) => p.id));
     const now = new Date();
     const done = completeSprint(list, all, input.id, input.moveTo, { today: todayIn(w.timezone, now), settings: wsSettingsOf(ws?.settings), newId: input.newId, now: now.getTime() });
     if (!done) throw conflict();
@@ -300,7 +300,7 @@ const sprintMoveTasks = defineMutation({
     const w = await loadWorld(tx, ctx);
     if (input.sprintId && !w.sprints.some((s) => s.id === input.sprintId && s.status !== "done")) throw conflict();
     const ids = [...new Set(input.ids)];
-    const tasks = await loadTasks(tx, ctx.workspaceId, visibleProjects(ctx, w), ids);
+    const tasks = await loadTasks(tx, ctx, visibleProjects(ctx, w), ids);
     const changed: { id: string; projectId: string }[] = [];
     for (const before of Object.values(tasks)) {
       if (before.sprintId === input.sprintId || !canTask(actorOf(ctx), "edit", before.projectId, w.data)) continue;

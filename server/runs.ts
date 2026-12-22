@@ -530,7 +530,8 @@ export async function loadRun(ctx: MemberCtx, runId: string): Promise<RunView | 
     stage: config?.stage.name ?? stageName(project?.statuses, run.statusId),
     state: run.state as RunState,
     wait,
-    until: wait && run.nextAt.toISOString(),
+    // When the Claude usage limit resets isn't for guests (loadTasks).
+    until: wait && ctx.role !== "guest" ? run.nextAt.toISOString() : null,
     startedBy: run.startedBy ?? "",
     createdAt: run.createdAt.getTime(),
     startedAt: run.startedAt?.getTime() ?? null,

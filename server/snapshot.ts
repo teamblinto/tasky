@@ -122,13 +122,17 @@ export const TASK_COLUMNS = {
   run: sql<TaskRun | null>`(select case when r.state <> 'succeeded' then jsonb_build_object('id', r.id, 'state', r.state, 'wait', case when r.state = 'queued' then r.wait_reason end, 'until', case when r.state = 'queued' and r.wait_reason is not null then r.next_at end) end from ${schema.aiRuns} r where r.task_id = ${schema.tasks}.id and r.status_id = ${schema.tasks}.status order by r.created_at desc limit 1)`,
 };
 
-/** Live tasks of `projectIds` (optionally only `ids`), keyed by id. The caller passes visible projects only. */
-export async function loadTasks(db: Pick<ReturnType<typeof getDb>, "select"> = getDb(), workspaceId: string, projectIds: string[], ids?: string[]): Promise<Record<string, Task>> {
+/**
+ * Live tasks of `projectIds` (optionally only `ids`), keyed by id, as `who`
+ * may see them: the caller passes visible projects only. A guest doesn't learn
+ * until when a run waits, which is when the Claude usage limit resets.
+ */
+export async function loadTasks(db: Pick<ReturnType<typeof getDb>, "select"> = getDb(), who: Pick<MemberCtx, "workspaceId" | "role">, projectIds: string[], ids?: string[]): Promise<Record<string, Task>> {
   if (!projectIds.length || (ids && !ids.length)) return {};
-  const where = [eq(schema.tasks.workspaceId, workspaceId), inArray(schema.tasks.projectId, projectIds), isNull(schema.tasks.deletedAt)];
+  const where = [eq(schema.tasks.workspaceId, who.workspaceId), inArray(schema.tasks.projectId, projectIds), isNull(schema.tasks.deletedAt)];
   if (ids) where.push(inArray(schema.tasks.id, ids));
   const rows = await db.select(TASK_COLUMNS).from(schema.tasks).where(and(...where)).orderBy(asc(schema.tasks.seq));
-  return Object.fromEntries(rows.map((r) => [r.id, taskFromRow(r)]));
+  return Object.fromEntries(rows.map((r) => [r.id, taskFromRow(who.role === "guest" && r.run ? { ...r, run: { ...r.run, until: null } } : r)]));
 }
 
 /** The notes `ctx` can open (Snapshot.notes), by id. `visible`: the projects they can open. */
@@ -369,7 +373,7 @@ export async function buildSnapshot(ctx: MemberCtx, db = getDb(), opts: { tasks?
     .where(sql`lower(${schema.creatorAllowlist.email}) = ${mine.u.email.trim().toLowerCase()}`)
     .limit(1);
   const settings = (ws.settings ?? {}) as { company?: unknown };
-  const tasks = opts.tasks === false ? {} : await loadTasks(db, ctx.workspaceId, projects.map((p) => p.id));
+  const tasks = opts.tasks === false ? {} : await loadTasks(db, ctx, projects.map((p) => p.id));
   const notes = opts.notes === false ? {} : await loadNotes(db, ctx, visible);
   const sprints = await loadSprints(db, ctx);
   const minePersonal = personalOf(mine.m.profile, { name: mine.u.name, title: mine.m.title });

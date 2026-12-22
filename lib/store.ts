@@ -72,18 +72,21 @@ function writes(name: string, args: Record<string, unknown>): { keys: string[]; 
  * task where any of them could have left it: where they started from, or where
  * they went if they may have arrived. So it takes that over, else "Retry
  * saving" could never save it. Not once the task was seen elsewhere: then the
- * older change says nothing about where it is.
+ * older change says nothing about where it is. A failed one was rolled back,
+ * so starting where it was going means the task was seen there.
  */
 function takeOver<S>(mutation: Mutation<S>, failed: Pending<S>[], pending: Pending<S>[]): Mutation<S> {
   type Move = { id: string; patch?: { status?: string }; from?: string | string[] };
   const { id, patch, from } = mutation.args as Move;
   if (mutation.name !== "task.update" || patch?.status === undefined || from === undefined) return mutation;
-  const all = new Set([from].flat());
+  const starts = [from].flat();
+  const all = new Set(starts);
   for (const old of [...failed, ...pending].sort((a, b) => b.n - a.n)) {
     const was = old.args as Move;
     if (old.name !== "task.update" || was.id !== id || was.patch?.status === undefined || was.from === undefined || old.moved) continue;
     const at = [was.from, ...(old.lost || pending.includes(old) ? [was.patch.status] : [])].flat();
-    if (at.some((x) => all.has(x))) for (const x of at) all.add(x);
+    const linked = pending.includes(old) ? at.some((x) => all.has(x)) : [was.from].flat().some((x) => starts.includes(x));
+    if (linked) for (const x of at) all.add(x);
   }
   return all.size === 1 ? mutation : { ...mutation, args: { ...mutation.args, from: [...all].slice(0, 50) } };
 }
@@ -132,6 +135,7 @@ export class Store<S, U> {
   private resending: Promise<boolean> | null = null;
   private listeners = new Set<() => void>();
   private view: View<S, U> | null = null;
+  private readStale?: (taskIds: string[]) => void;
 
   constructor(
     server: S,
@@ -162,6 +166,14 @@ export class Store<S, U> {
     }
     return this.view;
   };
+
+  /**
+   * Who reads tasks again that may not be as the server has them: a change was
+   * refused because one has moved, or a discarded change may have arrived.
+   */
+  onStale(read: (taskIds: string[]) => void) {
+    this.readStale = read;
+  }
 
   private changed() {
     this.view = null;
@@ -253,6 +265,7 @@ export class Store<S, U> {
     entry.moved = entry.name === "task.update" && res.status === 409 && res.error === "conflict";
     if (!entry.dropOnFail && !this.superseded(entry)) this.failed.push(entry);
     this.changed();
+    if (entry.moved) this.stale([entry]);
     return false;
   }
 
@@ -303,9 +316,17 @@ export class Store<S, U> {
   /** SyncNotice "Discard changes": back to what the server has. */
   discard() {
     // One being sent again must not come back, and be sent once more.
-    for (const m of this.pending) if (m.unsent !== undefined) m.dropOnFail = true;
+    const resending = this.pending.filter((m) => m.unsent !== undefined);
+    for (const m of resending) m.dropOnFail = true;
+    const gone = [...this.failed, ...resending];
     this.failed = [];
     this.changed();
+    this.stale(gone);
+  }
+
+  private stale(changes: Pending<S>[]) {
+    const ids = new Set(changes.filter((m) => m.name.startsWith("task.")).map((m) => String(m.args.id)));
+    if (ids.size) this.readStale?.([...ids]);
   }
 
   /** Changes not on the server yet: in flight or refused (closing the tab loses them). */

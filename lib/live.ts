@@ -106,6 +106,8 @@ export function liveQueue(opts: { tab: string; busy: () => boolean; refetch: (wh
         event.id,
       );
     },
+    /** Reads these tasks again as their events would, in turn with the other refetches. */
+    reread: (ids: string[]) => ids.forEach((id) => add("task", id)),
     /** (Re)connected: re-read everything; there is no replay log. */
     resync: () => add("snapshot"),
     stop() {

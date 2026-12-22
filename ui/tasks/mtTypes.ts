@@ -5,6 +5,7 @@
 // (TMB:2215). The data fields match lib/selectors/tasks.ts (TaskRowVals,
 // TaskGroupVals, TaskListVals); the handlers are the ones the view adds.
 import type { ChangeEvent, KeyboardEvent, MouseEvent } from "react";
+import type { RunLabel } from "@/ui/runs/runValues";
 import type { ViewId, ViewSwitchPj } from "./ViewSwitch";
 
 type Click = (event: MouseEvent) => void;
@@ -18,6 +19,8 @@ export type MtRow = {
   nameColor: string;
   /** The person can't change this task (fields disabled, not draggable). */
   readOnly: boolean;
+  /** What its AI run is doing, if it has one. */
+  run?: RunLabel;
 
   // Status circle
   statusLabel: string;
