@@ -460,6 +460,14 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     const here = window.location.pathname + window.location.search;
     if (statePath !== here) window.history[first ? "replaceState" : "pushState"](null, "", statePath + (first ? window.location.hash : ""));
   });
+  // Back and Forward, counted: usePathname alone misses a Back that arrives
+  // before the router has rendered our own pushState.
+  const [traversals, setTraversals] = useState(0);
+  useEffect(() => {
+    const popped = () => setTraversals((n) => n + 1);
+    window.addEventListener("popstate", popped);
+    return () => window.removeEventListener("popstate", popped);
+  }, []);
   // URL -> app: Back/Forward or a link changed the URL; open that page.
   const firstRun = useRef(true);
   useEffect(() => {
@@ -467,9 +475,10 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       firstRun.current = false;
       return;
     }
-    const here = pathname + window.location.search;
-    if (pathname === synced.current || here === synced.current) return;
-    const { workspace, segments } = splitWorkspacePath(pathname);
+    const path = window.location.pathname;
+    const here = path + window.location.search;
+    if (path === synced.current || here === synced.current) return;
+    const { workspace, segments } = splitWorkspacePath(path);
     if (workspace !== slug) return; // leaving the workspace
     const shared = sharedNoteFromUrl(segments, window.location.search, store.getView().server.me.id);
     if (shared) {
@@ -491,7 +500,8 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       : confirmLeave(() => store.setUi({ ...openRoute(route), menu: null }));
     // Kept on the page by the prompt: return to it with a new entry (Back still reaches the other).
     if (!opened && restore && window.location.pathname !== restore) window.history.pushState(null, "", restore);
-  }, [pathname, slug, role, workspacesTab, store, confirmLeave, openRoute]);
+    // `pathname` and `traversals` only say when to look: links and router navigation, Back and Forward.
+  }, [pathname, traversals, slug, role, workspacesTab, store, confirmLeave, openRoute]);
 
   // Back/Forward into another workspace while changes are unsaved: veto it
   // and ask first (Navigation API, TaskyDemo.jsx:327-348).
