@@ -2,8 +2,11 @@
 // Retry/Discard, pending changes re-applied over a new snapshot, and the
 // R3 id conflict (409 → regenerate the id, retry once).
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { httpTransport, Store, type Mutation, type SendResult, type Transport } from "@/lib/store";
 import { applyTaskPatch, TASK_APPLY } from "@/lib/taskMutations";
+import { SyncNotice } from "@/ui/shell/SyncNotice";
 
 type S = { names: Record<string, string> };
 type Call = { name: string; args: Record<string, unknown>; resolve: (r: SendResult) => void };
@@ -363,6 +366,62 @@ describe("Store: back online", () => {
     await back;
     expect(t.calls).toHaveLength(2);
     expect(store.hasUnsaved()).toBe(false);
+  });
+});
+
+describe("Store: a task that has moved since (409 conflict)", () => {
+  const status = (id = "t"): Mutation<S> => ({ name: "task.update", args: { id, patch: { status: "review" }, from: "todo" }, apply: (s) => s });
+  const failing = async (...changes: [Mutation<S>, number, string][]) => {
+    const t = manualTransport();
+    const store = new Store<S, object>({ names: {} }, {}, t.send);
+    for (const [change, code, error] of changes) {
+      const done = store.mutate(change);
+      t.calls.at(-1)!.resolve({ ok: false, status: code, error });
+      await done;
+    }
+    return { t, store, html: () => renderToStaticMarkup(createElement(SyncNotice, { sync: store.getView().sync, retry: () => {}, discard: () => {} })) };
+  };
+
+  it("the notice says so and offers only Discard", async () => {
+    const { t, store, html } = await failing([status(), 409, "conflict"]);
+    expect(store.getView().sync).toMatchObject({ error: expect.stringMatching(/moved since/), errorSource: "save", moved: true, pending: 1 });
+    expect(html()).toContain("Discard changes");
+    expect(html()).not.toMatch(/Retry saving|connection/);
+    // "Save" in the unsaved-changes prompt doesn't send it either.
+    expect(await store.retry()).toBe(false);
+    expect(t.calls).toHaveLength(1);
+    expect(store.hasFailed()).toBe(true);
+    store.discard();
+    expect(html()).toBe("");
+  });
+
+  it.each<[string, Mutation<S>, number, string]>([
+    ["conflict of a new task", { name: "task.create", args: { id: "n" }, apply: (s) => s }, 409, "conflict"],
+    ["conflict of a sprint", { name: "sprint.start", args: { id: "s" }, apply: (s) => s }, 409, "conflict"],
+    ["too_deep", { name: "task.setParent", args: { id: "t", parent: "p" }, apply: (s) => s }, 409, "too_deep"],
+    ["another 409 of a status change", status(), 409, "id_conflict"],
+    ["a status change that got no answer", status(), 0, "network"],
+  ])("%s keeps the usual text and Retry", async (_what, change, code, error) => {
+    const { store, html } = await failing([change, code, error]);
+    expect(store.getView().sync.error).toMatch(/Check your connection/);
+    expect(html()).toContain("Retry saving");
+    expect(html()).toContain("Discard changes");
+  });
+
+  it("with another change that can be saved, Retry sends only that one, and then the notice is about the task", async () => {
+    const { t, store, html } = await failing([status(), 409, "conflict"], [rename("a", "new"), 0, "network"]);
+    expect(html()).toContain("Retry saving");
+    const done = store.retry();
+    expect(t.calls.slice(2).map((c) => c.name)).toEqual(["thing.rename"]);
+    t.calls[2].resolve({ ok: true, result: null });
+    expect(await done).toBe(false);
+    expect(store.getView().sync).toMatchObject({ moved: true, pending: 1 });
+  });
+
+  it("a load failure keeps its own notice", async () => {
+    const { store, html } = await failing([status(), 409, "conflict"]);
+    store.setLoadError("Offline");
+    expect(html()).toContain("Reload workspace");
   });
 });
 

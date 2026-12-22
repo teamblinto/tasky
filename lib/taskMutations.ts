@@ -35,6 +35,7 @@ const ref = z.string().min(1).max(64);
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const dateOrEmpty = z.union([isoDate, z.literal("")]);
 const timeOrEmpty = z.union([z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/), z.literal("")]);
+const statusRef = z.string().min(1).max(40);
 const taskName = z.string().trim().min(1).max(500);
 const person = ref;
 const shortText = z.string().max(100);
@@ -132,9 +133,10 @@ export const TASK_SCHEMAS = {
    * made by the client). `from`: the status this tab showed before a status
    * change. In a project whose workflow is on, 409 `conflict` when the task is
    * in neither that nor the new one: a change sent late would undo a later
-   * one, and start an AI run again. Left out by AI apps and older tabs.
+   * one, and start an AI run again. A list when it replaced an unsaved change
+   * (lib/store.ts `takeOver`). Left out by AI apps and older tabs.
    */
-  "task.update": z.object({ id: ref, patch, copyId: newId.optional(), from: z.string().min(1).max(40).optional() }).strict(),
+  "task.update": z.object({ id: ref, patch, copyId: newId.optional(), from: z.union([statusRef, z.array(statusRef).min(1).max(50)]).optional() }).strict(),
   /** SubtaskMenu "Move to": the task and its subtasks go to `projectId`, top-level (TMB:4514-4531). */
   "task.move": z.object({ id: ref, projectId: ref }).strict(),
   /** Convert to subtask / to parent task: `parent` "" makes it top-level (security.md F18). */

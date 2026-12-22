@@ -387,7 +387,7 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
   });
 
   describe("a status change that is sent late (Retry saving)", () => {
-    const late = (status: string, from?: string) => call(OWNER, "task.update", { id: PLAN, patch: { status, name: "Late" }, ...(from ? { from } : {}) });
+    const late = (status: string, from?: string | string[]) => call(OWNER, "task.update", { id: PLAN, patch: { status, name: "Late" }, ...(from ? { from } : {}) });
     const at = (status: string) => db().update(schema.tasks).set({ status, name: "Now" }).where(eq(schema.tasks.id, PLAN));
 
     it("is refused once the task has moved on: nothing changes and no run starts", async () => {
@@ -417,6 +417,18 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
       await db().delete(schema.projectWorkflows);
       expect((await late("progress", "todo")).status).toBe(200);
       expect((await task(PLAN)).status).toBe("progress");
+    });
+
+    it("may name more than one status, for a change that replaced an unsaved one; any other is still refused", async () => {
+      for (const now of ["todo", "progress", "review"]) {
+        await at(now);
+        expect((await late("review", ["progress", "todo"])).status, now).toBe(200);
+        expect((await task(PLAN)).status).toBe("review");
+      }
+      await at("blocked");
+      expect(await late("review", ["progress", "todo"])).toMatchObject({ status: 409, body: { error: "conflict" } });
+      expect(await task(PLAN)).toMatchObject({ status: "blocked", name: "Now" });
+      for (const from of [[], Array.from({ length: 51 }, (_, i) => `s${i}`)]) expect((await late("review", from)).status).toBe(400);
     });
 
     it("is refused also when the task moves on while it waits", async () => {
@@ -1510,6 +1522,101 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
           const id = await retry(list, heardAt);
           expect(await requests(id)).toEqual([]);
           expect(await claim()).toMatchObject({ id, next: { kind: "resume" } });
+        });
+
+        // Cancel, then Retry, while the old runner still works: its last events come after the copy.
+        const said: [string, Request, object][] = [
+          ["an answer", answered, { kind: "answer", text: "1. Which?\n\nAnswer:\nBlue" }],
+          ["changes", { ...answered, kind: "result", state: "changes", payload: {} }, { kind: "changes", text: "Blue" }],
+        ];
+        /** A run that was given `request` with its claim, cancelled and retried before it saved anything. */
+        const retriedEarly = async (request: Request, next: object, over: Partial<typeof schema.aiRuns.$inferInsert> = {}) => {
+          const old = await leased({ ...session, state: "queued", leaseUntil: null, nextAt: new Date(0), usage: { last: usage }, ...over });
+          await db().insert(schema.aiRunRequests).values({ id: createId(), runId: old, workspaceId: WS, kind: "input", ...request });
+          // As a decision is saved, to the microsecond: a copy must still be known as the same one.
+          await db().update(schema.aiRunRequests).set({ decidedAt: sql`date_trunc('second', now()) - interval '1 minute' + interval '123456 microseconds'` });
+          const job = (await claim())!;
+          expect(job).toMatchObject({ id: old, next });
+          await cancel(old);
+          const id = (await start()).run!.id;
+          expect(await requests(id)).toHaveLength(1);
+          return { old, lease: job.lease, id };
+        };
+        const heard = { seq: 1, kind: "message", payload: { text: "Thanks for Blue" } } as const;
+
+        it.each(said)("S17: doesn't send %s again when the old runner shows after the retry that Claude had it", async (_what, request, next) => {
+          const { old, lease, id } = await retriedEarly(request, next);
+          expect(await saveEvents(old, lease, { events: [heard] })).toEqual({ cancel: true });
+          // The old runner still has it, so the retry waits for the whole proof.
+          expect(await claim()).toBeNull();
+          await finishRun(old, lease, { outcome: "canceled" });
+          expect(await claim()).toMatchObject({ id, sessionId: "s1", next: { kind: "resume" } });
+          // Nor after one more retry.
+          await cancel(id);
+          await db().update(schema.aiRuns).set({ leaseUntil: null });
+          const again = (await start()).run!.id;
+          expect(await requests(again)).toEqual([]);
+          expect(await claim()).toMatchObject({ id: again, next: { kind: "resume" } });
+        });
+
+        it.each(said)("S17: doesn't send %s again over two retries either", async (_what, request, next) => {
+          const { old, lease, id } = await retriedEarly(request, next);
+          await cancel(id);
+          const again = (await start()).run!.id;
+          await saveEvents(old, lease, { events: [heard] });
+          await finishRun(old, lease, { outcome: "canceled" });
+          expect(await claim()).toMatchObject({ id: again, next: { kind: "resume" } });
+        });
+
+        it.each(said)("S17: sends %s with the retry when the old run ended without a sign that Claude had it", async (_what, request, next) => {
+          const { old, lease, id } = await retriedEarly(request, next);
+          // From before the decision, and a call that brings nothing.
+          await db().insert(schema.aiRunEvents).values({ runId: old, seq: 1, kind: "message", payload: { text: "x" }, createdAt: ago(HOUR) });
+          await saveEvents(old, lease, { events: [], sessionId: "s1" });
+          await finishRun(old, lease, { outcome: "canceled" });
+          expect(await claim()).toMatchObject({ id, next });
+        });
+
+        it("S17: an event of a run that never had the answer proves nothing", async () => {
+          const other = await leased({ state: "failed", leaseUntil: null, createdAt: ago(2 * HOUR) });
+          const { old, lease, id } = await retriedEarly(answered, said[0][2]);
+          await db().insert(schema.aiRunEvents).values({ runId: other, seq: 1, kind: "message", payload: { text: "late" } });
+          await finishRun(old, lease, { outcome: "canceled" });
+          expect(await claim()).toMatchObject({ id, next: said[0][2] });
+        });
+
+        it("S17: a retry that waited until the purge took the proof doesn't send the answer again", async () => {
+          const { old, lease, id } = await retriedEarly(answered, said[0][2]);
+          await finishRun(old, lease, { outcome: "canceled" });
+          await db().update(schema.aiRunRequests).set({ decidedAt: ago(30 * 24 * HOUR + MIN) });
+          expect(await claim()).toMatchObject({ id, next: { kind: "resume" } });
+        });
+
+        it("a run's own answer is sent however long the run waited", async () => {
+          const id = await leased({ ...session, state: "queued", leaseUntil: null, nextAt: new Date(0), createdAt: ago(40 * 24 * HOUR) });
+          await db().insert(schema.aiRunRequests).values({ id: createId(), runId: id, workspaceId: WS, ...answered, kind: "input", decidedAt: ago(31 * 24 * HOUR) });
+          expect(await claim()).toMatchObject({ id, next: said[0][2] });
+        });
+
+        it("S17: the first claim takes the session the old run reported after the retry; later claims keep the retry's own", async () => {
+          const { old, lease, id } = await retriedEarly(answered, said[0][2]);
+          const later = { ...usage, sessionId: "s2", usd: 5 };
+          await saveEvents(old, lease, { events: [heard], sessionId: "s2", usage: later, remote: { state: "connected", sessionId: "r2", url: "https://claude.ai/code/r2" } });
+          await finishRun(old, lease, { outcome: "canceled" });
+          const job = (await claim())!;
+          expect(job).toMatchObject({ id, sessionId: "s2", remoteSessionId: "r2", next: { kind: "resume" } });
+          expect(await run(id)).toMatchObject({ sessionId: "s2", remoteSessionId: "r2", remoteUrl: "https://claude.ai/code/r2", remoteState: "connected", usage: { last: later } });
+          // Only what the retry itself used counts for it.
+          await saveEvents(id, job.lease, { events: [], sessionId: "s3", usage: { ...later, usd: 6 } });
+          expect((await run(id)).usage).toMatchObject({ total: { usd: 1 } });
+          await db().update(schema.aiRuns).set({ state: "queued", leaseUntil: null, nextAt: new Date(0) }).where(eq(schema.aiRuns.id, id));
+          expect(await claim()).toMatchObject({ id, sessionId: "s3" });
+        });
+
+        it("a run that isn't a retry takes no session from an older one", async () => {
+          await leased({ ...session, state: "canceled", leaseUntil: null, createdAt: ago(HOUR) });
+          const id = await leased({ state: "queued", leaseUntil: null, startedAt: null, nextAt: new Date(0) });
+          expect(await claim()).toMatchObject({ id, sessionId: null, remoteSessionId: null, next: { kind: "start" } });
         });
       });
 

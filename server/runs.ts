@@ -13,6 +13,7 @@
 // task, run, then its requests and the notifications about them.
 import { randomBytes } from "node:crypto";
 import { and, asc, desc, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, lte, max, or, sql, type SQL } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { createId, isValidId } from "../lib/ids.ts";
@@ -129,7 +130,7 @@ async function takeRun(tx: Tx, now: Date): Promise<{ runId: string; workspaceId:
     order by array_position(array['Urgent','High','Medium','Normal','Low'], t.priority) nulls last, r.created_at
     limit 1 for no key update of r skip locked for key share of p skip locked`);
   if (!rows.length) return null;
-  const [{ run, task, timezone, workflow, stage, statuses }] = await tx
+  const [{ run: due, task, timezone, workflow, stage, statuses }] = await tx
     .select({ run: r, task: { name: t.name, projectId: t.projectId }, timezone: schema.workspaces.timezone, workflow: p, stage: g, statuses: schema.projects.statuses })
     .from(r)
     .innerJoin(t, eq(t.id, r.taskId))
@@ -138,21 +139,24 @@ async function takeRun(tx: Tx, now: Date): Promise<{ runId: string; workspaceId:
     .innerJoin(p, eq(p.projectId, r.projectId))
     .innerJoin(g, and(eq(g.projectId, r.projectId), eq(g.statusId, r.statusId)))
     .where(eq(r.id, rows[0].id));
-  const ids = { workspaceId: run.workspaceId, projectId: task.projectId, taskId: run.taskId };
-  const took = { runId: run.id, ...ids };
+  const ids = { workspaceId: due.workspaceId, projectId: task.projectId, taskId: due.taskId };
+  const took = { runId: due.id, ...ids };
 
-  if (!run.startedAt) {
+  if (!due.startedAt) {
     // shortcut: two claims at the same moment may pass the limit by one. Lock the workflow `for no key update` if it must be exact.
     const today = todayIn(timezone, now);
-    const started = await tx.$count(r, and(eq(r.projectId, run.projectId), gte(r.startedAt, dayStart(today, timezone))));
+    const started = await tx.$count(r, and(eq(r.projectId, due.projectId), gte(r.startedAt, dayStart(today, timezone))));
     if (started >= workflow.dailyRunLimit) {
       const tomorrow = dayStart(new Date(Date.parse(today) + DAY).toISOString().slice(0, 10), timezone).getTime();
       // At least a minute ahead, whatever the time zone does: a run due now would be picked again at once.
-      await tx.update(r).set({ waitReason: "daily_limit", nextAt: new Date(Math.max(tomorrow, now.getTime() + 60_000)) }).where(eq(r.id, run.id));
+      await tx.update(r).set({ waitReason: "daily_limit", nextAt: new Date(Math.max(tomorrow, now.getTime() + 60_000)) }).where(eq(r.id, due.id));
       return { ...took, job: null };
     }
   }
 
+  // The old run of a retry may have reported a newer session since (S17). It is over now: nobody holds a lease on it.
+  const resumed = !due.startedAt && due.sessionId ? sessionOf(await retried(tx, due)) : {};
+  const run = { ...due, ...resumed };
   const config: RunConfig = (run.config as RunConfig | null) ?? {
     stage: { id: run.statusId, name: stageName(statuses, run.statusId) },
     projectInstruction: workflow.instruction,
@@ -167,7 +171,7 @@ async function takeRun(tx: Tx, now: Date): Promise<{ runId: string; workspaceId:
   const attempt = run.attempt + 1;
   await tx
     .update(r)
-    .set({ state: "running", attempt, leaseToken: lease, leaseUntil: new Date(now.getTime() + LEASE_MS), startedAt: run.startedAt ?? now, config, waitReason: null })
+    .set({ ...resumed, state: "running", attempt, leaseToken: lease, leaseUntil: new Date(now.getTime() + LEASE_MS), startedAt: run.startedAt ?? now, config, waitReason: null })
     .where(eq(r.id, run.id));
   const [{ seq }] = await tx.select({ seq: max(e.seq) }).from(e).where(eq(e.runId, run.id));
   const job: RunJob = {
@@ -185,23 +189,60 @@ async function takeRun(tx: Tx, now: Date): Promise<{ runId: string; workspaceId:
   return { ...took, job };
 }
 
-/** The answer or the changes a run was given last, unless Claude had them: an attempt that saved something since then has. */
-async function unheard(tx: Tx, runId: string): Promise<typeof q.$inferSelect | null> {
+/** The run that a new one retries (S17): the newest before it of this stage in this project, if that one failed or was cancelled. */
+async function retried(tx: Tx, run: Pick<typeof r.$inferSelect, "taskId" | "projectId" | "statusId"> & { createdAt?: Date }): Promise<typeof r.$inferSelect | null> {
+  const [last] = await tx
+    .select()
+    .from(r)
+    .where(and(eq(r.taskId, run.taskId), eq(r.projectId, run.projectId), eq(r.statusId, run.statusId), run.createdAt && lt(r.createdAt, run.createdAt)))
+    .orderBy(desc(r.createdAt))
+    .limit(1);
+  return last?.state === "failed" || last?.state === "canceled" ? last : null;
+}
+
+/** What a retry goes on with. `usage.last` too: the session's cost so far isn't the new run's. */
+function sessionOf(old: typeof r.$inferSelect | null): Partial<typeof r.$inferSelect> {
+  if (!old) return {};
+  const { last } = usageOf(old);
+  return { sessionId: old.sessionId, remoteSessionId: old.remoteSessionId, remoteUrl: old.remoteUrl, remoteState: old.remoteState, ...(last && { usage: { last } }) };
+}
+
+/**
+ * The answer or the changes a run was given last, unless Claude had them: an
+ * attempt that saved something since then has. That may be an attempt of an
+ * older run, from which a retry took the request along (S17); such a copy has
+ * the very same `decidedAt`. A run that never had the request proves nothing.
+ */
+async function unheard(tx: Tx, run: typeof r.$inferSelect): Promise<typeof q.$inferSelect | null> {
+  const given = alias(q, "given");
+  const by = alias(r, "by");
   const [last] = await tx
     .select({
       request: q,
-      heard: sql<boolean>`${exists(tx.select({ seq: e.seq }).from(e).where(and(eq(e.runId, q.runId), sql`${e.createdAt} > ${q.decidedAt}`)))}`,
+      heard: sql<boolean>`${exists(
+        tx
+          .select({ seq: e.seq })
+          .from(by)
+          .innerJoin(given, and(eq(given.runId, by.id), eq(given.decidedAt, q.decidedAt)))
+          .innerJoin(e, and(eq(e.runId, by.id), gt(e.createdAt, q.decidedAt)))
+          .where(eq(by.taskId, run.taskId)),
+      )}`,
     })
     .from(q)
-    .where(and(eq(q.runId, runId), isNotNull(q.decidedAt)))
+    .where(and(eq(q.runId, run.id), isNotNull(q.decidedAt)))
     .orderBy(desc(q.decidedAt))
     .limit(1);
   return last && !last.heard && ["changes", "answered"].includes(last.request.state) ? last.request : null;
 }
 
+/** The purge has taken the events that would show whether Claude had it. */
+const isPastProof = (request: typeof q.$inferSelect) => request.decidedAt!.getTime() <= Date.now() - EVENT_DAYS * DAY;
+
 /** What Claude is told first: a person's decision it hasn't had yet, else to go on or to start. */
 async function nextMessage(tx: Tx, run: typeof r.$inferSelect): Promise<RunJob["next"]> {
-  const last = await unheard(tx, run.id);
+  const said = await unheard(tx, run);
+  // Taken along by a retry (decided before the run was made), which then waited too long.
+  const last = said && said.decidedAt! < run.createdAt && isPastProof(said) ? null : said;
   if (last?.state === "changes") return { kind: "changes", text: last.response ?? "" };
   if (last) {
     const questions = ((last.payload as { questions?: string[] }).questions ?? []).map((x, i) => `${i + 1}. ${x}`).join("\n");
@@ -650,10 +691,8 @@ const runStart = defineMutation({
     onTask(tx, ctx, emit, "start", eq(t.id, input.taskId), async ({ tx, emit, task }) => {
       if (!runnerConfigured()) throw new HttpError(409, "runner_off");
       if (task.parent || !(await aiStage(tx, task.projectId, task.status))) throw new HttpError(409, "not_ai_stage");
-      const [last] = await tx.select().from(r).where(and(eq(r.taskId, task.id), eq(r.projectId, task.projectId), eq(r.statusId, task.status))).orderBy(desc(r.createdAt)).limit(1);
-      const old = last?.state === "failed" || last?.state === "canceled" ? last : null;
+      const old = await retried(tx, { taskId: task.id, projectId: task.projectId, statusId: task.status });
       const id = createId();
-      const { last: reported } = usageOf(old ?? { usage: {} });
       const made = await tx
         .insert(r)
         .values({
@@ -666,15 +705,14 @@ const runStart = defineMutation({
           startedBy: ctx.userId,
           // Not when this began: a run that ended while it waited for the task is older.
           createdAt: sql`clock_timestamp()`,
-          ...(old && { sessionId: old.sessionId, remoteSessionId: old.remoteSessionId, remoteUrl: old.remoteUrl, remoteState: old.remoteState }),
-          ...(reported && { usage: { last: reported } }),
+          ...sessionOf(old),
         })
         .onConflictDoNothing()
         .returning({ id: r.id });
       if (!made.length) throw new HttpError(409, "active");
-      const said = old && (await unheard(tx, old.id));
-      // The purge takes the events that show whether Claude had an older one.
-      if (said && said.decidedAt!.getTime() > Date.now() - EVENT_DAYS * DAY) await tx.insert(q).values({ ...said, id: createId(), runId: id });
+      const said = old && (await unheard(tx, old));
+      // The first claim checks again: the old runner may still show that Claude had it. The time as Postgres has it, to the microsecond (`unheard`).
+      if (said && !isPastProof(said)) await tx.insert(q).values({ ...said, id: createId(), runId: id, decidedAt: sql`(select ${q.decidedAt} from ${q} where ${q.id} = ${said.id})` });
       emitRun(emit, task, id);
       return { run: { id, state: "queued" } };
     }),
@@ -701,7 +739,8 @@ const DECIDED: Record<string, Partial<Record<Decision, string>>> = {
 
 /**
  * A person's word on what a run waits for (S3, S4, S11, S14, S15). The first
- * one counts. `text` goes to Claude with the next claim and nowhere else.
+ * one counts. The `text` of an answer or of changes goes to Claude with the
+ * next claim; with any other decision it is only stored.
  * Emits: run upd, task upd, inbox upd to who was told of the request, and
  * after an approved result what `advance` emits.
  */
