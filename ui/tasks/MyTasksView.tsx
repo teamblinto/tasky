@@ -35,6 +35,7 @@ import {
   IconSubtasksDone,
 } from "@/ui/icons";
 import { ViewSwitch } from "@/ui/tasks/ViewSwitch";
+import { RunChip } from "@/ui/runs/RunChip";
 import { WorkflowSetup } from "@/ui/tasks/WorkflowSetup";
 import type { MtGroup, MtRow, MtSubMode, MtVals, MyTasksViewVals } from "@/ui/tasks/mtTypes";
 
@@ -300,6 +301,11 @@ function BoardCard({ a, e, drag, hideStatus, dragging, onDragStart, onDragEnd }:
           <IconMoreHorizontal4 />
         </button>
       </span>
+      {!!a.run && (
+        <span className="flex min-w-0">
+          <RunChip run={a.run} />
+        </span>
+      )}
       {!!a.hasDept && (
         <span className="flex min-w-0">
           <button
@@ -881,6 +887,7 @@ export function MyTasksView({ v: e }: { v: MyTasksViewVals }) {
                                             </span>
                                           </Fragment>
                                         )}
+                                        {!!a.run && <RunChip run={a.run} />}
                                         {!!a.hasSubs && !!a.subsToggle && (
                                           <button
                                             type="button"

@@ -1,0 +1,39 @@
+"use client";
+
+// Asked before a change that would cancel Claude's work on a task, on the
+// pattern of Settings' ConfirmDialog: the safe button first and focused. It
+// covers the whole window, so it needs no app root to portal into.
+import { useRef } from "react";
+import { useEscape } from "@/ui/settings/SettingsDialog";
+
+export function MoveConfirm({ onConfirm, onClose }: { onConfirm: () => void; onClose: () => void }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useEscape(dialogRef, onClose);
+  return (
+    <div className="fixed inset-0 z-[110] flex items-center justify-center bg-[rgba(17,24,39,0.28)]" onClick={onClose}>
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Cancel Claude’s work?"
+        className="zt-fluid-dialog w-[420px] max-w-[calc(100%-32px)] box-border rounded-[16px] border border-solid border-[#e5e7eb] bg-white p-[24px] font-sans shadow-[0_24px_64px_rgba(17,24,39,0.18)]"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <p className="mt-0 mb-[24px] text-[14px] leading-[22px] text-[#111827]">Claude is working on this task. Moving it will cancel that work.</p>
+        <div className="flex justify-end gap-[8px]">
+          <button
+            autoFocus
+            type="button"
+            onClick={onClose}
+            className="zt-btn h-[36px] cursor-pointer rounded-[8px] border border-solid border-[#e5e7eb] bg-white px-[14px] text-[13px] font-medium text-[#374151]"
+          >
+            Keep working
+          </button>
+          <button type="button" onClick={onConfirm} className="h-[36px] cursor-pointer rounded-[8px] border-0 bg-[#dc2626] px-[14px] text-[13px] font-semibold text-white">
+            Move and cancel
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

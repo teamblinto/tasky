@@ -19,6 +19,7 @@ import { withUndo } from "./undo";
 import type { Snapshot } from "@/server/snapshot";
 import { placeValues } from "@/ui/places/placeValues";
 import { taskActs } from "@/ui/tasks/taskActs";
+import { MoveConfirm } from "@/ui/runs/MoveConfirm";
 import { taskValues } from "@/ui/tasks/taskValues";
 import { ctDirty, newCtDraft } from "@/ui/tasks/dialogValues";
 import { flashComment, type DraftSource } from "@/ui/tasks/detailValues";
@@ -675,9 +676,12 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     [store, loadDetail],
   );
   const files = useMemo<FileDeps>(() => ({ upload: (target, body, name) => uploadFile(slug, tab, target, body, name), reloadDetail: loadDetail }), [slug, tab, loadDetail]);
-  const acts = useMemo(() => taskActs(() => store.getView().server, mutateTask), [store, mutateTask]);
+  // A change that would cancel Claude's work, waiting for the person's answer.
+  const [moveAsk, setMoveAsk] = useState<{ go: () => void } | null>(null);
+  const closeMoveAsk = useCallback(() => setMoveAsk(null), []);
+  const acts = useMemo(() => taskActs(() => store.getView().server, mutateTask, (go) => setMoveAsk({ go })), [store, mutateTask]);
   const [drafts] = useState(() =>
-    textDrafts({ getUi: () => store.getView().ui, setUi: (patch) => store.setUi(patch), getServer: () => store.getView().server, acts: taskActs(() => store.getView().server, mutateTask), mutate: (m) => void store.mutate(m) }),
+    textDrafts({ getUi: () => store.getView().ui, setUi: (patch) => store.setUi(patch), getServer: () => store.getView().server, acts, mutate: (m) => void store.mutate(m) }),
   );
   useEffect(() => () => drafts.stop(), [drafts]);
   /** Opens a task over the page (asks first when changes aren't saved). */
@@ -1123,6 +1127,15 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         <ShortcutsDialog open={ui.shortcutsOpen} onClose={() => store.setUi({ shortcutsOpen: false })} canCreate={!!base.canCreateTask} />
         <PopoverClamp />
       </ErrorBoundary>
+      {moveAsk && (
+        <MoveConfirm
+          onConfirm={() => {
+            closeMoveAsk();
+            moveAsk.go();
+          }}
+          onClose={closeMoveAsk}
+        />
+      )}
       <SyncNotice sync={view.sync} retry={() => void store.retry()} discard={() => store.discard()} />
       <UnsavedChangesDialog request={leaveRequest} save={() => void leave(true)} exit={() => void leave(false)} stay={stay} />
     </>

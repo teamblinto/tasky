@@ -1168,7 +1168,7 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 
 **Changes**
 
-`runLabel(run: TaskRun, runner: AiRunner | null, now: Date): { text: string; tone: "blue" | "amber" | "red" | "grey" }`:
+`runLabel(run: TaskRun, runner: AiRunner | null, now: Date, prefs?: DateFormatPrefs): { text: string; tone: "blue" | "amber" | "red" | "grey" }`. Without a reset time, or with one that has passed, the limit text stops after "Claude limit"; a time on another day is written with its date:
 
 | State | Text | Tone |
 |---|---|---|

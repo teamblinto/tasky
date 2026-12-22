@@ -417,7 +417,7 @@ describe("status editor: workflow", () => {
 // A card moved on a project's board or Workflow view (ui/tasks/taskValues.ts).
 describe("moving a card", () => {
   /** Drops task "a" on each column in turn and returns the ids kept shown. */
-  const move = (view: "board" | "workflow", { keys = ["st-progress"], mtNew = [] as string[], hidden = [] as string[] } = {}) => {
+  const move = (view: "board" | "workflow", { keys = ["st-progress"], mtNew = [] as string[], hidden = [] as string[], refused = false } = {}) => {
     const snapshot = {
       me: { id: "me", name: "Me", email: "", image: null },
       membership: { role: "owner", profile: {}, prefs: {}, priorityOrder: [] },
@@ -434,11 +434,12 @@ describe("moving a card", () => {
     } as unknown as Snapshot;
     const pjFilters = { ...LIST_FILTERS, status: { ...LIST_FILTERS.status, ...Object.fromEntries(hidden.map((id) => [id, false])) } };
     let ui = { ...DEFAULT_TASK_UI, mtNew, pjFilters, page: "project", projectId: "p1", mtView: { project: view }, menu: null, mtDraft: "", mtDraftTask: { priority: "Normal", assignee: "me", due: "", time: "", start: "", startTime: "" }, tv: {} } as unknown as UiState;
-    const update = vi.fn();
+    // The follow-up runs only when the change is made: not when "Keep working" is picked.
+    const update = vi.fn((_id: string, _patch: object, then: () => void) => void (refused || then()));
     const deps = { getUi: () => ui, setUi: (patch: Partial<UiState>) => void (ui = { ...ui, ...patch }), getServer: () => snapshot, acts: { update }, today: "2026-11-30" } as unknown as Parameters<typeof taskValues>[2];
     for (const key of keys) {
       taskValues(snapshot, ui, deps).mt.moveTask("a", key);
-      expect(update).toHaveBeenLastCalledWith("a", { status: key.slice(3) });
+      expect(update).toHaveBeenLastCalledWith("a", { status: key.slice(3) }, expect.any(Function));
     }
     expect(update).toHaveBeenCalledTimes(keys.length);
     return ui.mtNew;
@@ -456,4 +457,8 @@ describe("moving a card", () => {
     expect(move("workflow", { keys: ["st-done"], mtNew: ["b", "a"] })).toEqual(["b"]);
   });
 
+  it("leaves what is kept shown as it was when the drop isn't made", () => {
+    expect(move("workflow", { hidden: ["progress"], refused: true })).toEqual([]);
+    expect(move("workflow", { keys: ["st-done"], mtNew: ["a"], refused: true })).toEqual(["a"]);
+  });
 });

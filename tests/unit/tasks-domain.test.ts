@@ -292,7 +292,7 @@ describe("optimistic applies (lib/taskMutations.ts)", () => {
 describe("a status change says where the task was (Retry saving)", () => {
   it("sends the status shown before it, and nothing for other fields", () => {
     const sent: Record<string, unknown>[] = [];
-    const acts = taskActs(() => snap([task("a", { status: "review" })]), (m) => void sent.push(m.args));
+    const acts = taskActs(() => snap([task("a", { status: "review" })]), (m) => void sent.push(m.args), (go) => go());
     acts.setStatus("a", "done");
     acts.rename("a", "Other");
     expect(sent).toEqual([{ id: "a", patch: { status: "done" }, from: "review" }, { id: "a", patch: { name: "Other" } }]);
@@ -305,7 +305,7 @@ describe("a status change says where the task was (Retry saving)", () => {
       sent.push(args);
       return sent.length === 1 ? { ok: false, status: 0, error: "network" } : { ok: false, status: 409, error: "conflict" };
     });
-    const acts = taskActs(() => store.getView().server, (m) => store.mutate(m));
+    const acts = taskActs(() => store.getView().server, (m) => store.mutate(m), (go) => go());
     acts.setStatus("a", "review");
     await expect.poll(() => store.getView().sync.error).toBeTruthy();
     // Meanwhile somebody moved it on.
@@ -337,7 +337,7 @@ describe("a status change says where the task was (Retry saving)", () => {
       });
     }));
     const moves: Promise<boolean>[] = [];
-    const acts = taskActs(() => store.getView().server, (m) => { const saved = store.mutate(m); moves.push(saved); return saved; });
+    const acts = taskActs(() => store.getView().server, (m) => { const saved = store.mutate(m); moves.push(saved); return saved; }, (go) => go());
     /** Sends the kept changes again; the server gets each. */
     const retry = async () => {
       const n = sent.length;
@@ -449,7 +449,7 @@ describe("a status change says where the task was (Retry saving)", () => {
   it("another task's unsaved move, or another field, plays no part", async () => {
     const sent: Record<string, unknown>[] = [];
     const store = new Store<Snapshot, object>(snap([task("a"), task("b")]), {}, async (_n, args) => (sent.push(args), { ok: false, status: 0, error: "network" }));
-    const acts = taskActs(() => store.getView().server, (m) => store.mutate(m));
+    const acts = taskActs(() => store.getView().server, (m) => store.mutate(m), (go) => go());
     acts.setStatus("b", "progress");
     acts.rename("a", "Other");
     acts.setStatus("a", "review");

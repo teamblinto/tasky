@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 // Escape closes only the dialog on top (not one under it, nor while the
 // "unsaved changes" prompt is open). In a menu opened from the dialog (a
 // `.zt-popover`), it closes just that menu (useMenuKeys).
-function useEscape(ref: RefObject<HTMLElement | null>, onClose: () => void) {
+export function useEscape(ref: RefObject<HTMLElement | null>, onClose: () => void) {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || !ref.current) return;

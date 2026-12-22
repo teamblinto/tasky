@@ -39,6 +39,7 @@ import { detailValues, IB_COMPOSER, type DetailDeps } from "./detailValues";
 import { followItem } from "@/ui/inbox/follow";
 import { loadWorkflow, openStatusEditor } from "@/ui/places/statusEditorValues";
 import type { TaskActs } from "./taskActs";
+import { runLabel } from "@/ui/runs/runValues";
 
 type Ev = { stopPropagation?: () => void; preventDefault?: () => void } | undefined | null;
 const stop = (e: Ev) => e?.stopPropagation?.();
@@ -127,8 +128,13 @@ export function taskValues(server: Snapshot, ui: UiState, d: DetailDeps) {
     mt = { show: false } as MtVals & OptMenuVals;
   } else {
     const subIsOpen = (id: string) => (list.subMode === "expanded" ? ui.mtSubOpen[id] !== false : ui.mtSubOpen[id] === true);
+    const runOf = (id: string) => {
+      const run = server.tasks[id]?.run;
+      return run && runLabel(run, server.aiRunner, new Date(), ctx.prefs);
+    };
     const rowOf = (r: (typeof list.groups)[number]["rows"][number]): MtRow => ({
       ...r,
+      run: runOf(r.id),
       openStatus: openField(r.id, "status"),
       toggleSubs: (e) => {
         stop(e);
@@ -268,17 +274,18 @@ export function taskValues(server: Snapshot, ui: UiState, d: DetailDeps) {
         const t = d.getServer().tasks[taskId];
         const patch = (g.dropPatch.status ? { status: statusFor(t, g) } : g.dropPatch) as Record<string, string>;
         if (Object.keys(patch).every((k) => (t[k as keyof Task] || "") === patch[k])) return;
-        d.acts.update(taskId, patch);
-        // A Workflow column shows even when the filter hides its status: keep a card dropped there shown,
-        // like one added there. A completed one is left to the filter.
-        if (list.view === "workflow" && patch.status) {
-          const kept = d.getUi().mtNew;
-          if (patch.status === "done") {
-            if (kept.includes(taskId)) d.setUi({ mtNew: kept.filter((id) => id !== taskId) });
-          } else if (listFilters(tui, "project").status[patch.status] === false && !kept.includes(taskId)) {
-            d.setUi({ mtNew: [...kept, taskId] });
+        d.acts.update(taskId, patch, () => {
+          // A Workflow column shows even when the filter hides its status: keep a card dropped there shown,
+          // like one added there. A completed one is left to the filter.
+          if (list.view === "workflow" && patch.status) {
+            const kept = d.getUi().mtNew;
+            if (patch.status === "done") {
+              if (kept.includes(taskId)) d.setUi({ mtNew: kept.filter((id) => id !== taskId) });
+            } else if (listFilters(tui, "project").status[patch.status] === false && !kept.includes(taskId)) {
+              d.setUi({ mtNew: [...kept, taskId] });
+            }
           }
-        }
+        });
         closeMenu();
       },
       groupLabel: list.groupLabel,
@@ -796,9 +803,8 @@ export function taskValues(server: Snapshot, ui: UiState, d: DetailDeps) {
           checkedStr: checked ? "true" : "false",
           rowBg: checked ? "#F9FAFB" : "transparent",
           pick: () => {
-            d.acts.setStatus(mmTask.id, s.id);
             // Completing it from the Priority List also takes it off (TMB:4466-4476).
-            if (s.id === "done") d.acts.removeFromPriority(mmTask.id);
+            d.acts.setStatus(mmTask.id, s.id, s.id === "done" ? () => d.acts.removeFromPriority(mmTask.id) : undefined);
             closeMenu();
           },
         };
