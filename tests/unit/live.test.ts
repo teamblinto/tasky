@@ -142,3 +142,26 @@ describe("liveQueue: inbox events (Phase 10)", () => {
     expect(calls).toEqual(["inbox", "snapshot"]);
   });
 });
+
+describe("liveQueue: run events", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("calls `run` at once, even while busy, and refetches nothing", async () => {
+    const calls: Refetch[] = [];
+    const runs: string[] = [];
+    const live = liveQueue({ tab: "mine", busy: () => true, refetch: async (what) => void calls.push(what), run: (id) => void runs.push(id) });
+    live.push(ev("run"));
+    live.push(ev("run", "mine"));
+    expect(runs).toEqual(["p8w4n1zr6t"]);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls).toEqual([]);
+  });
+
+  it("without a `run` callback the event is ignored, not turned into a snapshot", async () => {
+    const { calls, live } = setup();
+    live.push(ev("run"));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(calls).toEqual([]);
+  });
+});

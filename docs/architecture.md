@@ -453,7 +453,7 @@ AI apps use `/api/mcp` with OAuth, not API tokens: [mcp.md](mcp.md).
 ```json
 {"type":"task","id":"p8w4n1zr6t","op":"upd","tab":"k3x9"}
 ```
-- `type` is one of task, comment, project, space, folder, note, sprint, member, settings, inbox, trash, timer, access.
+- `type` is one of task, comment, project, space, folder, note, sprint, member, settings, inbox, trash, timer, access, run. For `run` the `id` is the run's; the client refetches nothing for it and hands it to the open run panel at once (nothing publishes it yet).
 - `tab` echoes the `X-Tab-Id` of the request that caused it, so the originating tab can skip its own change.
 
 **Fan-out.** The bus holds `Map<workspaceId, Set<{userId, role, visible: Set<projectId>, res}>>`.
