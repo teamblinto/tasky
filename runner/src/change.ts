@@ -207,6 +207,8 @@ export function openChange(o: {
 
   /** For a pull request that is over: the next run has another branch. */
   async function keepLate(commit: string | null, pull: Pull): Promise<void> {
+    // GitHub had it, and not only from a push that came too late. With the branch deleted, git can't see that.
+    if (commit && commit === (await ref(`refs/tasky/seen/${branch}`)) && commit !== (await ref(`refs/tasky/unreported/${branch}`))) return;
     if (commit && !(await repo.git("merge-base", "--is-ancestor", commit, pull.head.sha).then(() => true, () => false))) await keep(commit);
   }
 

@@ -681,6 +681,21 @@ describe.skipIf(windows)("the code stage", () => {
     });
 
     it.each([
+      ["closed", null],
+      ["merged", "2026-01-01T00:00:00Z"],
+    ])("doesn't tell of a commit GitHub had when a person added one, %s it and deleted the branch", async (_, merged_at) => {
+      const w = world();
+      await run(w, { "a.txt": "old\n" });
+      const theirs = push(B1, { "p.txt": "person\n" });
+      Object.assign(w.pulls[0], { state: "closed", merged_at, head: { ...w.pulls[0].head, sha: theirs } });
+      inRemote("branch", "-D", B1);
+      const begun = await stage(w, { job: jobWith({ id: "run2345678" }) }).begin(never());
+      const next = merged_at ? await stage(w, { job: jobWith({ id: "run3456789" }), task: { repo: change({ state: "live" }) } }).begin(never()) : begun;
+      expect(next).toMatchObject({ agents: "Be kind.\n" });
+      expect(feedback(next)).toBe("");
+    });
+
+    it.each([
       ["closed", null, ["open", "none"]],
       ["merged", "2026-01-01T00:00:00Z", ["open"]],
     ])("says so when a person %s it right before the push", async (word, merged_at, states) => {
