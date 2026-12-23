@@ -928,7 +928,7 @@ ${e.dt.deptLabel ?? ""}
                   {/* Sprint and the manager's own time (sprint planning, manager time). */}
                   <TaskPlanningFields v={e} />
                 </div>
-                {!!e.dt.change && <ChangeBox key={e.dt.editorKey} v={e.dt.change} />}
+                {!!e.dt.change && <ChangeBox key={`change-${e.dt.editorKey}`} v={e.dt.change} />}
                 {!!e.dt.run && <RunPanel key={e.dt.run.taskId} v={e.dt.run} />}
                 {!!e.dt.isBlocked && (
                   <Fragment>
