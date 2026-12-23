@@ -4,10 +4,12 @@
 // in it, so nothing here goes by a path that was checked earlier: each folder is
 // opened in the one before it, no link is followed, and what was opened is used.
 import { closeSync, constants, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, unlinkSync } from "node:fs";
-import { chmod, lstat, open, readdir, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
+import { open, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { ATTACHMENT_LIMIT } from "../../lib/files.ts";
 import { isValidId } from "../../lib/ids.ts";
 import type { RunJob, TaskForRun } from "../../lib/runner.ts";
@@ -17,6 +19,7 @@ import { TaskyError, Unreachable, type Tasky } from "./tasky.ts";
 /** For Claude. It names no path. */
 export class Refused extends Error {}
 
+const exec = promisify(execFile);
 const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK } = constants;
 /** Of all files in inputs/ together. */
 const MAX_INPUTS = 1024 ** 3;
@@ -329,13 +332,6 @@ function setAside(folder: Folder, name: string): boolean {
   return true;
 }
 
-/** Gives back the rights on folders a run closed, so they can be deleted. Follows no link. */
-async function unlock(folder: string): Promise<void> {
-  if (!(await lstat(folder)).isDirectory()) return;
-  await chmod(folder, 0o700);
-  for (const entry of await readdir(folder, { withFileTypes: true })) if (entry.isDirectory()) await unlock(path.join(folder, entry.name));
-}
-
 /**
  * Deletes the folders of these tasks, their git folders and Claude's sessions in them, and gives
  * the ids that had one. Skipped: what isn't an id, and a task whose run still
@@ -376,10 +372,12 @@ export async function removeFolders(ids: string[], { home = homedir(), isRunning
       for (const name of readdirSync(folder.at("."))) {
         if (!name.startsWith(REMOVING)) continue;
         // rm deletes a link, never what it leads to.
-        const remove = () => rm(folder.at(name), { recursive: true, force: true });
-        await remove()
-          .catch(() => unlock(folder.at(name)).then(remove))
-          .catch((error: unknown) => log(`a removed folder can't be deleted (${codeOf(error)})`));
+        await rm(folder.at(name), { recursive: true, force: true }).catch(async (error: unknown) => {
+          // A folder a run closed, or a path too long for one call: these tools go folder by folder.
+          const there = `/proc/${process.pid}/fd/${folder.fd}/${name}`;
+          await exec("chmod", ["-R", "u+rwX", there]).catch(() => {});
+          await exec("rm", ["-rf", there]).catch(() => log(`a removed folder can't be deleted (${codeOf(error)})`));
+        });
       }
     });
   }

@@ -259,7 +259,9 @@ describe("merging main, pushing, hashes and reverts", () => {
     expect(passing).not.toBeInstanceOf(PushRefused);
     rmSync(lock);
     writeFileSync(path.join(remote, "hooks/pre-receive"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-    await expect(repo.push(BRANCH, TOKEN)).rejects.toBeInstanceOf(PushRefused);
+    const rule = await repo.push(BRANCH, TOKEN).then(() => null, (e: Error) => e);
+    expect(rule).toBeInstanceOf(PushRefused);
+    expect(rule).toMatchObject({ newer: false });
   });
 
   it("doesn't bring back what a person took off the branch, or the branch itself", async () => {
@@ -294,6 +296,31 @@ describe("merging main, pushing, hashes and reverts", () => {
     expect(inRemote("ls-tree", "--name-only", BRANCH)).not.toContain("private.txt");
     // Only once, and what comes after it is kept.
     expect(await repo.mergeMain(BRANCH, WHO)).toEqual({ head: merged.head, conflicts: [], dropped: null });
+  });
+
+  it.each(["moved back", "deleted"])("doesn't push again what was %s since the files were last prepared", async (how) => {
+    const first = onBranch({ "a.txt": "first\n" });
+    onBranch({ "private.txt": "must not come back\n" });
+    const repo = await ready();
+    await repo.mergeMain(BRANCH, WHO);
+    onMain({ "c.txt": "c\n" });
+    await repo.fetch(TOKEN);
+    await repo.mergeMain(BRANCH, WHO);
+    forceBranch(how === "deleted" ? null : first);
+    await repo.fetch(TOKEN);
+    const refused = await repo.push(BRANCH, TOKEN).then(() => null, (e: Error) => e);
+    expect(refused).toBeInstanceOf(PushRefused);
+    expect(refused).toMatchObject({ newer: true });
+    expect(inRemote("branch", "--list", BRANCH) && inRemote("rev-parse", BRANCH)).toBe(how === "deleted" ? "" : first);
+  });
+
+  it("pushes nothing over a branch that doesn't hold what GitHub last had", async () => {
+    const work = onBranch({ "a.txt": "work\n" });
+    const repo = await ready();
+    await repo.mergeMain(BRANCH, WHO);
+    await repo.git("update-ref", `refs/heads/${BRANCH}`, inRemote("rev-parse", "main"));
+    await expect(repo.push(BRANCH, TOKEN)).rejects.toMatchObject({ newer: true });
+    expect(inRemote("rev-parse", BRANCH)).toBe(work);
   });
 
   it("says which commit it dropped for GitHub's, and keeps it", async () => {
@@ -522,12 +549,54 @@ describe.skipIf(windows)("the files", () => {
     const before = await repo.commit("Work", WHO);
     writeFileSync(at("secret.txt"), "secret\n");
     await repo.commit("More", WHO);
-    await repo.undo(BRANCH, before);
+    const bad = await repo.rev(`refs/heads/${BRANCH}`);
+    expect(await repo.undo(BRANCH, before)).toBe(bad);
+    expect(await repo.rev(`refs/tasky/dropped/${BRANCH}/${bad}`)).toBe(bad);
+    expect(await repo.undo(BRANCH, before)).toBeNull();
     expect(read("secret.txt")).toBe("secret\n");
     expect(plain("rev-parse", "HEAD")).toBe(before);
     expect((await repo.mergeMain(BRANCH, WHO)).head).toBe(before);
     await repo.push(BRANCH, TOKEN);
     expect(inRemote("rev-list", "--objects", "--all")).not.toContain("secret.txt");
+  });
+
+  it("are undone, after a kill too, to where they were before what isn't pushed", async () => {
+    let repo = await prepared();
+    const start = await repo.rev(`refs/heads/${BRANCH}`);
+    writeFileSync(at("a.txt"), "work\n");
+    await repo.commit("Work", WHO);
+    // Killed here. The run comes back and commits once more, then once without a change.
+    repo = open();
+    await repo.prepare(BRANCH, WHO);
+    writeFileSync(at("secret.txt"), "secret\n");
+    const bad = await repo.commit("More", WHO);
+    await repo.commit("More", WHO);
+    expect(await repo.undo(BRANCH)).toBe(bad);
+    expect(await repo.rev(`refs/heads/${BRANCH}`)).toBe(start);
+    expect(read("secret.txt")).toBe("secret\n");
+    rmSync(at("secret.txt"));
+    const good = await repo.commit("Again", WHO);
+    await repo.push(BRANCH, TOKEN);
+    // What is pushed stays. The next commit starts its own way back.
+    await expect(repo.undo(BRANCH)).rejects.toThrow("Nothing to undo");
+    writeFileSync(at("a.txt"), "later\n");
+    await repo.commit("Later", WHO);
+    await repo.undo(BRANCH);
+    expect(await repo.rev(`refs/heads/${BRANCH}`)).toBe(good);
+  });
+
+  it("open thousands of closed files in good time", async () => {
+    const repo = await prepared();
+    mkdirSync(at("node_modules"));
+    for (let n = 0; n < 3000; n++) writeFileSync(at(`node_modules/${n}`), "x", { mode: 0o400 });
+    await repo.commit("Work", WHO);
+  });
+
+  it("are not committed with git's warning, which the error passes on", async () => {
+    const repo = await prepared();
+    rmSync(at(".gitignore"));
+    symlinkSync("a.txt", at(".gitignore"));
+    await expect(repo.commit("Work", WHO)).rejects.toThrow(".gitignore");
   });
 
   it("list every commit and file GitHub doesn't have, also what a later commit removed", async () => {
@@ -583,7 +652,7 @@ describe.skipIf(windows)("the files", () => {
     await repo.commit("Work", WHO);
     expect((await repo.git("show", `${BRANCH}:closed.txt`)).toString()).toBe("closed\n");
     deep("echo x > f");
-    await expect(repo.commit("Deep", WHO)).rejects.toThrow("too long");
+    await expect(repo.commit("Deep", WHO)).rejects.toThrow("left out");
   });
 
   it("are handled with exactly these programs, arguments and environments", async () => {

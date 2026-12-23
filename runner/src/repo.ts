@@ -13,7 +13,14 @@ import { REPO_FOLDER } from "./workspace.ts";
 
 export class GitError extends Error {}
 /** GitHub took nothing: the branch there has what ours hasn't, or a rule refused. */
-export class PushRefused extends GitError {}
+export class PushRefused extends GitError {
+  /** GitHub's branch is not what ours goes on from. Otherwise a rule refused what ours holds. */
+  readonly newer: boolean;
+  constructor(message: string, newer: boolean) {
+    super(message);
+    this.newer = newer;
+  }
+}
 
 /** The name and address on the runner's commits. */
 export type Who = { name: string; email: string };
@@ -62,7 +69,8 @@ function run(name: string, command: string, args: string[], env: Record<string, 
   });
 }
 
-type Note = { branch: string; merge: string | null; conflicts: string[]; dropped: string | null };
+/** `before`: the head before the first `commit` that isn't pushed. */
+type Note = { branch: string; merge: string | null; conflicts: string[]; dropped: string | null; before?: string };
 
 type Task = { home?: string; dir: string; taskId: string };
 
@@ -127,6 +135,9 @@ export function openRepoAt(url: string, { home = homedir(), dir, taskId }: Task)
     if (!branch.startsWith("tasky/")) throw new GitError("Only a tasky/ branch can be moved or pushed");
   }
 
+  /** Keeps a commit that leaves the branch. */
+  const keep = (branch: string, commit: string) => git("update-ref", `refs/tasky/dropped/${branch}/${commit}`, commit);
+
   /**
    * Moves the branch to where it goes on: GitHub's, unless ours is ahead of it,
    * and main without either. Where GitHub no longer has what it had, a person
@@ -140,7 +151,7 @@ export function openRepoAt(url: string, { home = homedir(), dir, taskId }: Task)
     const rewound = seen !== null && !(theirs && (await contains(theirs, seen)));
     const head = !rewound && ours && (!theirs || (await contains(ours, theirs))) ? ours : (theirs ?? (await rev(MAIN)));
     const dropped = ours && ours !== seen && !(await contains(head, ours)) ? ours : null;
-    if (dropped) await git("update-ref", `refs/tasky/dropped/${branch}/${dropped}`, dropped);
+    if (dropped) await keep(branch, dropped);
     await git("update-ref", `refs/heads/${branch}`, head);
     if (theirs) await git("update-ref", last, theirs);
     else if (seen) await git("update-ref", "-d", last);
@@ -185,7 +196,9 @@ export function openRepoAt(url: string, { home = homedir(), dir, taskId }: Task)
     mkdirSync(files, { recursive: true, mode: 0o700 });
     // A folder or file Claude closed would stop git, and hide a .git from the next line.
     // -execdir: a path may be too long to be given whole.
-    await sandboxed("find", "find", [files, "(", "-type", "d", "!", "-perm", "-700", "-o", "-type", "f", "!", "-perm", "-600", ")", "-execdir", "chmod", "u+rwX", "{}", ";"]);
+    // Folders one by one, before find goes into them. Files many at a time: there can be thousands.
+    await sandboxed("find", "find", [files, "-type", "d", "!", "-perm", "-700", "-execdir", "chmod", "u+rwx", "{}", ";"]);
+    await sandboxed("find", "find", [files, "-type", "f", "!", "-perm", "-600", "-execdir", "chmod", "u+rw", "{}", "+"]);
     // Git would take a folder with a .git for a repository, and follow its config.
     // repo/'s own goes too: whatever is there now is neither followed nor kept.
     await sandboxed("find", "find", [files, "-depth", "(", "-name", ".git", "-o", "-path", "*/.git/*", ")", "-delete"]);
@@ -220,14 +233,23 @@ export function openRepoAt(url: string, { home = homedir(), dir, taskId }: Task)
     checkout,
 
     /**
-     * Puts the branch back to an earlier commit and leaves the files as they are,
-     * for a commit that must not be pushed.
+     * For a commit that must not be pushed: puts the branch back to `to`, by
+     * default to before the first `commit` that isn't pushed, and leaves the
+     * files as they are. Gives the head it took back, which is kept in
+     * refs/tasky/dropped/<branch>/, or null if the branch lost nothing.
      */
-    async undo(branch: string, to: string): Promise<void> {
+    async undo(branch: string, to?: string): Promise<string | null> {
       own(branch);
-      const commit = await rev(`${to}^{commit}`);
+      const note = readNote();
+      const target = to ?? (note?.branch === branch ? note.before : undefined);
+      if (!target) throw new GitError("Nothing to undo: there is no commit that isn't pushed");
+      const commit = await rev(`${target}^{commit}`);
+      const old = await find(`refs/heads/${branch}`);
+      const taken = old && !(await contains(commit, old)) ? old : null;
+      if (taken) await keep(branch, taken);
       await git("update-ref", `refs/heads/${branch}`, commit);
-      if (readNote()?.branch === branch) await git("update-ref", "--no-deref", "HEAD", commit);
+      if (note?.branch === branch) await git("update-ref", "--no-deref", "HEAD", commit);
+      return taken;
     },
 
     /**
@@ -287,13 +309,16 @@ export function openRepoAt(url: string, { home = homedir(), dir, taskId }: Task)
       const note = readNote();
       if (!note) throw new GitError("The files are not prepared");
       await openFiles();
-      // Git leaves such a path out and still ends well. It cuts the warning before the reason.
-      if (/^warning: (could not open directory|unable to access) /m.test((await onFiles("add", "--all")).err)) throw new GitError("git add failed: a path is too long to be committed");
+      // Git leaves a path it can't open out, and still ends well.
+      const left = (await onFiles("add", "--all")).err.match(/^warning: (could not open directory|unable to access) .*/m);
+      if (left) throw new GitError(`git add failed: a path was left out. ${left[0].slice(0, 500)}`);
       const tree = await text("write-tree");
       const head = await rev(`refs/heads/${note.branch}`);
       const taken = note.merge && !(await contains(head, note.merge)) ? [note.merge] : [];
       if (!taken.length && tree === (await rev(`${head}^{tree}`))) return head;
       const commit = await commitTree(tree, [head, ...taken], message, by(who));
+      // Written first, so that `undo` finds it after a kill.
+      writeNote({ ...note, before: note.before ?? head });
       await git("update-ref", `refs/heads/${note.branch}`, commit, head);
       // So that `git status` in Claude's shell starts from it.
       await git("update-ref", "--no-deref", "HEAD", commit);
@@ -309,21 +334,30 @@ export function openRepoAt(url: string, { home = homedir(), dir, taskId }: Task)
 
     /**
      * Pushes the branch, never over someone else's commits, and gives its head.
+     * GitHub takes it only while its branch is where the runner last saw it, and
+     * only forward from there, so nothing a person removed goes out again.
      * It looks at no content: every caller first checks all of `unpushed`, not
      * only the diff to main, and calls `undo` where something must not go out.
      */
     async push(branch: string, token: string): Promise<string> {
       own(branch);
       const commit = await rev(`refs/heads/${branch}`);
-      const done = await withToken(token, ["push", "--porcelain", "--no-recurse-submodules", url, `${commit}:refs/heads/${branch}`], [0, 1]);
+      const seen = await find(`refs/tasky/seen/${branch}`);
+      // The lease below would let git overwrite what was seen. This keeps it a fast-forward.
+      if (seen && !(await contains(commit, seen))) throw new PushRefused("git push was refused: the branch doesn't hold what GitHub had", true);
+      const lease = `--force-with-lease=refs/heads/${branch}:${seen ?? ""}`;
+      const done = await withToken(token, ["push", "--porcelain", "--no-recurse-submodules", lease, url, `${commit}:refs/heads/${branch}`], [0, 1]);
       if (done.code) {
         const why = done.out.toString().split("\n").find((line) => line.startsWith("!"))?.split("\t").pop() ?? "";
         // A newer branch or a rule won't change by itself. Anything else GitHub's side says is worth another try.
-        if (why.startsWith("[rejected]") || /declined|refusing|denied|protected|rule|too large|exceeds/i.test(why)) throw new PushRefused(`git push was refused: ${why}`);
+        const newer = why.startsWith("[rejected]");
+        if (newer || /declined|refusing|denied|protected|rule|too large|exceeds/i.test(why)) throw new PushRefused(`git push was refused: ${why}`, newer);
         throw new GitError(`git push failed: ${why}`);
       }
       await git("update-ref", `refs/remotes/origin/${branch}`, commit);
       await git("update-ref", `refs/tasky/seen/${branch}`, commit);
+      const note = readNote();
+      if (note?.branch === branch) writeNote({ ...note, before: undefined });
       return commit;
     },
 

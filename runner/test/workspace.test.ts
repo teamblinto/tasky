@@ -23,7 +23,8 @@ beforeEach(() => {
   mkdirSync(outside);
   writeFileSync(path.join(outside, "secret.txt"), "theirs");
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+// rm: a test can leave a path too long for rmSync.
+afterEach(() => (process.platform === "win32" ? rmSync(root, { recursive: true, force: true }) : void execFileSync("rm", ["-rf", root])));
 
 const file = (id: string, name: string) => ({ id, name, size: 3, type: "text/plain" });
 function fake(files: TaskForRun["files"], get: (id: string) => Uint8Array = (id) => Buffer.from(id)) {
@@ -347,12 +348,13 @@ describe("removeFolders", () => {
     expect(readdirSync(path.join(home, "git"))).toEqual([`${OTHER}.git`]);
   });
 
-  it("deletes a folder that was closed", async () => {
+  it("deletes a folder that was closed, however deep", async () => {
     const closed = path.join(folder(TASK), "repo/closed/inner");
     mkdirSync(closed, { recursive: true });
     writeFileSync(path.join(closed, "f"), "f");
     chmodSync(closed, 0);
     chmodSync(path.dirname(closed), 0o500);
+    execFileSync("sh", ["-c", `cd '${path.join(folder(TASK), "repo")}' && i=0 && while [ $i -lt 450 ]; do mkdir dddddddddd && cd -P dddddddddd || exit 1; i=$((i+1)); done && echo x > f && chmod 500 .`]);
     const log = vi.fn();
     await removeFolders([TASK], { home, isRunning: idle, log });
     expect(log).not.toHaveBeenCalled();
