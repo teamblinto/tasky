@@ -215,12 +215,14 @@ async function takeRun(tx: Tx, now: Date, repos: string[]): Promise<{ runId: str
   const listed = and(
     inArray(sql`lower(substr(p.repo_url, 20))`, repos),
     sql`p.repo_stopped is null`,
+    // Whoever it runs for is still the owner or a manager.
+    sql`exists (select 1 from memberships m where m.workspace_id = r.workspace_id and m.user_id = r.started_by and m.status = 'active' and m.role in ('owner', 'manager'))`,
     repos.length ? notInArray(sql`r.project_id`, await closedToRuns(tx)) : undefined,
     or(
       sql`g.repo_step is distinct from 'review'`,
       and(
         sql`not exists (select 1 from ai_runs o join workflow_stages og on og.project_id = o.project_id and og.status_id = o.status_id and og.repo_step = 'review'
-          where o.project_id = r.project_id and o.state = 'running' and o.id <> r.id)`,
+          where o.project_id = r.project_id and o.id <> r.id and (o.state = 'running' or (o.state = 'queued' and o.lease_token is not null)))`,
         notExists(tx.select({ id: t.id }).from(t).where(mergingIn(sql`p.repo_url`))),
       ),
     ),
@@ -314,7 +316,11 @@ async function retried(tx: Tx, run: Pick<typeof r.$inferSelect, "taskId" | "proj
     .where(and(eq(r.taskId, run.taskId), eq(r.projectId, run.projectId), eq(r.statusId, run.statusId), run.createdAt && lt(r.createdAt, run.createdAt), claimed ? isNotNull(r.startedAt) : undefined))
     .orderBy(desc(r.createdAt))
     .limit(1);
-  return last?.state === "failed" || last?.state === "canceled" ? last : null;
+  if (last?.state !== "failed" && last?.state !== "canceled") return null;
+  // Its session holds what that run read and knew: nothing for another repository, or for a first one.
+  const [now] = await tx.select({ repoUrl: p.repoUrl }).from(p).where(eq(p.projectId, run.projectId));
+  const was = (last.config as RunConfig | null)?.repo?.url;
+  return (was?.toLowerCase() ?? null) === (now?.repoUrl?.toLowerCase() ?? null) ? last : null;
 }
 
 /** What a retry goes on with. `usage.last` too: the session's cost so far isn't the new run's. */
@@ -460,17 +466,13 @@ export function filesOfTask({ workspaceId, taskId }: Pick<HeldRun, "workspaceId"
   const comments = db.select({ id: c.id }).from(c).where(live);
   const url = sql`'/api/files/' || ${f.id}`;
   const m = schema.memberships;
-  // In a project with a repository, nothing a guest attached.
-  const byGuest = db
-    .select({ id: t.id })
-    .from(t)
-    .innerJoin(p, and(eq(p.projectId, t.projectId), isNotNull(p.repoUrl)))
-    .innerJoin(m, and(eq(m.workspaceId, t.workspaceId), eq(m.userId, f.uploadedBy), eq(m.role, "guest")))
-    .where(eq(t.id, taskId));
+  // In a project with a repository only what Claude or a known member or above attached: a removed guest leaves no trace to refuse.
+  const repo = db.select({ id: t.id }).from(t).innerJoin(p, and(eq(p.projectId, t.projectId), isNotNull(p.repoUrl))).where(eq(t.id, taskId));
+  const member = db.select({ id: m.userId }).from(m).where(and(eq(m.workspaceId, workspaceId), eq(m.userId, f.uploadedBy), eq(m.status, "active"), ne(m.role, "guest")));
   return and(
     eq(f.workspaceId, workspaceId),
     isNull(f.deletedAt),
-    notExists(byGuest),
+    or(notExists(repo), isNotNull(f.runId), exists(member)),
     or(and(inArray(f.ownerType, ["task", "taskdesc"]), eq(f.ownerId, taskId)), and(eq(f.ownerType, "comment"), inArray(f.ownerId, comments))),
     or(
       // An attachment. A description's file is a picture in its text, whatever `inline` says.
@@ -516,8 +518,8 @@ export async function loadTaskForRun(runId: string): Promise<TaskForRun> {
     .from(c)
     .leftJoin(schema.user, eq(schema.user.id, c.authorId))
     .leftJoin(m, and(eq(m.workspaceId, c.workspaceId), eq(m.userId, c.authorId)))
-    // In a project with a repository, nothing a guest wrote (Claude's own comments have no author).
-    .where(and(eq(c.taskId, task.taskId), isNull(c.deletedAt), task.repoUrl ? or(isNull(m.role), ne(m.role, "guest")) : undefined))
+    // In a project with a repository only what Claude or a known member or above wrote, as for files.
+    .where(and(eq(c.taskId, task.taskId), isNull(c.deletedAt), task.repoUrl ? or(isNotNull(c.runId), and(eq(m.status, "active"), ne(m.role, "guest"))) : undefined))
     .orderBy(desc(c.createdAt), desc(c.seq))
     .limit(MAX_COMMENTS);
   const author = (x: (typeof comments)[number]) => {
@@ -661,6 +663,7 @@ export async function loadRun(ctx: MemberCtx, runId: string): Promise<RunView | 
   const [project] = await db.select({ statuses: schema.projects.statuses }).from(schema.projects).where(eq(schema.projects.id, run.projectId));
   const [request] = await db.select({ id: q.id, kind: q.kind, payload: q.payload }).from(q).where(and(eq(q.runId, run.id), eq(q.state, "pending")));
   const changes = await db.$count(q, and(eq(q.runId, run.id), eq(q.state, "changes")));
+  const [own] = request && !isManager(ctx.role) ? await db.select({ repoUrl: p.repoUrl }).from(p).where(eq(p.projectId, projectId)) : [];
   const files = result?.files.length
     ? await db
         .select({ id: schema.files.id, name: schema.files.name })
@@ -689,6 +692,7 @@ export async function loadRun(ctx: MemberCtx, runId: string): Promise<RunView | 
           kind: request.kind as NonNullable<RunView["request"]>["kind"],
           questions: (request.payload as { questions?: string[] }).questions ?? [],
           changesLeft: Math.max(0, MAX_CHANGES - changes),
+          ...(own?.repoUrl ? { managersOnly: true as const } : {}),
         }
       : null,
     ...(ctx.role === "guest"
@@ -1010,7 +1014,7 @@ const runStart = defineMutation({
       const repo = !!stage.repoUrl;
       if (repo && openToGuest(w.roles, w.data, task.projectId)) throw new HttpError(409, "guest_access");
       // In a project with a repository anyone else's start waits for a manager or the owner.
-      const state = repo && !isManager(ctx.role) ? "awaiting_start" : "queued";
+      const state = repo && !isManager(w.roles.get(ctx.userId)) ? "awaiting_start" : "queued";
       const old = await retried(tx, { taskId: task.id, projectId: task.projectId, statusId: task.status });
       const id = createId();
       const made = await tx
@@ -1077,6 +1081,13 @@ const runDecide = defineMutation({
       const [{ kind }] = await tx.select({ kind: q.kind }).from(q).where(eq(q.id, requestId));
       const state = DECIDED[kind]?.[decision];
       if (!state) throw new HttpError(400, "invalid");
+      const repo = !!(await aiStage(tx, task.projectId, task.status))?.repoUrl;
+      // In a project with a repository only the owner and managers set Claude to work. Anyone may stop it, or approve a result.
+      const works = kind === "start" ? decision === "approve" : decision === "changes" || decision === "answer";
+      if (repo && works) {
+        if (!isManager(w.roles.get(ctx.userId))) throw new HttpError(403, "forbidden");
+        if (openToGuest(w.roles, w.data, task.projectId)) throw new HttpError(409, "guest_access");
+      }
       // The time now, with the run held: events saved while this waited came before it, so they don't count as proof that Claude had the text.
       const decided = await tx
         .update(q)
@@ -1095,12 +1106,8 @@ const runDecide = defineMutation({
       };
       if (decision === "stop") return save("canceled", { finishedAt: now });
       if (kind === "start") {
-        if ((await aiStage(tx, task.projectId, task.status))?.repoUrl) {
-          if (!isManager(ctx.role)) throw new HttpError(403, "forbidden");
-          if (openToGuest(w.roles, w.data, task.projectId)) throw new HttpError(409, "guest_access");
-          // Whoever approves the start stands for the run from then on.
-          return save("queued", { startedBy: ctx.userId });
-        }
+        // Whoever approves the start stands for the run from then on.
+        if (repo) return save("queued", { startedBy: ctx.userId });
         // Someone has to stand for the run: a guest can't, nor who left since.
         const stays = starterMayContinue(w.roles, w.data, { startedBy: run.startedBy, projectId: task.projectId });
         return save("queued", stays ? {} : { startedBy: ctx.userId });
@@ -1113,7 +1120,9 @@ const runDecide = defineMutation({
       // From here the run may use its limits once more: a person asked for the work.
       const usage = usageOf(run);
       // Without its token the old runner can't touch the run again.
-      return save("queued", { usage: { ...usage, since: { ...NOTHING_SINCE, usd: usage.total.usd } }, attempt: 0, nextAt: now, leaseToken: null, leaseUntil: null, waitReason: null });
+      // A starter who is no manager any more would leave it in the queue for good: whoever sends it on stands for it.
+      const stands = repo && !isManager(w.roles.get(run.startedBy ?? "")) ? { startedBy: ctx.userId } : {};
+      return save("queued", { ...stands, usage: { ...usage, since: { ...NOTHING_SINCE, usd: usage.total.usd } }, attempt: 0, nextAt: now, leaseToken: null, leaseUntil: null, waitReason: null });
     }),
 });
 

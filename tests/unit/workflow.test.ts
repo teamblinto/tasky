@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { RUN_STATES, type UsageReport } from "../../lib/runner.ts";
 import { applyTemplate, BUILTIN_TEMPLATES } from "../../lib/statusEditor.ts";
 import { DEFAULT_STATUSES, normalizeStatusList } from "../../lib/tasks.ts";
-import { ACTIVE_STATES, addUsage, defaultStages, nextStage, repoName, WORKFLOW_SCHEMAS, type StageMode, type WorkflowStage } from "../../lib/workflow.ts";
+import { ACTIVE_STATES, addUsage, defaultStages, nextStage, repoName, validRepoStages, WORKFLOW_SCHEMAS, type StageMode, type WorkflowStage } from "../../lib/workflow.ts";
 import type { Snapshot } from "@/server/snapshot";
 import { ProjectSettings, StageLine } from "@/ui/places/StageSettings";
 import { loadWorkflow, openStatusEditor, sedDirty, statusEditorValues } from "@/ui/places/statusEditorValues";
@@ -153,6 +153,18 @@ describe("workflow.save", () => {
 it("counts the first five run states as active", () => {
   expect(ACTIVE_STATES).toEqual(["awaiting_start", "queued", "running", "awaiting_input", "awaiting_approval"]);
   expect(RUN_STATES.slice(5)).toEqual(["succeeded", "failed", "canceled"]);
+});
+
+describe("validRepoStages", () => {
+  const ids = (...x: string[]) => x.map((id) => ({ id }));
+  const stage = (statusId: string, repoStep: "code" | "review" | null = null, mode: StageMode = "ai") => ({ statusId, mode, repoStep });
+  const stages = [stage("progress", "code"), stage("review", "review"), stage("blocked", null, "off_path")];
+
+  it("refuses a list that lost the review stage or has a status between it and Complete", () => {
+    expect(validRepoStages(ids("todo", "progress", "review", "blocked", "done"), stages)).toBe(true);
+    expect(validRepoStages(ids("todo", "progress", "blocked", "done"), [stages[0], stages[2]])).toBe(false);
+    expect(validRepoStages(ids("todo", "progress", "review", "blocked", "qa", "done"), stages)).toBe(false);
+  });
 });
 
 // The status editor's workflow part (ui/places/statusEditorValues.ts).
@@ -336,6 +348,43 @@ describe("status editor: workflow", () => {
     expect(line("In Review")).not.toContain("Turn off approval after");
     e.v().wf!.setProject({ repoUrl: null });
     expect(line("In Progress")).not.toContain("Turn off approval after");
+  });
+
+  it("says before Save that a changed address or repository step cancels Claude's work", async () => {
+    const SAID = "Claude's work in this stage will be cancelled.";
+    const tasks = { t: { id: "t", projectId: "a", status: "progress", run: { state: "running" } } };
+    const changes: [string, boolean, (e: ReturnType<typeof editor>) => void][] = [
+      ["nothing", false, () => {}],
+      ["the address in other letters", false, (e) => e.v().wf!.setProject({ repoUrl: "https://github.com/Acme/Site" })],
+      ["another address", true, (e) => e.v().wf!.setProject({ repoUrl: "https://github.com/acme/other" })],
+      ["no repository", true, (e) => e.v().wf!.setProject({ repoUrl: null })],
+      ["another step", true, (e) => row(e.v(), "In Progress").stage!.set({ repoStep: null })],
+      ["another stage's step", false, (e) => row(e.v(), "In Review").stage!.set({ repoStep: null })],
+    ];
+    for (const [name, said, change] of changes) {
+      const e = editor({ own: [...DEFAULT_STATUSES], saved: { a: withRepo }, tasks });
+      await e.open();
+      change(e);
+      expect(e.v().movedNote.includes(SAID), name).toBe(said);
+    }
+  });
+
+  it("drops the repository step of a stage that isn't Claude's, whose field is hidden", async () => {
+    const e = editor({ own: [...DEFAULT_STATUSES], saved: { a: withRepo } });
+    await e.open();
+    row(e.v(), "In Progress").stage!.set({ mode: "manual" });
+    expect(row(e.v(), "In Progress").stage!.value.repoStep).toBeNull();
+    await e.v().save();
+    const body = e.sent.at(-1)!.body as { stages: { statusId: string; repoStep: string | null }[] };
+    expect(body.stages.find((s) => s.statusId === "progress")!.repoStep).toBeNull();
+  });
+
+  it("says where to look when the address is taken", async () => {
+    const e = editor({ own: [...DEFAULT_STATUSES], saved: { a: withRepo } });
+    await e.open();
+    vi.stubGlobal("fetch", async () => Response.json({ error: "repo_in_use" }, { status: 409 }));
+    await e.v().save();
+    expect(e.v().wf!.error).toContain("in the trash or in another workspace");
   });
 
   it("without a runner, a stage can't be set to AI, and says why", () => {

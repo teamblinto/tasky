@@ -7,7 +7,7 @@ import { createId } from "../lib/ids.ts";
 import { validStatusList } from "../lib/taskMutations.ts";
 import { normalizeStatusList, type Status } from "../lib/tasks.ts";
 import type { RepoStep } from "../lib/runner.ts";
-import { nextStage, repoName, WORKFLOW_SCHEMAS, type StageMode, type Workflow, type WorkflowStage } from "../lib/workflow.ts";
+import { repoName, validRepoStages, WORKFLOW_SCHEMAS, type StageMode, type Workflow, type WorkflowStage } from "../lib/workflow.ts";
 import { defineMutation, type Tx } from "./mutation.ts";
 import { canPlace, HttpError } from "./policy.ts";
 import { runnerConfigured } from "./runnerConfig.ts";
@@ -25,16 +25,6 @@ export async function loadWorkflow(db: Pick<Tx, "select">, projectId: string): P
     stages: stages.map((s) => ({ statusId: s.statusId, mode: s.mode as StageMode, instruction: s.instruction, approveBefore: s.approveBefore, approveAfter: s.approveAfter, model: s.model, limits: s.limits as WorkflowStage["limits"], ...(s.repoStep && { repoStep: s.repoStep as RepoStep }) })),
     ...(w.repoStopped !== null && { repoStopped: w.repoStopped }),
   };
-}
-
-/** One code stage, one review stage after it, Complete next, and Blocked off the path. */
-function validRepoStages(list: readonly Status[], stages: readonly WorkflowStage[]): boolean {
-  const modes = Object.fromEntries(stages.map((s) => [s.statusId, s.mode]));
-  const [code, ...moreCode] = stages.filter((s) => s.repoStep === "code");
-  const [review, ...moreReview] = stages.filter((s) => s.repoStep === "review");
-  if (!code || !review || moreCode.length || moreReview.length || code.mode !== "ai" || review.mode !== "ai" || modes.blocked !== "off_path") return false;
-  const at = (id: string) => list.findIndex((s) => s.id === id);
-  return at(code.statusId) < at(review.statusId) && nextStage(list, modes, review.statusId) === "done";
 }
 
 /**

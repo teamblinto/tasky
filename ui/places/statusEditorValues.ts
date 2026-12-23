@@ -52,15 +52,17 @@ const NEW_PROJECT: Workflow["project"] = { instruction: "", model: null, dailyRu
 function stageOf(stages: Record<string, WorkflowStage>, statusId: string): WorkflowStage {
   const x = stages[statusId];
   const { turns, minutes, usd } = x?.limits ?? {};
+  const mode = isLockedStatus(statusId) ? "manual" : (x?.mode ?? "manual");
   return {
     statusId,
-    mode: isLockedStatus(statusId) ? "manual" : (x?.mode ?? "manual"),
+    mode,
     instruction: x?.instruction ?? "",
     approveBefore: x?.approveBefore ?? false,
     approveAfter: x?.approveAfter ?? false,
     model: x?.model ?? null,
     limits: { turns, minutes, usd },
-    repoStep: x?.repoStep ?? null,
+    // Only Claude's stages have the field: a hidden step would refuse the save without showing why.
+    repoStep: mode === "ai" ? (x?.repoStep ?? null) : null,
   };
 }
 
@@ -140,7 +142,7 @@ const SAVE_ERRORS: Record<string, string> = {
   invalid: "Couldn't save: check that the limits and runs per day are within range.",
   too_large: "Couldn't save: the instructions are too long together. Shorten some of them.",
   guest_access: "A guest can open this project. Remove their access before using a repository.",
-  repo_in_use: "Another project already uses this repository.",
+  repo_in_use: "Another project already uses this repository. It may be in the trash or in another workspace.",
   repo_merging: "A change is being merged. Wait until it is live before changing the repository.",
   repo_stages: "A repository needs one stage that changes code, a review stage after it, Complete right after that, and Blocked off the path.",
   network: "Couldn't reach the server. Press Apply changes again: that is safe even if the first try got through.",
@@ -224,9 +226,16 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
   // Tasks Apply would send back to To Do: their status isn't in the new list.
   const after = sedDirty(at) ? TASK_APPLY["statuses.set"](s, setArgs(at)).tasks : s.tasks;
   const moved = Object.values(s.tasks).filter((t) => after[t.id].status !== t.status).length;
-  // workflow.save cancels the project's runs in every status that isn't an AI stage.
+  // workflow.save cancels the project's runs in every status that isn't an AI stage, all of them
+  // when the repository changes, and a status's runs when its repository step does.
+  const before = (JSON.parse(at.base) as [boolean, Status[], null | [boolean, Workflow["project"], WorkflowStage[]]])[2];
+  const address = (url: string | null) => url?.trim().toLowerCase() || null;
+  const changed = (wf: SedWorkflow, statusId: string) =>
+    !!before &&
+    (address(before[1].repoUrl) !== address(wf.project.repoUrl) ||
+      (before[2].find((x) => x.statusId === statusId)?.repoStep ?? null) !== (address(wf.project.repoUrl) ? stageOf(wf.stages, statusId).repoStep : null));
   const stops = (t: Snapshot["tasks"][string]) =>
-    savesWorkflow(at.wf) && t.projectId === place.id && !(at.wf.enabled && stageOf(at.wf.stages, t.status).mode === "ai");
+    savesWorkflow(at.wf) && t.projectId === place.id && (!(at.wf.enabled && stageOf(at.wf.stages, t.status).mode === "ai") || changed(at.wf, t.status));
   const cancels = Object.values(s.tasks).some((t) => isActiveRun(t.run) && (after[t.id].status !== t.status || stops(t)));
   const saveTemplate = () => {
     const cur = act.getUi().sed;

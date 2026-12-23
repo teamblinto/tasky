@@ -63,7 +63,7 @@ export type RunView = {
   result: { summary: string; files: { id: string; name: string }[] } | null;
   error: { code: string; message: string } | null;
   /** The one that waits for a person. */
-  request: { id: string; kind: "start" | "result" | "input" | "tool"; questions: string[]; changesLeft: number } | null;
+  request: { id: string; kind: "start" | "result" | "input" | "tool"; questions: string[]; changesLeft: number; managersOnly?: true } | null;
   // Left out for guests. `model` and `instruction` (the stage's) are missing until the first claim
   // too, and `instruction` once the task is in another project.
   usage?: RunUsage["total"];
@@ -168,6 +168,16 @@ export function nextStage(list: readonly { id: string }[], modes: Record<string,
   const at = list.findIndex((s) => s.id === from);
   if (at < 0 || from === "done" || modes[from] === "off_path") return null;
   return list.slice(at + 1).find((s) => modes[s.id] !== "off_path")?.id ?? null;
+}
+
+/** A repository's layout: one code stage, one review stage after it, Complete next, and Blocked off the path. */
+export function validRepoStages(list: readonly { id: string }[], stages: readonly Pick<WorkflowStage, "statusId" | "mode" | "repoStep">[]): boolean {
+  const modes = Object.fromEntries(stages.map((s) => [s.statusId, s.mode]));
+  const [code, ...moreCode] = stages.filter((s) => s.repoStep === "code");
+  const [review, ...moreReview] = stages.filter((s) => s.repoStep === "review");
+  if (!code || !review || moreCode.length || moreReview.length || code.mode !== "ai" || review.mode !== "ai" || modes.blocked !== "off_path") return false;
+  const at = (id: string) => list.findIndex((s) => s.id === id);
+  return at(code.statusId) >= 0 && at(code.statusId) < at(review.statusId) && nextStage(list, modes, review.statusId) === "done";
 }
 
 /**

@@ -194,6 +194,7 @@ export function RunPanel({ v }: { v: RunPanelVals }) {
           key={run.request.id}
           kind={offers.decide}
           changesLeft={run.request.changesLeft}
+          managersOnly={run.request.managersOnly}
           busy={busy}
           text={draft?.requestId === run.request.id ? draft.text : ""}
           onText={(text) => setDraft({ requestId: run.request!.id, runId: run.id, text })}
@@ -287,13 +288,16 @@ function Result({ result }: { result: NonNullable<RunView["result"]> }) {
 }
 
 /** What a run waits for. Text goes to Claude only as changes or an answer, so only those have a field. */
-function Decision({ kind, changesLeft, busy, text, onText, decide }: { kind: "start" | "result" | "input"; changesLeft: number; busy: boolean; text: string; onText: (text: string) => void; decide: (decision: Decision, text: string) => void }) {
+export function Decision({ kind, changesLeft, managersOnly, busy, text, onText, decide }: { kind: "start" | "result" | "input"; changesLeft: number; managersOnly?: boolean; busy: boolean; text: string; onText: (text: string) => void; decide: (decision: Decision, text: string) => void }) {
   const roundsId = useId();
   const rounds = kind === "result";
   const noRounds = rounds && changesLeft === 0;
   return (
     <div className="flex flex-col [gap:8px]">
-      {kind !== "start" && (
+      {managersOnly && <p className={MUTED}>Only the owner or a manager can {kind === "start" ? "approve this start" : kind === "input" ? "answer" : "ask for changes"} here.</p>}
+      {/* What was typed before stays, to copy. */}
+      {managersOnly && !!text && <textarea readOnly aria-label="What you typed" value={text} rows={3} className={FIELD} />}
+      {kind !== "start" && !managersOnly && (
         <div className="flex flex-col [gap:4px] text-[13px]">
           <label className="flex flex-col [gap:4px] font-medium text-[#374151]">
             {rounds ? "Changes" : "Your answer"}
@@ -307,7 +311,7 @@ function Decision({ kind, changesLeft, busy, text, onText, decide }: { kind: "st
         </div>
       )}
       <div className="zt-run-actions">
-        {kind === "input" ? (
+        {managersOnly && kind !== "result" ? null : kind === "input" ? (
           <button type="button" className={PRIMARY} disabled={busy || !text.trim()} onClick={() => decide("answer", text)}>
             Answer
           </button>
@@ -316,7 +320,7 @@ function Decision({ kind, changesLeft, busy, text, onText, decide }: { kind: "st
             Approve
           </button>
         )}
-        {rounds && (
+        {rounds && !managersOnly && (
           <button type="button" className={PLAIN} disabled={busy || noRounds || !text.trim()} onClick={() => decide("changes", text)}>
             Request changes
           </button>
