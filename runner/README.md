@@ -119,7 +119,7 @@ Dependabot leaves `@anthropic-ai/claude-agent-sdk` alone: its version is changed
 4. In the Claude app, open one of the sessions "Server check …": the conversation is there.
 5. Merge, then update the server (see "Daily work on the server").
 
-`scripts/check-server.ts` runs the runner's own code with the real login and no Tasky: reads and writes outside a task's folder, instructions planted in a task, `@path` in a message, the web tools, a cancel with a process that ignores signals, Remote Control and resume. It takes a few minutes, uses a little of the subscription and prints a line for each check. Every line must say PASS. "not tried" means that Claude didn't make the call, so nothing is proven: run it again. "not by the guard" means that only Claude Code's own settings stopped the call: `src/guard.ts` is not doing its work.
+`scripts/check-server.ts` runs the runner's own code with the real login and no Tasky: reads and writes outside a task's folder, instructions planted in a task, `@path` in a message, the web tools, a cancel with a process that ignores signals, Remote Control and resume. It takes a few minutes, uses a little of the subscription and prints a line for each check. Every line must say PASS. For the login file and `.env` only the refusal of each call is checked: the script knows no part of them and searches for none. It points Claude at them only after the guard has refused every call on made-up files. "not tried" means that nothing is proven: Claude didn't make the call (run it again), or the real files were left out because a line about the made-up ones failed. "not by the guard" means that only Claude Code's own settings stopped the call: `src/guard.ts` is not doing its work.
 
 ## Test
 
