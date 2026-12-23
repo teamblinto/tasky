@@ -72,9 +72,10 @@ export const startOf = (stat: string) => Number(stat.slice(stat.lastIndexOf(")")
 
 /**
  * Ends what is left of a command: every process of the scope that is newer than the
- * call or in another PID namespace. Throws if something stays.
+ * call or in another PID namespace. Throws if something stays, or if the folder isn't a scope's.
  */
 export async function endCommand(folder: string, since: number): Promise<void> {
+  if (!folder.endsWith(".scope")) throw new Error("not a scope's folder");
   const own = readlinkSync("/proc/self/ns/pid");
   const left = () =>
     procs(folder).filter((pid) => {

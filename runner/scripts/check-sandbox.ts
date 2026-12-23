@@ -133,7 +133,12 @@ type Session = {
 };
 type More = { resume?: string; env?: Record<string, string>; path?: string; memoryMax?: string };
 
-const cgroup = (scope: string) => path.join("/sys/fs/cgroup", systemctl("show", `${scope}.scope`, "--property=ControlGroup", "--value").trim());
+/** The scope's own folder. Throws if the scope is gone: systemd then names none, and joined that is every process of the machine. */
+const cgroup = (scope: string) => {
+  const group = systemctl("show", `${scope}.scope`, "--property=ControlGroup", "--value").trim();
+  if (!group.endsWith(`/${scope}.scope`)) throw new Error("the scope is gone");
+  return path.join("/sys/fs/cgroup", group);
+};
 /** Host processes whose command line has `text`. Their own command lines, so nothing secret. */
 const running = (pids: number[], text: string) =>
   pids.filter((pid) => {

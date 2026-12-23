@@ -139,7 +139,8 @@ it("reads a process's start behind any program name", () => {
 });
 
 it.skipIf(process.platform !== "linux")("ends what is newer than the command, and nothing older", async () => {
-  const folder = mkdtempSync(path.join(tmpdir(), "tasky-cgroup-"));
+  const dir = mkdtempSync(path.join(tmpdir(), "tasky-cgroup-"));
+  const folder = path.join(dir, "x.scope");
   const start = () => spawn("sleep", ["60"], { stdio: "ignore" });
   const older = start();
   await sleep(50);
@@ -147,17 +148,20 @@ it.skipIf(process.platform !== "linux")("ends what is newer than the command, an
   const newer = start();
   try {
     // Such a folder has a file with the numbers of its processes, and more folders.
-    mkdirSync(path.join(folder, "sub"));
+    mkdirSync(path.join(folder, "sub"), { recursive: true });
     writeFileSync(path.join(folder, "cgroup.procs"), `${older.pid}\n`);
     writeFileSync(path.join(folder, "sub", "cgroup.procs"), `${newer.pid}\n`);
     const gone = once(newer, "exit");
     await endCommand(folder, since);
     expect((await gone)[1]).toBe("SIGKILL");
     expect(older.exitCode ?? older.signalCode).toBeNull();
+    // The machine's own folder: what a scope that is gone would give.
+    await expect(endCommand(dir, 0)).rejects.toThrow("not a scope's folder");
+    expect(older.exitCode ?? older.signalCode).toBeNull();
   } finally {
     older.kill("SIGKILL");
     newer.kill("SIGKILL");
-    rmSync(folder, { recursive: true });
+    rmSync(dir, { recursive: true });
   }
 });
 
