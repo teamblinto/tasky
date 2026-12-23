@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { claimBody, eventsBody, finishBody, type FinishBody, type RunEvent } from "../../lib/runner.ts";
+import { claimBody, eventsBody, finishBody, repoReport, type FinishBody, type RunEvent } from "../../lib/runner.ts";
 import { BadToken, createTasky, LeaseLost, RunCanceled, TaskyError, Unreachable, type Tasky } from "../src/tasky.ts";
 import { fakeTasky, type Answer, type Call } from "./fake-tasky.ts";
 
@@ -82,6 +82,15 @@ describe("calls", () => {
     expect(new URL(put.url, t.url).searchParams.get("name")).toBe("a b&c.txt");
     expect(put.headers["content-length"]).toBe("2");
     expect([...put.body]).toEqual([7, 8]);
+  });
+
+  it("reports a change without a lease, and again until Tasky answers", async () => {
+    let asked = 0;
+    const t = await serving(() => (asked++ ? { json: { answer: "taken" } } : { status: 503, json: {} }));
+    const body = { taskId: "task123456", runId: RUN, number: 7, state: "open" as const, url: "https://github.com/acme/app/pull/7", n: 1, commit: "a".repeat(40) };
+    await expect(t.tasky.report(body)).resolves.toEqual({ answer: "taken" });
+    expect(t.calls.map((c) => [c.method, c.url, c.headers["x-lease-token"]])).toEqual(Array(2).fill(["POST", "/api/runner/repo", undefined]));
+    expect(repoReport.parse(json(t.calls[1]))).toEqual(body);
   });
 
   it("takes a file that is already saved as saved", async () => {

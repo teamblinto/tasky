@@ -5,6 +5,7 @@ import path from "node:path";
 import type { ClaimBody, RunJob } from "../../lib/runner.ts";
 import pkg from "../package.json" with { type: "json" };
 import { loadConfig, type Config } from "./config.ts";
+import { createGitHub } from "./github.ts";
 import { createMeter, type Meter, type readLogin } from "./limits.ts";
 import { createRedactor } from "./redact.ts";
 import { createRuns, type RunDeps } from "./run.ts";
@@ -30,9 +31,9 @@ const MAX_HOLD = 120_000;
 /** The service must be down within 50 s of SIGTERM. */
 const HARD_STOP = 45_000;
 
-/** `unheard`: no new run while it is true (`createRuns`). `meter`: the login and the usage that each claim reports. */
-export async function serve(o: { tasky: Tasky; maxRuns: number; execute: Execute; folders: Folders; unheard?: () => boolean; meter?: Pick<Meter, "login" | "usage">; stop: AbortSignal; log: (line: string) => void }): Promise<void> {
-  const { tasky, maxRuns, execute, folders, unheard = () => false, meter, stop, log } = o;
+/** `unheard`: no new run while it is true (`createRuns`). `meter`: the login and the usage that each claim reports. `repos`: without it Tasky gives no run with a repository. */
+export async function serve(o: { tasky: Tasky; maxRuns: number; repos?: string[]; execute: Execute; folders: Folders; unheard?: () => boolean; meter?: Pick<Meter, "login" | "usage">; stop: AbortSignal; log: (line: string) => void }): Promise<void> {
+  const { tasky, maxRuns, repos, execute, folders, unheard = () => false, meter, stop, log } = o;
   const running = new Set<Promise<void>>();
   /** Since when Tasky answers claims though a run is still unheard. */
   let heldSince: number | undefined;
@@ -46,7 +47,7 @@ export async function serve(o: { tasky: Tasky; maxRuns: number; execute: Execute
     const login = meter ? await meter.login() : { ok: true, endsAt: null };
     // The check can take a moment.
     if (stop.aborted) break;
-    const body: ClaimBody = { version: pkg.version, want: places(), login, usage: meter?.usage() ?? null };
+    const body: ClaimBody = { version: pkg.version, want: places(), login, usage: meter?.usage() ?? null, ...(repos && { repos }) };
     // A claim is tried until it works, and what it asks for may be out of date by then.
     const quit = new AbortController();
     const watch = setInterval(() => {
@@ -141,9 +142,11 @@ export async function start(config: Config, o: { stop: AbortSignal; log: (line: 
   };
 
   const meter = createMeter({ log, readLogin: o.readLogin });
+  const redactor = createRedactor({ token: config.token, secrets: config.github && [config.github.keyPem], log });
   const runs = createRuns({
     meter,
-    redactor: createRedactor({ token: config.token, secrets: config.github && [config.github.keyPem], log }),
+    redactor,
+    repository: config.github && { github: createGitHub({ settings: config.github, redactor }), repos: config.github.repos },
     webDomains: config.webDomains,
     limits: { memoryMax: config.runMemoryMax, slice },
     spool: createSpool({ dir: spool, log }),
@@ -157,6 +160,7 @@ export async function start(config: Config, o: { stop: AbortSignal; log: (line: 
   await serve({
     tasky: { ...tasky, claim: (body, signal) => tasky.claim(body, signal).then(answered) },
     maxRuns: config.maxRuns,
+    repos: config.github?.repos,
     execute: runs.execute,
     folders: { list: () => taskFolders({ home, log }), remove: (ids) => removeFolders(ids, { home, isRunning: runs.isRunning, log }) },
     unheard: runs.unheard,

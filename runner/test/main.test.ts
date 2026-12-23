@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
+import { generateKeyPairSync } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -47,6 +48,21 @@ describe("serve", () => {
     expect(bodies.map((b) => [b.login.ok, b.usage])).toEqual([[false, usage], [true, usage]]);
     stop.abort();
     await done;
+  });
+
+  it("names its repositories in a claim only if it has some to work on", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const f = fake(() => idle);
+    const without = start(f.tasky, async () => {});
+    const stop = new AbortController();
+    const done = serve({ tasky: f.tasky, maxRuns: 1, repos: ["acme/app"], execute: async () => {}, folders: none, stop: stop.signal, log: () => {} });
+    await vi.advanceTimersByTimeAsync(0);
+    without.stop.abort();
+    stop.abort();
+    await Promise.all([without.done, done]);
+    const [a, b] = f.claim.mock.calls.map(([body]) => body);
+    expect(a).not.toHaveProperty("repos");
+    expect(b.repos).toEqual(["acme/app"]);
   });
 
   it("tells which tasks have a folder at the start and every hour, and removes the ones that may go", async () => {
@@ -325,6 +341,20 @@ describe("the program", { timeout: 30_000 }, () => {
     }
   });
 
+  it("tells Tasky its repositories once it has the App's settings", async () => {
+    const key = path.join(home, "app.pem");
+    writeFileSync(key, generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }), { mode: 0o600 });
+    const t = await fakeTasky(() => ({ json: idle }));
+    const p = program({ TASKY_URL: t.url, RUNNER_TOKEN: TOKEN, GITHUB_APP_ID: "1", GITHUB_APP_KEY_FILE: key, REPO_ALLOWLIST: "Acme/App", REPO_APPROVERS: "someone:1" });
+    try {
+      await vi.waitFor(() => expect(t.calls.length).toBeGreaterThan(0), { timeout: 10_000 });
+      expect(claimBody.parse(JSON.parse(t.calls[0].body.toString())).repos).toEqual(["acme/app"]);
+    } finally {
+      p.child.kill("SIGKILL");
+      await t.close();
+    }
+  });
+
   it("carries out a run, and removes a folder that may go", async () => {
     mkdirSync(path.join(home, "projects/project123/tasks/oldtask123"), { recursive: true });
     const claimed = { id: "run1234567", lease: "lease", attempt: 1, nextSeq: 1, projectId: "project123", taskId: "task123456", sessionId: null, config: { limits: { turns: 1, minutes: 1, usd: 1 } }, used: { turns: 1, seconds: 0, usd: 0 }, next: { kind: "start", text: "" } };
@@ -339,6 +369,7 @@ describe("the program", { timeout: 30_000 }, () => {
     try {
       await vi.waitFor(() => expect(t.calls.some((c) => c.url.endsWith("/runs/run1234567/finish"))).toBe(true), 10_000);
       expect(JSON.parse(t.calls[0].body.toString()).folders).toEqual(["oldtask123"]);
+      expect(JSON.parse(t.calls[0].body.toString())).not.toHaveProperty("repos");
       expect(JSON.parse(t.calls.find((c) => c.url.endsWith("/finish"))!.body.toString())).toMatchObject({ outcome: "failed", code: "turn_limit" });
       await vi.waitFor(() => expect(existsSync(path.join(home, "projects/project123/tasks/oldtask123"))).toBe(false));
     } finally {

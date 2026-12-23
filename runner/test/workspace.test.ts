@@ -6,11 +6,11 @@ import { open } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunJob, TaskForRun } from "../../lib/runner.ts";
 import { LeaseLost, TaskyError, Unreachable, type Tasky } from "../src/tasky.ts";
-import { fetchInput, missingInputs, prepareFolder, readOutput, Refused, removeFolders, taskFolders } from "../src/workspace.ts";
+import { fetchInput, missingInputs, prepareFolder, readOutput, Refused, removeFolders, taskFolders, writeOutput } from "../src/workspace.ts";
 
 const PROJECT = "proj123456";
 const TASK = "task123456";
-const JOB = { id: "run1234567", lease: "lease-one", projectId: PROJECT, taskId: TASK } as RunJob;
+const JOB = { id: "run1234567", lease: "lease-one", projectId: PROJECT, taskId: TASK, config: {} } as RunJob;
 
 let root: string;
 let home: string;
@@ -40,6 +40,12 @@ describe("prepareFolder", () => {
     const dir = await prepare();
     expect(dir).toBe(path.join(home, "projects", PROJECT, "tasks", TASK));
     for (const p of [dir, path.join(dir, "inputs"), path.join(dir, "outputs"), path.dirname(dir), path.dirname(path.dirname(dir))]) expect(mode(p)).toBe("700");
+  });
+
+  it("makes tmp/ too for a run with a repository", async () => {
+    expect(existsSync(path.join(await prepare(), "tmp"))).toBe(false);
+    const dir = await prepare([], { ...JOB, config: { repo: { url: "https://github.com/acme/app", step: "code" } } } as RunJob);
+    expect(mode(path.join(dir, "tmp"))).toBe("700");
   });
 
   it("gives the folder's real path when the home is a link", async () => {
@@ -184,6 +190,18 @@ describe("fetchInput", () => {
     mkdirSync(path.join(dir, "inputs/aaaaaaaaaa-a.txt"));
     await expect(fetchInput(dir, file("aaaaaaaaaa", "a.txt"), async () => Buffer.from("new"))).rejects.toThrow();
     expect(readdirSync(path.join(dir, "inputs"))).toEqual(["aaaaaaaaaa-a.txt"]);
+  });
+});
+
+describe("writeOutput", () => {
+  it("replaces a link instead of following it", async () => {
+    const dir = await prepare();
+    symlinkSync(path.join(outside, "secret.txt"), path.join(dir, "outputs/change.patch"));
+    await writeOutput(dir, "change.patch", Buffer.from("the patch"));
+    expect(lstatSync(path.join(dir, "outputs/change.patch")).isFile()).toBe(true);
+    expect(readFileSync(path.join(dir, "outputs/change.patch"), "utf8")).toBe("the patch");
+    expect(readFileSync(path.join(outside, "secret.txt"), "utf8")).toBe("theirs");
+    expect(readdirSync(path.join(dir, "outputs"))).toEqual(["change.patch"]);
   });
 });
 

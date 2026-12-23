@@ -99,7 +99,7 @@ export async function prepareFolder(job: RunJob, tasky: Tasky, o: { home?: strin
     if (sessionName(path.join(dir, REPO_FOLDER)).length > MAX_SESSION_NAME) throw new Error("The path of the home folder is too long");
     // The first may be there for something else too: its mode stays.
     steps.forEach((_, n) => makeFolder(n ? 0o700 : null, home, ...steps.slice(0, n + 1)));
-    for (const name of ["inputs", "outputs"]) makeFolder(0o700, dir, name);
+    for (const name of ["inputs", "outputs", ...(job.config.repo ? ["tmp"] : [])]) makeFolder(0o700, dir, name);
 
     const { files } = o.task ?? (await tasky.getTask(job.id, job.lease, o.signal));
     const wanted = new Set(files.map(inputName));
@@ -176,19 +176,32 @@ export async function fetchInput(dir: string, file: { id: string; name: string; 
     if (isInput(inputs, name)) return name;
     const used = readdirSync(inputs.at(".")).reduce((sum, n) => sum + (lstatSync(inputs.at(n), { throwIfNoEntry: false })?.size ?? 0), 0);
     if (used + file.size > MAX_INPUTS) throw new Refused("This file was not downloaded: the files in inputs/ may take 1 GB together. Say in your summary that you did not see it.");
-    const data = await get();
-    // Whole or not at all. The rename replaces a link instead of following it.
-    const part = inputs.at(PART + randomBytes(8).toString("hex"));
-    try {
-      await writeFile(part, data, { flag: "wx", mode: 0o600 });
-      await rename(part, inputs.at(name));
-    } catch (error) {
-      await rm(part, { force: true });
-      throw error;
-    }
+    await putFile(inputs, name, await get());
     return name;
   } finally {
     inputs.close();
+  }
+}
+
+/** Puts a file of the runner's own into outputs/, whatever has its name there. */
+export async function writeOutput(dir: string, name: string, data: Uint8Array): Promise<void> {
+  const outputs = openFolder(dir, "outputs");
+  try {
+    await putFile(outputs, name, data);
+  } finally {
+    outputs.close();
+  }
+}
+
+/** Whole or not at all. The rename replaces a link instead of following it. */
+async function putFile(folder: Folder, name: string, data: Uint8Array): Promise<void> {
+  const part = folder.at(PART + randomBytes(8).toString("hex"));
+  try {
+    await writeFile(part, data, { flag: "wx", mode: 0o600 });
+    await rename(part, folder.at(name));
+  } catch (error) {
+    await rm(part, { force: true });
+    throw error;
   }
 }
 

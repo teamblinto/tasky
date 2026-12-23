@@ -1,0 +1,301 @@
+// A run's part of the task's change (docs/ai-workflow-phase3-plan.md §2 and §4):
+// what the runner does in the repository before Claude starts and after it is
+// done. Claude only edits files; the commit, the push and the pull request are
+// made here. A run can be killed after any step and comes back as the same run,
+// so each step first asks what is there.
+import type { RepoReport, RunJob, TaskChange, TaskForRun } from "../../lib/runner.ts";
+import { clean, cleanTitle, GitHubError, type GitHub, type Pull } from "./github.ts";
+import type { Redactor } from "./redact.ts";
+import { GitError, openRepo, PushRefused, type Repo, type Who } from "./repo.ts";
+import { fail, stoppedOutcome, type Outcome } from "./result.ts";
+import { sleep, TaskyError, type Tasky } from "./tasky.ts";
+import { limited, writeOutput } from "./workspace.ts";
+
+const MAIN = "refs/remotes/origin/main";
+const WORKFLOWS = ".github/workflows/";
+const PATCH = "change.patch";
+/** How long GitHub, or Tasky for a report, may be out of reach in one step, and the first pause between two tries, in ms. */
+const TIME = 10 * 60_000;
+const AGAIN = 2_000;
+const MAX_AGAIN = 60_000;
+/** Of what goes out in one push. More is a mistake, such as packages that git doesn't ignore. */
+const MAX_FILES = 2_000;
+const MAX_FILE = 10 * 1024 ** 2;
+
+export type RepoDeps = {
+  github: Pick<GitHub, "token" | "botLogin" | "pulls" | "createPull" | "updatePull">;
+  /** `REPO_ALLOWLIST`: `owner/name` in lower case. */
+  repos: string[];
+  /** The rest is for tests. */
+  open?: (o: Parameters<typeof openRepo>[0]) => Repo;
+  time?: number;
+  again?: number;
+};
+
+type Blocked = Extract<Outcome, { outcome: "blocked" }>;
+type Completed = Extract<Outcome, { outcome: "completed" }>;
+
+const blocked = (reason: string, { summary, files }: Pick<Blocked, "summary" | "files"> = { summary: reason, files: [] }): Blocked => ({ outcome: "blocked", summary, reason, files });
+
+/** Tries `go` again while GitHub is out of reach. What it refuses for good is thrown at once. */
+export async function keepTrying<T>(go: () => Promise<T>, { signal, time = TIME, again = AGAIN }: { signal: AbortSignal; time?: number; again?: number }): Promise<T> {
+  const until = performance.now() + time;
+  for (let wait = again; ; wait = Math.min(2 * wait, MAX_AGAIN)) {
+    signal.throwIfAborted();
+    try {
+      return await go();
+    } catch (error) {
+      const passing = error instanceof GitHubError ? error.passing : error instanceof GitError && !(error instanceof PushRefused);
+      const pause = Math.max(wait, (error as GitHubError).retryAfter ?? 0);
+      if (!passing || performance.now() + pause > until) throw error;
+      await sleep(pause, signal);
+    }
+  }
+}
+
+/** The App, on the runner's commits. */
+export async function botWho(github: Pick<GitHub, "botLogin">): Promise<Who> {
+  const name = await github.botLogin();
+  return { name, email: `${name}@users.noreply.github.com` };
+}
+
+/**
+ * Why the branch must not be pushed, or null. After a `fetch` and before every
+ * `push`: it looks at each commit that GitHub doesn't have, since a later one
+ * takes nothing back out of the history. `workflows`: only for these files,
+ * which GitHub takes from no App without that permission. `conflicts`: the
+ * files that had conflict markers.
+ */
+export async function unfit(repo: Repo, branch: string, redactor: Pick<Redactor, "isIn">, conflicts: string[] = []): Promise<{ reason: string; workflows?: true } | null> {
+  const { commits, files } = await repo.unpushed(branch);
+  const workflows = new Set<string>();
+  for (const commit of commits) {
+    if (await redactor.isIn(await repo.git("show", "--no-patch", "--format=%B", commit))) return { reason: "The commit message holds what looks like a secret." };
+    // Of their own: `files` leaves out what was removed.
+    const names = await repo.git("diff-tree", "-r", "-c", "-z", "--name-only", "--no-renames", "--no-commit-id", commit, "--", `:(icase)${WORKFLOWS}`);
+    for (const name of names.toString().split("\0")) if (name) workflows.add(name);
+  }
+  if (files.length > MAX_FILES) return { reason: `The change has ${files.length} files, more than the ${MAX_FILES} that may go out at once. Files that are made by a tool belong in .gitignore.` };
+  const seen = new Set<string>();
+  for (const { path, blob } of files) {
+    if (await redactor.isIn(path)) return { reason: "The name of a file holds what looks like a secret." };
+    if (seen.has(blob)) continue;
+    seen.add(blob);
+    if (Number(await repo.git("cat-file", "-s", blob)) > MAX_FILE) return { reason: `The file ${path} is larger than 10 MB.` };
+    const data = await repo.git("cat-file", "blob", blob);
+    if (await redactor.isIn(data)) return { reason: `The file ${path} holds what looks like a secret, such as a key or a token.` };
+    if (conflicts.includes(path) && /^<{7} /m.test(data.toString()) && /^>{7} /m.test(data.toString())) return { reason: `The file ${path} still has conflict markers.` };
+  }
+  if (workflows.size) return { workflows: true, reason: `The change touches ${[...workflows].join(", ")}. Files in ${WORKFLOWS} can only be changed by a person.` };
+  return null;
+}
+
+/** `clean`: from `cleaner`. `deps`: undefined without the App's settings. */
+export function openChange(o: {
+  job: RunJob;
+  task: TaskForRun;
+  dir: string;
+  home?: string;
+  tasky: Pick<Tasky, "report">;
+  redactor: Pick<Redactor, "isIn">;
+  clean: (text: string) => string;
+  deps: RepoDeps | undefined;
+  log: (line: string) => void;
+}) {
+  const { job, task, dir, tasky, redactor, deps } = o;
+  const { url, step } = job.config.repo!;
+  const name = /^https:\/\/github\.com\/([^/]+\/[^/]+)$/i.exec(url)?.[1].toLowerCase() ?? "";
+  const github = deps?.github as RepoDeps["github"];
+  const { time = TIME, again } = deps ?? {};
+  const was = task.repo;
+
+  let repo: Repo;
+  let who: Who;
+  let branch: string;
+  let n = was?.n ?? 0;
+  /** The task's pull request that Tasky knows and that is open. */
+  let known = was && (was.state === "open" || was.state === "waiting") ? was.number : null;
+  let conflicts: string[] = [];
+
+  /** For the public: secrets and paths go before the cleaning cuts, and once more, since it can join two halves. */
+  const forPublic = (text: string) => o.clean(clean(o.clean(text)));
+  const tries = <T>(signal: AbortSignal, go: () => Promise<T>) => keepTrying(go, { signal, time, again });
+  const fetch = (signal: AbortSignal) => tries(signal, async () => repo.fetch(await github.token(name)));
+  const ref = (at: string) => repo.rev(at).catch(() => null);
+
+  /** The branch's pull request: the known one, else an open one, else the newest. Never a fork's, whose branch can have the same name. */
+  const look = (signal: AbortSignal): Promise<Pull | undefined> => tries(signal, find);
+  async function find(): Promise<Pull | undefined> {
+    const all = (await github.pulls(name, branch)).filter((p) => p.head.ref === branch && p.head.repo?.full_name.toLowerCase() === name);
+    return known ? all.find((p) => p.number === known) : (all.find((p) => p.state === "open") ?? all[0]);
+  }
+
+  type State<R> = R extends RepoReport ? Omit<R, "taskId" | "runId"> : never;
+  async function report(state: State<RepoReport>, signal: AbortSignal): Promise<void> {
+    const limit = limited(time, signal);
+    try {
+      await tasky.report({ taskId: job.taskId, runId: job.id, ...state } as RepoReport, limit.signal);
+    } finally {
+      limit.end();
+    }
+  }
+  const reportOpen = (pull: Pull, commit: string, signal: AbortSignal) => report({ state: "open", number: pull.number, url: pull.html_url, n, commit }, signal);
+  const reportClosed = (number: number, signal: AbortSignal) => report({ state: "none", number, reason: "The pull request was closed on GitHub." }, signal);
+
+  /** A person merged it: the runner's look at waiting changes goes on with it, once Tasky knows it. */
+  async function merged(pull: Pull, signal: AbortSignal, said?: Completed): Promise<Outcome> {
+    if (!known) await reportOpen(pull, pull.head.sha, signal);
+    return blocked("A person merged the pull request on GitHub, so nothing was added to it.", said);
+  }
+
+  /** What an error means for the run. One from a run that ends is thrown. */
+  async function judged<T>(signal: AbortSignal, words: string, go: () => Promise<T>, said?: Completed): Promise<T | Outcome> {
+    try {
+      return await go();
+    } catch (error) {
+      if (signal.aborted) throw error;
+      o.log(`${words} (${error instanceof GitHubError ? `GitHub ${error.status}` : error instanceof TaskyError ? error.message : ((error as Error | null)?.name ?? "Error")})`);
+      if (error instanceof GitHubError && !error.passing) return blocked(`GitHub refused what the runner asked for. ${o.clean(error.message)}`, said);
+      if (error instanceof TaskyError) return blocked("Tasky did not take the runner's report about the pull request.", said);
+      return fail("network", words, true);
+    }
+  }
+
+  /** Commits that left this branch: replaced by what a person pushed, or refused. */
+  const left = async () => (await repo.git("for-each-ref", "--format=%(objectname)", `refs/tasky/dropped/${branch}/`)).toString().split("\n").filter(Boolean);
+
+  async function begin(signal: AbortSignal): Promise<{ task: TaskForRun; agents: string } | Outcome> {
+    // Tasky answered the claim, but the list on this server decides.
+    if (!deps?.repos.includes(name)) return blocked("This runner may not work on the project's repository. REPO_ALLOWLIST on its server must name it.");
+    // shortcut: until the review stage is built (P3-11).
+    if (step === "review") return blocked("This runner can't review a change yet.");
+    if (was?.state === "merging") return stoppedOutcome("paused");
+
+    return judged(signal, "The files of the repository could not be prepared.", async () => {
+      repo = (deps.open ?? openRepo)({ home: o.home, dir, taskId: job.taskId, repo: name });
+      await fetch(signal);
+      const agents = (await repo.git("cat-file", "blob", `${MAIN}:AGENTS.md`).catch(() => "")).toString();
+      if (step !== "code") {
+        await repo.checkout(MAIN);
+        return { task, agents };
+      }
+
+      // A pull request that is over gets no more commits: the next one has a branch of its own.
+      if (!known) n++;
+      for (; ; n++) {
+        branch = `tasky/${job.taskId}-${n}`;
+        const pull = await look(signal);
+        if (pull ? pull.state === "open" : !known) break;
+        if (pull?.merged_at) return merged(pull, signal);
+        if (known) await reportClosed(known, signal);
+        known = null;
+      }
+      who = await tries(signal, () => botWho(github));
+      signal.throwIfAborted();
+      const prepared = await repo.prepare(branch, who);
+      conflicts = prepared.conflicts;
+      const lost = prepared.refused ? [] : await left();
+      const notes = [
+        prepared.refused && `Your last changes were not pushed. They are still in the files. Repair this first: ${prepared.refused}`,
+        !prepared.refused && prepared.resumed && !job.sessionId && "The files hold changes of an earlier run that aren't committed yet. Go on from them.",
+        conflicts.length > 0 && `main was merged in, and these files conflict. Solve each and leave no conflict marker: ${conflicts.join(", ")}`,
+        lost.length > 0 && `These commits of earlier runs are no longer in the branch, because someone else pushed to it or because they were refused: ${lost.join(", ")}. \`git show\` shows them. Do again what is still needed.`,
+        was?.feedback,
+      ].filter(Boolean);
+      const none: TaskChange = { state: "none", n: 0, number: null, url: null, commit: null, ready: null, feedback: "" };
+      return { task: { ...task, repo: { ...(was ?? none), feedback: notes.join("\n\n") } }, agents };
+    });
+  }
+
+  /** `title` as Claude gave it. Throws only when `signal` ends the run. */
+  async function end(said: Completed, title: string, signal: AbortSignal): Promise<Outcome> {
+    if (step !== "code") return said;
+    /** The files stay as they are, and the next code run is told why. */
+    const refuse = async (reason: string, files = said.files) => {
+      const why = o.clean(reason);
+      repo.refused(why);
+      return blocked(`Nothing was pushed. ${why}`, { ...said, files });
+    };
+
+    return judged(
+      signal,
+      "The change could not be sent to GitHub.",
+      async () => {
+        for (const text of [title, said.summary]) {
+          if ((await redactor.isIn(text)) || (await redactor.isIn(clean(text)))) return refuse("The title or the summary holds what looks like a secret.");
+        }
+        const words = { title: cleanTitle(forPublic(title)), body: forPublic(said.summary) };
+
+        signal.throwIfAborted();
+        let head: string;
+        try {
+          head = await repo.commit(words.title, who);
+        } catch (error) {
+          // It won't pass by itself: a name or a path that git can't take.
+          if (error instanceof GitError) return refuse(error.message);
+          throw error;
+        }
+        await fetch(signal);
+        const pull = await look(signal);
+        if (pull?.merged_at) return merged(pull, signal, said);
+        if (pull && pull.state !== "open") {
+          if (known) await reportClosed(known, signal);
+          return blocked("The pull request was closed on GitHub while Claude worked, so nothing was pushed.", said);
+        }
+
+        // Pushed, but maybe not reported: by whichever run. And reported by this one, which may have been killed before its end.
+        const [unreported, own] = [`refs/tasky/unreported/${branch}`, `refs/tasky/run/${job.id}`];
+        const onGitHub = await ref(`refs/remotes/origin/${branch}`);
+        const same = !(await repo.git("diff", "--name-only", "--no-renames", `${MAIN}...${head}`, "--")).length;
+        if (same || (known && head === onGitHub && head !== (await ref(unreported)) && head !== (await ref(own)))) {
+          repo.release();
+          return blocked("Claude made no change to the repository.", said);
+        }
+
+        const bad = await unfit(repo, branch, redactor, conflicts);
+        if (bad) {
+          if (bad.workflows) await writeOutput(dir, PATCH, await repo.git("diff", "--binary", "--no-ext-diff", "--no-textconv", `${MAIN}...${head}`, "--"));
+          const answer = await refuse(bad.reason, bad.workflows ? [`outputs/${PATCH}`, ...said.files] : said.files);
+          await repo.undo(branch);
+          return bad.workflows ? { ...answer, reason: `${answer.reason} The whole change is attached to the task as ${PATCH}.` } : answer;
+        }
+
+        await repo.git("update-ref", unreported, head);
+        try {
+          await tries(signal, async () => repo.push(branch, await github.token(name)));
+        } catch (error) {
+          if (!(error instanceof PushRefused)) throw error;
+          if (error.newer) {
+            repo.release();
+            return blocked("Someone else pushed to the pull request's branch while Claude worked, so nothing was pushed. Move the task back to go on from what is there now.", said);
+          }
+          const answer = await refuse(error.message);
+          await repo.undo(branch);
+          return answer;
+        }
+        repo.release();
+        // This run was told of them. The commits themselves stay in the git folder.
+        for (const commit of await left()) await repo.git("update-ref", "-d", `refs/tasky/dropped/${branch}/${commit}`);
+
+        const opened = await tries(signal, async () => {
+          const there = await find();
+          if (there) return github.updatePull(name, there.number, words);
+          try {
+            return await github.createPull(name, { head: branch, ...words });
+          } catch (error) {
+            // The list was behind: the next look finds it.
+            if (error instanceof GitHubError && error.status === 422 && /already exists/i.test(error.message)) throw new GitHubError(422, true, error.message);
+            throw error;
+          }
+        });
+        await reportOpen(opened, head, signal);
+        await repo.git("update-ref", own, head);
+        await repo.git("update-ref", "-d", unreported);
+        return said;
+      },
+      said,
+    );
+  }
+
+  return { begin, end };
+}

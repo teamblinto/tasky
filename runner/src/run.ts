@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { query, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { RunJob, TaskForRun, UsageReport, UsedReport } from "../../lib/runner.ts";
+import { openChange, type RepoDeps } from "./change.ts";
 import { hasShell, queryOptions } from "./claude.ts";
 import { deliver } from "./deliver.ts";
 import { createGate } from "./guard.ts";
@@ -18,7 +19,7 @@ import { nextMessage } from "./prompt.ts";
 import { cleaner, createReader } from "./reader.ts";
 import type { Redactor } from "./redact.ts";
 import { bridgeState, connectRemote, type REMOTE_TIMES } from "./remote.ts";
-import { classify, fail, isSessionGone, stoppedOutcome, usageReport, type Ended, type Outcome, type Stopped } from "./result.ts";
+import { classify, fail, isSessionGone, repoAnswer, stoppedOutcome, usageReport, type Ended, type Outcome, type Stopped } from "./result.ts";
 import { scopeName, stopScope, wasKilledForMemory } from "./scope.ts";
 import type { Claim, Spool } from "./spool.ts";
 import { BadToken, fitFinish, LeaseLost, RunCanceled, sleep, TaskyError, type NewEvent, type Tasky } from "./tasky.ts";
@@ -75,10 +76,13 @@ export type RunDeps = {
   meter?: Pick<Meter, "event" | "read" | "refused">;
   /** Where projects/ is. */
   home?: string;
+  /** With the GitHub App's settings only. Without it no run with a repository is carried out. */
+  repository?: RepoDeps;
   /** The rest is for tests. */
   times?: Partial<typeof TIMES> & { gather?: number; silence?: number; pace?: number; remote?: typeof REMOTE_TIMES };
   scope?: (job: RunJob) => string;
   launch?: typeof launchClaude;
+  openChange?: typeof openChange;
   beginCommand?: typeof beginCommand;
   freeSpace?: (dir: string) => number;
   stopScope?: typeof stopScope;
@@ -282,10 +286,13 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
     }
   }
 
+  /** The task's change, for a run with a repository, and the AGENTS.md of its `main`. */
+  let change: ReturnType<typeof openChange> | undefined;
+  let agents = "";
+
   /** Claude, once, until no process of it is left. */
   async function session(now: RunJob, dir: string, task: TaskForRun, seconds: number) {
-    // shortcut: no AGENTS.md yet, until the stages that prepare repo/ take it from `main`.
-    const repo = now.config.repo && { gitDir: path.join(dir, "../../../../git", `${job.taskId}.git`), agents: "" };
+    const repo = now.config.repo && { gitDir: path.join(dir, "../../../../git", `${job.taskId}.git`), agents };
     const diskFull = () => {
       try {
         return (deps.freeSpace ?? freeSpace)(dir) < DISK_FLOOR;
@@ -455,14 +462,16 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
     return { ended, tools, gone };
   }
 
-  /** The result's files. Claude is done by now, and its scope is gone. */
-  async function withFiles(outcome: Extract<Outcome, { outcome: "completed" | "blocked" }>, tools: ReturnType<typeof taskyTools>): Promise<Outcome> {
+  /** What Claude leaves: the change in the repository, then the result's files. Claude is done by now, and its scope is gone. */
+  async function delivered(result: Extract<Outcome, { outcome: "completed" | "blocked" }>, title: string | undefined, tools: ReturnType<typeof taskyTools>): Promise<Outcome> {
     let timer: NodeJS.Timeout | undefined;
     const hurry = () => void (timer = setTimeout(() => work.abort(), times.saveInStop));
     if (stop.aborted) hurry();
     else stop.addEventListener("abort", hurry);
     unsaved = [];
     try {
+      const outcome = change && result.outcome === "completed" ? await change.end(result, title ?? "", work.signal) : result;
+      if (outcome.outcome !== "completed" && outcome.outcome !== "blocked") return outcome;
       const files = await tools.saveListed(outcome.files, times.save);
       // Tasky cuts it at 20,000: the note must still be there.
       const summary = clean(outcome.summary);
@@ -472,7 +481,7 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
       heed(error);
       // Claude's session has the result: a resumed run only delivers it.
       if (stop.aborted) return stoppedOutcome("paused");
-      line(`its files could not be saved (${nameOf(error)})`);
+      line(`its result could not be saved (${nameOf(error)})`);
       return fail("claude_error", "The files of this run could not be saved.", true);
     } finally {
       clearTimeout(timer);
@@ -520,6 +529,18 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
       return fail("start_failed", "The files of this task could not be prepared.", true);
     }
     clean = cleaner(redactor.redact, dir, homedir());
+    if (job.config.repo) {
+      change = (deps.openChange ?? openChange)({ job, task, dir, home: deps.home, tasky, redactor, clean, deps: deps.repository, log: line });
+      try {
+        const begun = await change.begin(halted.signal);
+        if (why) return ending();
+        if ("outcome" in begun) return begun;
+        ({ task, agents } = begun);
+      } catch (error) {
+        if (why) return ending();
+        throw error;
+      }
+    }
 
     for (let resume = job.sessionId; ; resume = null) {
       const seconds = job.config.limits.minutes * 60 - used().seconds;
@@ -533,8 +554,8 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
       }
       const outcome = classify(ended);
       if (outcome.outcome === "failed" && outcome.code === "login") deps.meter?.refused();
-      if (outcome.outcome === "completed") return withFiles(outcome, tools);
-      if (outcome.outcome === "blocked") return withFiles({ ...outcome, reason: clean(outcome.reason) }, tools);
+      if (outcome.outcome === "completed") return delivered(outcome, repoAnswer(ended.result, "code")?.title, tools);
+      if (outcome.outcome === "blocked") return delivered({ ...outcome, reason: clean(outcome.reason) }, undefined, tools);
       if (outcome.outcome === "needs_input") return { ...outcome, summary: clean(outcome.summary), questions: outcome.questions.map(clean).filter((question) => question.trim()) };
       if (outcome.outcome === "failed") return { ...outcome, message: clean(outcome.message).slice(0, 2_000) };
       return outcome;

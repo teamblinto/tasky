@@ -69,8 +69,8 @@ function run(name: string, command: string, args: string[], env: Record<string, 
   });
 }
 
-/** `before`: the head before the first `commit` that isn't pushed. */
-type Note = { branch: string; merge: string | null; conflicts: string[]; dropped: string | null; before?: string };
+/** `before`: the head before the first `commit` that isn't pushed. `refused`: why the last try was not pushed. */
+type Note = { branch: string; merge: string | null; conflicts: string[]; dropped: string | null; before?: string; refused?: string };
 
 type Task = { home?: string; dir: string; taskId: string };
 
@@ -133,6 +133,12 @@ export function openRepoAt(url: string, { home = homedir(), dir, taskId }: Task)
   /** Only the runner's own branches are moved by name or pushed. */
   function own(branch: string): void {
     if (!branch.startsWith("tasky/")) throw new GitError("Only a tasky/ branch can be moved or pushed");
+  }
+
+  /** GitHub's head, as of the last fetch, if ours holds it and it holds `since`. */
+  async function pushed(branch: string, since: string | null): Promise<string | null> {
+    const theirs = await find(`refs/remotes/origin/${branch}`);
+    return theirs && (await contains(`refs/heads/${branch}`, theirs)) && (!since || (await contains(theirs, since))) ? theirs : null;
   }
 
   /** Keeps a commit that leaves the branch. */
@@ -232,16 +238,25 @@ export function openRepoAt(url: string, { home = homedir(), dir, taskId }: Task)
     release,
     checkout,
 
+    /** Keeps why the files must not be pushed as they are, for the run that goes on with them. Before `undo`: a kill in between loses nothing then. */
+    refused(why: string): void {
+      const note = readNote();
+      if (note) writeNote({ ...note, refused: why });
+    },
+
     /**
      * For a commit that must not be pushed: puts the branch back to `to`, by
      * default to before the first `commit` that isn't pushed, and leaves the
      * files as they are. Gives the head it took back, which is kept in
-     * refs/tasky/dropped/<branch>/, or null if the branch lost nothing.
+     * refs/tasky/dropped/<branch>/, or null if the branch lost nothing. Without
+     * a `prepare` there is no default: the caller gives the head from before.
      */
     async undo(branch: string, to?: string): Promise<string | null> {
       own(branch);
       const note = readNote();
-      const target = to ?? (note?.branch === branch ? note.before : undefined);
+      let target = to ?? (note?.branch === branch ? note.before : undefined);
+      // A kill can come after GitHub took a push and before that was noted. What GitHub has stays.
+      if (!to && target) target = (await pushed(branch, target)) ?? target;
       if (!target) throw new GitError("Nothing to undo: there is no commit that isn't pushed");
       const commit = await rev(`${target}^{commit}`);
       const old = await find(`refs/heads/${branch}`);
@@ -287,11 +302,11 @@ export function openRepoAt(url: string, { home = homedir(), dir, taskId }: Task)
      * The files for a code run: the branch with main in it, with conflict markers
      * where that fails. A run that was stopped finds its files as they were.
      */
-    async prepare(branch: string, who: Who): Promise<{ head: string; conflicts: string[]; resumed: boolean; dropped: string | null }> {
+    async prepare(branch: string, who: Who): Promise<{ head: string; conflicts: string[]; resumed: boolean; dropped: string | null; refused?: string }> {
       const note = readNote();
       if (note?.branch === branch && lstatSync(files, { throwIfNoEntry: false })?.isDirectory()) {
         await openFiles();
-        return { head: await rev(`refs/heads/${branch}`), conflicts: note.conflicts, resumed: true, dropped: note.dropped };
+        return { head: await rev(`refs/heads/${branch}`), conflicts: note.conflicts, resumed: true, dropped: note.dropped, refused: note.refused };
       }
       release();
       const { head, dropped, main, tree, conflicts } = await merge(branch, who);
@@ -342,7 +357,9 @@ export function openRepoAt(url: string, { home = homedir(), dir, taskId }: Task)
     async push(branch: string, token: string): Promise<string> {
       own(branch);
       const commit = await rev(`refs/heads/${branch}`);
-      const seen = await find(`refs/tasky/seen/${branch}`);
+      const last = await find(`refs/tasky/seen/${branch}`);
+      // Not noted yet if a kill came right after a push.
+      const seen = (await pushed(branch, last)) ?? last;
       // The lease below would let git overwrite what was seen. This keeps it a fast-forward.
       if (seen && !(await contains(commit, seen))) throw new PushRefused("git push was refused: the branch doesn't hold what GitHub had", true);
       const lease = `--force-with-lease=refs/heads/${branch}:${seen ?? ""}`;
