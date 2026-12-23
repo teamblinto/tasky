@@ -105,6 +105,9 @@ jobs:
       - name: Dependency audit (SEC-25)
         run: pnpm audit --prod
         working-directory: runner
+      # shellcheck, systemd-analyze verify, and the firewall loaded in a network namespace.
+      - name: Server files (runner/deploy)
+        run: runner/deploy/test.sh
 
   e2e:
     name: Playwright (guards, spikes, live)

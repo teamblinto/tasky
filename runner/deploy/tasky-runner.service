@@ -1,0 +1,20 @@
+# A user unit of tasky: ~/.config/systemd/user/tasky-runner.service (update.sh puts it there).
+# Unit settings adapted from T3 Code's bootService.ts.
+[Unit]
+Description=Tasky AI runner
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+WorkingDirectory=/home/tasky/runner/app/runner
+EnvironmentFile=/home/tasky/runner/.env
+ExecStart=/usr/bin/node src/main.ts
+Restart=always
+RestartSec=5
+# SIGTERM to the runner only, which pauses its runs.
+KillMode=mixed
+TimeoutStopSec=60
+OOMPolicy=continue
+
+[Install]
+WantedBy=default.target
