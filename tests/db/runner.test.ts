@@ -301,6 +301,19 @@ describe.skipIf(!hasDb)("claiming a run", () => {
     expect((await claim())!.config.model).toBe("sonnet");
   });
 
+  it.each([
+    ["open", "restricted", "restricted"],
+    ["restricted", "open", "restricted"],
+  ])("claims a run saved with network %s as %s becomes %s: a setting only ever gets stricter", async (before, now, got) => {
+    await patchWorkflow({ network: before });
+    const id = await addRun();
+    const { config } = (await claim())!;
+    await patchWorkflow({ network: now });
+    await patchRun(id, { state: "queued", leaseUntil: null });
+    expect((await claim())!.config).toEqual({ ...config, network: got });
+    expect((await run(id)).config).toEqual({ ...config, network: got });
+  });
+
   it("says how to go on: start, resume, answer or changes, and a decision only once", async () => {
     const id = await addRun();
     const next = async () => {
@@ -1039,7 +1052,7 @@ describe.skipIf(!hasDb)("claiming a run", () => {
 
       it("answers 400 to a body that doesn't match, and saves nothing of it", async () => {
         const { id } = await leased();
-        for (const body of ["{", "null", { events: [say(1)], extra: 1 }, { events: [{ ...say(1), kind: "nope" }] }, { events: Array.from({ length: 65 }, (_, i) => say(i + 1)) }])
+        for (const body of ["{", "null", { events: [{ ...say(1), kind: "nope" }] }, { events: Array.from({ length: 65 }, (_, i) => say(i + 1)) }])
           expect(await answerOf(await post(id, body))).toEqual([400, { error: "invalid" }]);
         expect(await saved(id)).toEqual([]);
       });
@@ -1115,7 +1128,7 @@ describe.skipIf(!hasDb)("claiming a run", () => {
     });
 
     it("answers 400 to a body that doesn't match, and saves nothing of it", async () => {
-      for (const body of ["{", "null", { ...report(), extra: 1 }, report({ want: 11 }), report({ usage: [{ window: "w", percent: 101, resetsAt: null }] }), "x".repeat(300 * 1024)]) {
+      for (const body of ["{", "null", report({ want: 11 }), report({ usage: [{ window: "w", percent: 101, resetsAt: null }] }), "x".repeat(300 * 1024)]) {
         const res = await post(body);
         expect([res.status, await res.json()]).toEqual([400, { error: "invalid" }]);
       }

@@ -1,5 +1,5 @@
 // The runner API's bodies (lib/runner.ts): what the runner may send, and
-// nothing beside it.
+// that Tasky drops what it doesn't know.
 import { describe, expect, it } from "vitest";
 import { claimBody, eventsBody, finishBody } from "../../lib/runner.ts";
 
@@ -33,14 +33,30 @@ describe("the runner API's bodies", () => {
       expect(finishBody.parse(body)).toEqual(body);
   });
 
+  // A newer runner may send a field this Tasky doesn't know: one version apart must work.
+  it("drops a field it doesn't know", () => {
+    const more = <T extends object>(o: T) => ({ ...o, extra: 1 });
+    const used = { turns: 1, seconds: 2 };
+    expect(claimBody.parse(more({ ...claim, login: more(claim.login), usage: claim.usage.map(more) }))).toEqual(claim);
+    const sent = events.events.map((e) => more({ ...e, payload: more(e.payload) }));
+    expect(eventsBody.parse(more({ events: sent, sessionId: "s", remote: more(events.remote), usage: more(usage), used: more(used) }))).toEqual({ ...events, used });
+    for (const body of [
+      { outcome: "completed", summary: "Done", files: [] },
+      { outcome: "needs_input", summary: "", questions: ["Which?"] },
+      { outcome: "failed", code: "memory", message: "", retryable: true },
+      { outcome: "waiting", resumesAt: "2026-12-22T14:00:00Z" },
+      { outcome: "paused" },
+      { outcome: "canceled" },
+    ])
+      expect(finishBody.parse(more({ ...body, usage: more(usage), used: more(used) }))).toEqual({ ...body, usage, used });
+    expect(finishBody.parse({ outcome: "paused", summary: "x" })).toEqual({ outcome: "paused" });
+  });
+
   const window = claim.usage[0];
   it.each<[string, object]>([
-    ["an unknown key", { extra: 1 }],
     ["more than 10 places", { want: 11 }],
     ["part of a place", { want: 0.5 }],
-    ["an unknown key in the login", { login: { ...claim.login, email: "x" } }],
     ["a login end that is no time", { login: { ok: true, endsAt: "soon" } }],
-    ["an unknown key in a window", { usage: [{ ...window, extra: 1 }] }],
     ["a window over 100%", { usage: [{ ...window, percent: 101 }] }],
     ["a window name Postgres refuses", { usage: [{ ...window, window: "a\0" }] }],
     ["a reset that is no time", { usage: [{ ...window, resetsAt: "14:00" }] }],
@@ -87,7 +103,6 @@ describe("the runner API's bodies", () => {
   });
 
   it.each<[string, object]>([
-    ["another outcome's field", { outcome: "paused", summary: "x" }],
     ["no questions", { outcome: "needs_input", summary: "", questions: [] }],
     ["11 questions", { outcome: "needs_input", summary: "", questions: Array(11).fill("?") }],
     ["an unknown code", { outcome: "failed", code: "oops", message: "", retryable: false }],

@@ -834,7 +834,7 @@ Every row happens in one transaction together with the listed data. "Events" are
 | S2 | – → `awaiting_start` | As S1, for a guest or a stage with approval before | Anyone who can move the task | Task status, run, `start` request, notes |
 | S3 | `awaiting_start` → `queued` | Approve | Member or above | Request `approved`. If the starter is a guest, or is gone or lost the project since, `started_by` becomes the approver |
 | S4 | `awaiting_start`, `awaiting_input`, `awaiting_approval` → `canceled` | Stop | Member or above | Request `stopped`, `finished_at` |
-| S5 | `queued` → `running` | Claim | Runner | `attempt` + 1, new lease, `started_at` and `config` if empty, `wait_reason` null |
+| S5 | `queued` → `running` | Claim | Runner | `attempt` + 1, new lease, `started_at` and `config` if empty, `wait_reason` null. If the project's network is `restricted` now, the saved `config` becomes `restricted` too (never the other way round) |
 | S6 | `running` → `queued` | `waiting`, `paused`, or `failed` with code `login` | Runner | `next_at` (reset time but at least now + 1 minute, now for `paused`, or now + 5 minutes for `login`), `wait_reason` (`usage_limit` or null), `attempt` − 1, lease and token cleared |
 | S7 | `running` → `queued` | `failed` with `retryable`, attempt below 3 | Runner | `next_at` = now + 30 × 2^attempt seconds, `wait_reason = 'retry'`, lease and token cleared |
 | S8 | `running` → `queued` | Lease expired, attempt below 3 | Job `run-requeue` | As S7, but `lease_token` stays |
@@ -842,7 +842,7 @@ Every row happens in one transaction together with the listed data. "Events" are
 | S9 | `running` → `failed` | `failed` not retryable, or a third failed attempt or lost lease (`runner_lost`). Not for code `login` | Runner or job | `error`, `finished_at`, lease ended |
 | S10 | `running` → `awaiting_input` | `needs_input` | Runner | `input` request, comment, notes, usage |
 | S11 | `awaiting_input` → `queued` | Answer | Member or above | Request `answered` with the text, `attempt` 0, the limits count from here, `next_at` now, token cleared |
-| S12 | `running` → `awaiting_approval` | `completed` and approval after; or the starter is no longer active, is a guest, or can't open the project | Runner | `result`, `result` request, comment, notes |
+| S12 | `running` → `awaiting_approval` | `completed` and approval after (in the saved `config`, or on the stage now); or the starter is no longer active, is a guest, or can't open the project | Runner | `result`, `result` request, comment, notes |
 | S13 | `running` → `succeeded` | `completed`, no approval needed | Runner | `result`, comment, `finished_at`, then **advance** |
 | S14 | `awaiting_approval` → `succeeded` | Approve | Member or above | Request `approved`, `finished_at`, then **advance** |
 | S15 | `awaiting_approval` → `queued` | Request changes, at most 5 per run | Member or above | Request `changes` with the text, `attempt` 0, the limits count from here, `next_at` now, token cleared |
@@ -871,7 +871,9 @@ Types and schemas live in `lib/runner.ts`. The runner imports types from it, so 
 | Body doesn't match | 400 `invalid` |
 
 ```ts
+// Fields a body doesn't list are dropped, not refused: one side may be a version ahead.
 // POST /api/runner/claim
+// A run keeps its saved config; its network becomes "restricted" when the project's is now.
 type ClaimBody = {
   version: string;
   want: number;                                   // free places, 0-10. 0 only reports health
@@ -1022,7 +1024,7 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 
 **Changes**
 
-- `lib/runner.ts`: the types of 6.2 as strict zod schemas (`claimBody`, `eventsBody`, `finishBody`) and inferred types.
+- `lib/runner.ts`: the types of 6.2 as zod schemas that drop unknown fields (`claimBody`, `eventsBody`, `finishBody`) and inferred types.
 - `claimRun(body: ClaimBody, now?: Date): Promise<ClaimReply>` in `server/runs.ts`:
   1. Upsert `ai_runner_status`. State: `login` if `!login.ok`; `limit` if any window is at 85% or more and its reset is in the future; else `ok`. `paused_until` is that window's reset time. If the state changed, publish `settings upd` to each workspace with a workflow that is on. One function, `setRunnerState(next)`, does this for the claim and for the job below. `next` gets the saved row, because the state can depend on it (`usage: null` keeps the last value).
   2. If `want` is 0 or the state isn't `ok`, return no run.
@@ -1703,7 +1705,7 @@ Values must not contain `$`, because Docker Compose would replace it.
 | 2, runner only | `systemctl --user stop tasky-runner`. Runs wait in the queue | `update.sh <older commit>`. New fields in 6.2 must be optional, so one version apart always works |
 | Remote Control only | – | Deploy a runner version without `connectRemote`. Runs continue |
 
-If the runner's token leaks: set the new hash next to the old one, deploy, change the runner's `.env`, restart it, then remove the old hash and deploy again.
+If the runner's token leaks: replace the hash with the new one, so the old token stops working, and deploy. Then change the runner's `.env` and restart it.
 
 ### Server checklist
 

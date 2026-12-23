@@ -142,7 +142,7 @@ export const TASK_TOOLS: ToolDef[] = [
   wsTool({
     name: "update_task",
     title: "Update task",
-    description: 'Changes only the fields given: name, status, priority, people, department, dates, estimate, repeat. Set the status "Complete" to finish a task. The description, links, sprint, parent and project have their own tools.',
+    description: 'Changes only the fields given: name, status, priority, people, department, dates, estimate, repeat. Set the status "Complete" to finish a task. The description, links, sprint, parent and project have their own tools. In a project with an AI workflow, this can start Claude\'s work or cancel it.',
     kind: "write",
     input: {
       task_id: taskArg,
@@ -224,7 +224,7 @@ export const TASK_TOOLS: ToolDef[] = [
   wsTool({
     name: "move_task",
     title: "Move task",
-    description: "Moves a task and its subtasks to another project.",
+    description: "Moves a task and its subtasks to another project. In a project with an AI workflow, this can start Claude's work or cancel it.",
     kind: "write",
     input: { task_id: taskArg, project: projectArg },
     run: async (ws, a) => {
@@ -246,7 +246,7 @@ export const TASK_TOOLS: ToolDef[] = [
   wsTool({
     name: "delete_task",
     title: "Delete task",
-    description: "Moves a task and all its subtasks to Trash. The answer has an undo_id for undo_delete.",
+    description: "Moves a task and all its subtasks to Trash. The answer has an undo_id for undo_delete. In a project with an AI workflow, this can start Claude's work or cancel it.",
     kind: "danger",
     input: { task_id: taskArg },
     run: async (ws, a) => {
