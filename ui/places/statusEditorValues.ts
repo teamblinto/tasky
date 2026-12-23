@@ -26,7 +26,7 @@ import { statusPlaces, TASK_APPLY, taskMutation } from "@/lib/taskMutations";
 import { isBuiltinStatus, isLockedStatus, normalizeStatusList, STATUS_GROUPS, statusGroupOf, type Status, type StatusGroup } from "@/lib/tasks";
 import type { Mutation } from "@/lib/store";
 import type { Snapshot } from "@/server/snapshot";
-import { defaultStages, type StageMode, type Workflow, type WorkflowStage } from "@/lib/workflow";
+import { defaultStages, REPO_URL, type StageMode, type Workflow, type WorkflowStage } from "@/lib/workflow";
 import { TEAM_COLORS } from "@/ui/palette";
 import { isActiveRun } from "@/ui/runs/runValues";
 import { postMutation } from "@/ui/settings/SettingsDialog";
@@ -41,7 +41,7 @@ export function openStatusEditor(s: Snapshot, place: StatusPlace, { turnOn = fal
   const start = statusEditorStart(statusPlaces(s), place);
   const wf: SedWorkflow | null =
     place.type === "project"
-      ? { load: "loading", behind: false, enabled: false, wasOn: false, project: { ...NEW_PROJECT }, stages: {}, open: null, wasInherited: false, copyOpen: false, copying: "", gen: 0, saving: false, error: "", turnOn }
+      ? { load: "loading", behind: false, enabled: false, wasOn: false, project: { ...NEW_PROJECT }, stopped: null, guest: false, stages: {}, open: null, wasInherited: false, copyOpen: false, copying: "", gen: 0, saving: false, error: "", turnOn }
       : null;
   return { place, ...start, kept: null, tplOpen: false, tplDel: "", tplName: null, addG: null, nn: "", nc: "", cp: null, wf, base: baseOf({ ...start, wf }) };
 }
@@ -52,14 +52,17 @@ const NEW_PROJECT: Workflow["project"] = { instruction: "", model: null, dailyRu
 function stageOf(stages: Record<string, WorkflowStage>, statusId: string): WorkflowStage {
   const x = stages[statusId];
   const { turns, minutes, usd } = x?.limits ?? {};
+  const mode = isLockedStatus(statusId) ? "manual" : (x?.mode ?? "manual");
   return {
     statusId,
-    mode: isLockedStatus(statusId) ? "manual" : (x?.mode ?? "manual"),
+    mode,
     instruction: x?.instruction ?? "",
     approveBefore: x?.approveBefore ?? false,
     approveAfter: x?.approveAfter ?? false,
     model: x?.model ?? null,
     limits: { turns, minutes, usd },
+    // Only Claude's stages have the field: a hidden step would refuse the save without showing why.
+    repoStep: mode === "ai" ? (x?.repoStep ?? null) : null,
   };
 }
 
@@ -75,10 +78,10 @@ const baseOf = ({ custom, list, wf }: { custom: boolean; list: Status[]; wf: Sed
 /** So a request that hangs can't hold the editor. */
 const TIMEOUT_MS = 30_000;
 
-async function fetchWorkflow(slug: string, projectId: string): Promise<{ workflow: Workflow | null } | null> {
+async function fetchWorkflow(slug: string, projectId: string): Promise<{ workflow: Workflow | null; guest?: boolean } | null> {
   try {
     const res = await fetch(`/api/w/${encodeURIComponent(slug)}/projects/${encodeURIComponent(projectId)}/workflow`, { cache: "no-store", signal: AbortSignal.timeout(TIMEOUT_MS) });
-    return res.ok ? ((await res.json()) as { workflow: Workflow | null }) : null;
+    return res.ok ? ((await res.json()) as { workflow: Workflow | null; guest?: boolean }) : null;
   } catch {
     return null;
   }
@@ -112,6 +115,8 @@ export async function loadWorkflow(act: Pick<Acts, "workspaceSlug" | "getUi" | "
       enabled: !!w?.enabled,
       wasOn: !!w?.enabled,
       project: w?.project ?? wf.project,
+      stopped: w?.repoStopped ?? null,
+      guest: !!res.guest,
       stages: Object.fromEntries((w?.stages ?? []).map((x) => [x.statusId, x])),
     };
     // The list may have been edited while this loaded: the base keeps the list as it opened.
@@ -136,20 +141,29 @@ const SAVE_ERRORS: Record<string, string> = {
   workflow_on: "Turn the workflow off before inheriting statuses.",
   invalid: "Couldn't save: check that the limits and runs per day are within range.",
   too_large: "Couldn't save: the instructions are too long together. Shorten some of them.",
+  guest_access: "A guest can open this project. Remove their access before using a repository.",
+  repo_in_use: "Another project already uses this repository. It may be in the trash or in another workspace.",
+  repo_merging: "A change is being merged. Wait until it is live before changing the repository.",
+  repo_stages: "A repository needs one stage that changes code, a review stage after it, Complete right after that, and Blocked off the path.",
   network: "Couldn't reach the server. Press Apply changes again: that is safe even if the first try got through.",
 };
 
 /** Apply with a workflow: waits for the server, and keeps the dialog open with its error. */
 async function saveWorkflow(act: Acts, cur: SedState, wf: SedWorkflow): Promise<boolean> {
   const projectId = cur.place.id;
+  const repoUrl = wf.project.repoUrl?.trim() || null;
+  if (repoUrl && !REPO_URL.test(repoUrl)) {
+    patchOpen(act, projectId, (_, w) => ({ wf: { ...w, error: "The repository must be written as https://github.com/owner/name." } }));
+    return false;
+  }
   patchOpen(act, projectId, (_, w) => ({ wf: { ...w, saving: true, error: "" } }));
   const send = (name: string, args: unknown) => postMutation(act.workspaceSlug, name, args, AbortSignal.timeout(TIMEOUT_MS));
   let res = await send("workflow.save", {
     projectId,
     enabled: wf.enabled,
     statuses: statusesToSave(cur.list, false)!,
-    project: { ...wf.project, shell: false, repoUrl: null },
-    stages: cur.list.map((x) => stageOf(wf.stages, x.id)),
+    project: { ...wf.project, repoUrl, shell: !!repoUrl && wf.project.shell },
+    stages: cur.list.map((x) => ({ ...stageOf(wf.stages, x.id), ...(!repoUrl && { repoStep: null }) })),
   });
   // Turned off and back to inheriting: the server only takes that once it is off.
   const inheriting = res.ok && !wf.enabled && !cur.custom;
@@ -212,9 +226,16 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
   // Tasks Apply would send back to To Do: their status isn't in the new list.
   const after = sedDirty(at) ? TASK_APPLY["statuses.set"](s, setArgs(at)).tasks : s.tasks;
   const moved = Object.values(s.tasks).filter((t) => after[t.id].status !== t.status).length;
-  // workflow.save cancels the project's runs in every status that isn't an AI stage.
+  // workflow.save cancels the project's runs in every status that isn't an AI stage, all of them
+  // when the repository changes, and a status's runs when its repository step does.
+  const before = (JSON.parse(at.base) as [boolean, Status[], null | [boolean, Workflow["project"], WorkflowStage[]]])[2];
+  const address = (url: string | null) => url?.trim().toLowerCase() || null;
+  const changed = (wf: SedWorkflow, statusId: string) =>
+    !!before &&
+    (address(before[1].repoUrl) !== address(wf.project.repoUrl) ||
+      (before[2].find((x) => x.statusId === statusId)?.repoStep ?? null) !== (address(wf.project.repoUrl) ? stageOf(wf.stages, statusId).repoStep : null));
   const stops = (t: Snapshot["tasks"][string]) =>
-    savesWorkflow(at.wf) && t.projectId === place.id && !(at.wf.enabled && stageOf(at.wf.stages, t.status).mode === "ai");
+    savesWorkflow(at.wf) && t.projectId === place.id && (!(at.wf.enabled && stageOf(at.wf.stages, t.status).mode === "ai") || changed(at.wf, t.status));
   const cancels = Object.values(s.tasks).some((t) => isActiveRun(t.run) && (after[t.id].status !== t.status || stops(t)));
   const saveTemplate = () => {
     const cur = act.getUi().sed;
@@ -294,6 +315,7 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
     const locked = isLockedStatus(statusId);
     return {
       value,
+      repo: !!at.wf!.project.repoUrl,
       canOpen: !locked,
       open: !locked && at.wf!.open === statusId,
       toggle: () => editWf((wf) => void (wf.open = wf.open === statusId ? null : statusId)),
@@ -319,7 +341,8 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
       const from = res?.workflow;
       if (!from) return { wf: { ...was, copying: "", error: "Couldn't copy that workflow. Try again." } };
       const x = { ...cur };
-      const wf = { ...was, copying: "", project: { ...from.project, shell: false, repoUrl: null } };
+      // The repository is this project's: no other may have it.
+      const wf = { ...was, copying: "", project: { ...from.project, shell: was.project.shell, repoUrl: was.project.repoUrl } };
       // By position, as the template's stages: applyTemplate keeps the order but not always the ids.
       const source = statusEditorStart(places, { type: "project", id: sourceId }).list;
       const list = applyToPlace(source);
@@ -370,6 +393,13 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
     open: at.wf.open,
     gen: at.wf.gen,
     project: at.wf.project,
+    stopped: at.wf.stopped,
+    guest: at.wf.guest,
+    /** At once, not with Apply. */
+    resume: async () => {
+      const res = await postMutation(act.workspaceSlug, "workflow.resume", { projectId: place.id }, AbortSignal.timeout(TIMEOUT_MS));
+      patchOpen(act, place.id, (_, w) => ({ wf: res.ok ? { ...w, stopped: null, error: "" } : { ...w, error: "Couldn't resume. Try again." } }));
+    },
     setProject: (patch: Partial<Workflow["project"]>) => editWf((w) => void (w.project = { ...w.project, ...patch })),
     saving: at.wf.saving,
     error: at.wf.error,

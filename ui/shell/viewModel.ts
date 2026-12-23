@@ -179,6 +179,10 @@ export type SedWorkflow = {
   /** It was on when opened, so turning it off is saved with `workflow.save` too. */
   wasOn: boolean;
   project: WorkflowProject;
+  /** Why the repository's queue is stopped; null when it runs. */
+  stopped: string | null;
+  /** A guest can open this project, which has a repository. */
+  guest: boolean;
   /** By status id; a status without one is manual. */
   stages: Record<string, WorkflowStage>;
   /** The status whose stage fields are open. */
