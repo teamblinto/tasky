@@ -320,11 +320,10 @@ describe("save_output", () => {
     it("does not attach an unchanged file again, nor say so twice", async () => {
       const have = conflicts();
       put("a.md", "one");
-      put("page.html", "<p>one");
       await ask("save_output", { path: "outputs/a.md" });
       const [first] = await tools.saveListed(["a.md"]);
       events = [];
-      const ids = await taskyTools(ctx).saveListed(["a.md", "outputs/a.md"]);
+      const ids = await taskyTools(ctx).saveListed([first, "a.md", "outputs/a.md"]);
       expect([ids, have.size, events]).toEqual([[first], 1, []]);
     });
 
@@ -533,6 +532,19 @@ describe.skipIf(!hasZip)("packing with the real zip", () => {
     if (Buffer.byteLength(name) < 200) expect(entry.name).toBe(name);
     expect(checked()).toMatchObject([{ payload: { name: `${name}.zip` } }]);
     expect(leftovers()).toEqual([]);
+  });
+
+  it("does not attach an unchanged zipped file again after a restart of the runner", async () => {
+    const have = new Set<string>();
+    upload = (call) => {
+      if (have.has(idOf(call)!)) return { status: 409, json: { error: "id_conflict" } };
+      have.add(idOf(call)!);
+      return { status: 201, json: { id: idOf(call) } };
+    };
+    put("page.html", "<p>one");
+    const first = await tools.saveListed(["page.html"]);
+    expect(await taskyTools(ctx).saveListed(["page.html"])).toEqual(first);
+    expect(have.size).toBe(1);
   });
 
   it("packs a file that Tasky refuses for its type, and keeps .zip at the end of a long name", async () => {

@@ -267,7 +267,7 @@ export function taskyTools(ctx: ToolContext): {
           });
         }
         if (all.length > MAX_LISTED) notSaved(`${all.length - MAX_LISTED} more files`, "The result lists more than 50 files, the most Tasky takes from one run.");
-        return [...saved.map((s) => s.id), ...others];
+        return [...new Set([...saved.map((s) => s.id), ...others])];
       } finally {
         limit.end();
       }
