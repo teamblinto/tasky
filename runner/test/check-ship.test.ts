@@ -164,7 +164,7 @@ describe.runIf(systemd)("the rehearsal", () => {
     github.set.reviewNotes = "newest";
     const { code, bad } = await run(["oldpage"]);
     expect(code).toBe(1);
-    expect(bad).toEqual([expect.stringContaining("COUNTS for the new one")]);
+    expect(bad).toEqual([expect.stringMatching(/COUNTS for the new one\. Run this item again first.*Only if it says so again.*fallback/)]);
   }, 60_000);
 
   it("proves nothing by an approval that was sent too early, and asks again", async () => {
@@ -173,7 +173,7 @@ describe.runIf(systemd)("the rehearsal", () => {
     const early = (time: number, number: number) => void (time === 1 && github.review(number, BOB, "APPROVED"));
     const { bad, lines } = await run(["oldpage"], early);
     expect(lines.join("\n")).toContain("sent too early");
-    expect(bad).toEqual([expect.stringContaining("COUNTS for the new one")]);
+    expect(bad).toEqual([expect.stringMatching(/COUNTS for the new one\. Run this item again first.*Only if it says so again.*fallback/)]);
     expect(new Set(lines.flatMap((line) => /^DO NOW.*\/pull\/(\d+)/.exec(line)?.[1] ?? [])).size).toBe(2);
 
     const always = await run(["oldapp"], (_, number) => {
@@ -228,6 +228,56 @@ describe.runIf(systemd)("the rehearsal", () => {
     github.set.late = 400;
     const { bad } = await run(["cancelled"]);
     expect(bad).toEqual([]);
+  }, 60_000);
+
+  it("fails when a change that isn't taken back ends before the second restart", async () => {
+    created();
+    github.noRevert();
+    const { bad } = await run(["restarted"]);
+    expect(bad).toEqual([expect.stringMatching(/^FAIL {2}restarted: stopped; .*could not be taken back/)]);
+  }, 60_000);
+
+  it("proves nothing if the person asks for changes twice", async () => {
+    created();
+    const { bad } = await run(["risky"], (_, number) => {
+      github.review(number, BOB, "CHANGES_REQUESTED", "Use another word.");
+      return true;
+    });
+    expect(bad).toEqual([expect.stringMatching(/^NOT RUN {2}risky, approved: .*has to be Approve/)]);
+  }, 60_000);
+
+  it("takes the same rules in another order for the same", async () => {
+    created();
+    const turned = (value: unknown): unknown =>
+      Array.isArray(value) ? value.map(turned).reverse() : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, v]) => [key, turned(v)] as const).reverse()) : value;
+    const { bad } = await run(["bypass"], (time) => {
+      const now = github.ruleset();
+      github.keep({ ...now, rules: turned(now.rules) as typeof now.rules, bypass_actors: time === 1 ? [{ actor_id: 12 }] : [] });
+      return true;
+    });
+    expect(bad).toEqual([]);
+  }, 60_000);
+
+  it("asks nobody for the bypass if GitHub merges without it", async () => {
+    created();
+    github.keep({ ...github.ruleset(), rules: [] });
+    const { all, lines } = await run(["bypass"]);
+    expect(all).toEqual([expect.stringMatching(/^FAIL {2}bypass, refused before: merged/)]);
+    expect(lines.join("\n")).not.toContain("DO NOW");
+  }, 60_000);
+
+  it("asks again when one read fails", async () => {
+    created();
+    github.set.trips = /\/jobs$/;
+    const { bad } = await run(["cancelled"]);
+    expect([bad, github.set.trips]).toEqual([[], undefined]);
+  }, 60_000);
+
+  it("says why a run was not cancelled", async () => {
+    created();
+    github.set.refuses = "/actions/runs/";
+    const { bad } = await run(["cancelled"]);
+    expect(bad).toEqual([expect.stringMatching(/^FAIL {2}cancelled: .*cancel.*403/)]);
   }, 60_000);
 
   it("proves nothing if the person approves where they should refuse", async () => {

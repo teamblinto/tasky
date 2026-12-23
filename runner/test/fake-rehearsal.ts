@@ -29,7 +29,7 @@ export function fakeRehearsal(root: string, name: string) {
   git(bare, "init", "--quiet", "--bare", "--initial-branch=main");
 
   // An App without the permission Workflows brings no workflow files but those that are there.
-  writeFileSync(path.join(bare, "hooks/update"), '#!/bin/sh\ncase $1 in refs/heads/tasky/*) for b in main before; do git diff --quiet $b "$3" -- .github/workflows && exit 0; done; exit 1 ;; esac\n', { mode: 0o700 });
+  writeFileSync(path.join(bare, "hooks/update"), '#!/bin/sh\ncase $1 in refs/heads/tasky/*-revert) [ ! -e norevert ] || exit 1 ;; esac\ncase $1 in refs/heads/tasky/*) for b in main before; do git diff --quiet $b "$3" -- .github/workflows && exit 0; done; exit 1 ;; esac\n', { mode: 0o700 });
 
   // rehearsal-repo.sh itself, with a push that ends here and a `gh` that notes what it is told.
   // It keeps the ruleset, and a PUT leaves nothing of the old one: GitHub doesn't say what becomes of a field that is left out.
@@ -68,8 +68,8 @@ if (/rulesets/.test(at)) {
   const comments: { id: number; pull: number; user: { id: number; login: string }; body: string }[] = [];
   const runs: Run[] = [];
   const writes: string[] = [];
-  /** `late`: how long GitHub goes on showing the old try, in ms. `refuses`: a path that the App may not read. `tells`: whether GitHub says who may bypass. */
-  const set = { reviewNotes: "seen" as "seen" | "newest", late: 0, refuses: "", tells: true };
+  /** `late`: how long GitHub goes on showing the old try, in ms. `refuses`: a path that the App may not read. `tells`: whether GitHub says who may bypass. `trips`: a path whose next read gives a 502, once. */
+  const set = { reviewNotes: "seen" as "seen" | "newest", late: 0, refuses: "", tells: true, trips: undefined as RegExp | undefined };
   type Ruleset = { rules?: Rule[]; bypass_actors?: { actor_id: number }[] };
   const ruleset = (): Ruleset => (existsSync(kept) ? (JSON.parse(readFileSync(kept, "utf8")) as Ruleset) : {});
   const rules = () => ruleset().rules ?? [];
@@ -181,6 +181,10 @@ if (/rulesets/.test(at)) {
     look();
     const [, kind, second = "", third = "", fourth = "", fifth = ""] = at.split("/");
     const q = url.searchParams;
+    if (method === "GET" && set.trips?.test(at)) {
+      set.trips = undefined;
+      return no(502, "Bad Gateway");
+    }
     if (set.refuses && at.startsWith(set.refuses)) return no(403, "Resource not accessible by integration");
     if (at === "") return { json: { full_name: name } };
     if (kind === "pulls" && !second) {
@@ -242,6 +246,8 @@ if (/rulesets/.test(at)) {
   return {
     bare, git, head, pulls, runs, writes, set, make,
     told, ruleset,
+    /** From now on GitHub takes no revert. */
+    noRevert: () => writeFileSync(path.join(bare, "norevert"), ""),
     keep: (now: Ruleset) => writeFileSync(kept, JSON.stringify(now)),
     /** After `make("create")`. */
     ready: () => void git(bare, "clone", "--quiet", bare, work),

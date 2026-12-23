@@ -92,7 +92,28 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
   const slice = `tasky-test-${createId()}.slice`;
   const redactor = createRedactor({ token: config.token, secrets: [settings.keyPem], home });
   const print = (line: string) => o.print(redactor.redact(line).replaceAll(home, "~"));
-  const github = createGitHub({ settings, redactor });
+  /** GitHub is out of reach for a while. */
+  const isPassing = (error: unknown) => (error instanceof GitHubError && error.passing) || (error as Error).name === "TimeoutError" || error instanceof TypeError;
+  /** Asks again for a minute, so that one bad moment of GitHub is no result. Only for what may be asked twice. */
+  const patient =
+    <A extends unknown[], R>(call: (...args: A) => Promise<R>) =>
+    async (...args: A): Promise<R> => {
+      for (const end = performance.now() + MINUTE; ; ) {
+        try {
+          return await call(...args);
+        } catch (error) {
+          const wait = Math.max(LOOK, (error as GitHubError).retryAfter ?? 0);
+          if (!isPassing(error) || performance.now() + wait > end) throw error;
+          await sleep(wait, stop);
+        }
+      }
+    };
+  const client = createGitHub({ settings, redactor });
+  const github: typeof client = {
+    ...client,
+    ...{ token: patient(client.token), botLogin: patient(client.botLogin), pull: patient(client.pull), pulls: patient(client.pulls), comments: patient(client.comments), reviews: patient(client.reviews) },
+    ...{ workflowRuns: patient(client.workflowRuns), jobs: patient(client.jobs), checkRuns: patient(client.checkRuns) },
+  };
   const lines = counter(print);
   const check = (item: string, good: boolean, detail: string) => lines.line(verdict(!good, good), item, detail);
   const main = turns();
@@ -107,7 +128,7 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
 
   type Answer = { status: number; json: Record<string, unknown> | null; said: string };
   /** A call that the runner's client doesn't have, as the App and for this repository only. */
-  async function ask(method: "GET" | "POST" | "PUT" | "DELETE", at: string, body?: unknown): Promise<Answer> {
+  async function askOnce(method: "GET" | "POST" | "PUT" | "DELETE", at: string, body?: unknown): Promise<Answer> {
     const res = await fetch(`https://api.github.com/repos/${name}${at}`, {
       method,
       redirect: "manual",
@@ -120,8 +141,11 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
     try {
       json = JSON.parse(text) as Answer["json"];
     } catch {}
-    return { status: res.status, json, said: typeof json?.message === "string" ? json.message : "" };
+    const said = typeof json?.message === "string" ? json.message : "";
+    if (method === "GET" && (res.status === 429 || res.status >= 500 || /rate limit/i.test(said))) throw new GitHubError(res.status, true, `GitHub answered ${res.status} to ${at}: ${said}`);
+    return { status: res.status, json, said };
   }
+  const ask: typeof askOnce = (method, at, body) => (method === "GET" ? patient(askOnce) : askOnce)(method, at, body);
 
   /** Looks until there is an answer. GitHub may be out of reach for a while. */
   async function until<T>(what: string, ms: number, look: () => T | Promise<T>, person = false): Promise<NonNullable<Exclude<T, false>>> {
@@ -133,8 +157,7 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
         const found = await look();
         if (found) return found as NonNullable<Exclude<T, false>>;
       } catch (error) {
-        const passing = (error instanceof GitHubError && error.passing) || (error as Error).name === "TimeoutError" || error instanceof TypeError;
-        if (!passing) throw error;
+        if (!isPassing(error)) throw error;
         wait = Math.max(wait, (error as GitHubError).retryAfter ?? 0);
       }
       if (performance.now() > end) throw new Late(`${what}: not within ${Math.round(ms / MINUTE)} minutes`, person);
@@ -285,7 +308,6 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
     }
     const state = await reaches(task, ["reverted", "stopped", "live"]);
     const all = await reverts(task);
-    if (!during) return lines.line("NOT RUN", item, "the change had come to its end before the second restart");
     const { repo } = await clone();
     const gone = await repo.rev(`${MAIN}:docs/cases/${task.id}.md`).then(() => false, () => true);
     const bot = await github.botLogin();
@@ -293,7 +315,10 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
     const deploy = async (sha: string | null | undefined) => (sha && (await newest({ head_sha: sha, branch: "main", event: "push" }, "deploy.yml"))?.conclusion) || "none";
     const [bad, back] = [await deploy((await pullOf(task)).merge_commit_sha), await deploy(all[0]?.merge_commit_sha)];
     const once = bad === "failure" && back === "success" && all.length === 1 && !!all[0].merged_at && told === 1;
-    check(item, state === "reverted" && once && gone, `${state}; its deploy: ${bad}, the deploy that takes it back: ${back}; ${all.length} pull request(s) to take it back, ${told} comment(s) for the approver, its file is ${gone ? "gone from" : "STILL ON"} main. ${state === "reverted" ? "" : why(task)}`);
+    const good = state === "reverted" && once && gone;
+    // Only a good end proves nothing then. A bad one may come from the first restart.
+    if (good && !during) return lines.line("NOT RUN", item, "the change had come to its end before the second restart");
+    check(item, good, `${state}; its deploy: ${bad}, the deploy that takes it back: ${back}; ${all.length} pull request(s) to take it back, ${told} comment(s) for the approver, its file is ${gone ? "gone from" : "STILL ON"} main. ${state === "reverted" ? "" : why(task)}`);
   }
 
   // ---- Items ----
@@ -314,8 +339,10 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
     const review = await until("the approval", PERSON, async () => (await approvals(it.pull.number))[0], true);
     await it.repo.fetch(await github.token(name));
     const { approved } = await approval({ github, repo: it.repo, name, number: it.pull.number, approvers: [approver] }, next);
-    const noted = review.commit_id === it.head ? "the commit the person saw" : review.commit_id === next ? "the NEW commit, which the person did not see (if the page was loaded again, this says nothing: run the item again)" : "another commit";
-    check(item, !approved && review.commit_id === it.head, `GitHub noted ${noted}, so the approval ${approved ? "COUNTS for the new one: build the fallback of section 3 first" : "doesn't count for the new one"}`);
+    const noted = review.commit_id === it.head ? "the commit the person saw" : review.commit_id === next ? "the NEW commit, which the person did not see" : "another commit";
+    const good = !approved && review.commit_id === it.head;
+    const then = " Run this item again first, without loading the page again or pressing Refresh. Only if it says so again is the fallback of section 3 needed";
+    check(item, good, `GitHub noted ${noted}, so the approval ${approved ? "COUNTS" : "doesn't count"} for the new one.${good ? "" : then}`);
 
     const dismissed = await ask("PUT", `/pulls/${it.pull.number}/reviews/${review.id}/dismissals`, { message: "The rehearsal is over.", event: "DISMISS" });
     if (dismissed.status !== 200) {
@@ -341,23 +368,26 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
     return { first, second };
   }
   const words = { title: "test: rehearsal", message: "" };
-  /** The merge as the runner asks for it. */
-  const merge = (it: { pull: Pull }, sha: string) =>
-    github.merge(name, it.pull.number, { sha, ...words }).then(
-      ({ sha: made }) => ({ merged: made, status: 200, message: "merged", passing: false }),
-      (error: unknown) => {
-        if (!(error instanceof GitHubError)) throw error;
-        return { merged: undefined, status: error.status, message: error.message, passing: error.passing };
-      },
-    );
+  /** The merge as the runner asks for it. If an answer was lost, the pull request says whether it is merged. */
+  const merge = patient(async (it: { pull: Pull }, sha: string): Promise<{ merged?: string; status: number; message: string }> => {
+    try {
+      return { merged: (await github.merge(name, it.pull.number, { sha, ...words })).sha, status: 200, message: "merged" };
+    } catch (error) {
+      if (!(error instanceof GitHubError)) throw error;
+      const now = await github.pull(name, it.pull.number);
+      if (now.merged_at) return { merged: now.merge_commit_sha!, status: 200, message: "merged" };
+      if (error.passing) throw error;
+      return { status: error.status, message: error.message };
+    }
+  });
   /** src/review.ts starts over after these two only. */
-  const refused = (item: string, answer: Awaited<ReturnType<typeof merge>>) => check(item, [405, 409].includes(answer.status) && !answer.passing, answer.message);
+  const isRefusal = ({ status }: { status: number }) => [405, 409].includes(status);
+  const refused = (item: string, answer: Awaited<ReturnType<typeof merge>>) => check(item, isRefusal(answer), answer.message);
 
   /** `value`: "always", "never" and so on, whether this App may pass over the ruleset. Without one, `said` tells why. */
   async function mayBypass(): Promise<{ value?: string; said: string }> {
     const read = async (at: string) => {
       const { status, json, said } = await ask("GET", at);
-      if (status === 429 || status >= 500 || /rate limit/i.test(said)) throw new GitHubError(status, true, `GitHub answered ${status} to ${at}`);
       return status === 200 ? { json, said: "" } : { json: null, said: `the App could not read ${at}: GitHub answered ${status} ${said}` };
     };
     const all = await read("/rulesets?per_page=100");
@@ -368,9 +398,20 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
     const value = json?.current_user_can_bypass;
     return typeof value === "string" ? { value, said: `GitHub tells the App: "${value}"` } : { said: said || "GitHub doesn't tell the App" };
   }
-  /** To see whether they stay the same. */
-  const rulesNow = async () => (await github.rules(name)).map((rule) => JSON.stringify(rule)).sort().join("\n");
+  /** The same text for the same value, whatever the order: no list in a rule depends on it. */
+  function canonical(value: unknown): string {
+    if (Array.isArray(value)) return `[${value.map(canonical).sort().join()}]`;
+    if (value && typeof value === "object") return `{${Object.entries(value).map(([key, v]) => `${JSON.stringify(key)}:${canonical(v)}`).sort().join()}}`;
+    return JSON.stringify(value);
+  }
+  const rulesNow = async () => canonical(await github.rules(name));
 
+  const cancel = patient(async (run: WorkflowRun) => {
+    const { status, said } = await ask("POST", `/actions/runs/${run.id}/cancel`);
+    const words = `the run could not be cancelled: GitHub answered ${status} ${said}`;
+    // 409: it is over. Then its conclusion says how.
+    if (status !== 202 && status !== 409) throw new GitHubError(status, status >= 500, words);
+  });
   /** GitHub refused a new try. Without the permission it would refuse every one. */
   const noNewTry = (error: Error) => error instanceof GitHubError && !error.passing && !/not accessible/i.test(error.message);
 
@@ -447,7 +488,7 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
         const found = await newest({ head_sha: it.head }, "ci.yml");
         return found?.status === "in_progress" && found;
       });
-      await ask("POST", `/actions/runs/${run.id}/cancel`);
+      await cancel(run);
       const over = await until("the end of the cancelled CI", ACTIONS, async () => {
         const found = await newest({ head_sha: it.head }, "ci.yml");
         return found?.status === "completed" && found;
@@ -493,7 +534,7 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
           return found?.status === "in_progress" && found;
         });
         const early = await job(run.id);
-        await ask("POST", `/actions/runs/${run.id}/cancel`);
+        await cancel(run);
         const over = await until("the end of the dispatched run", ACTIONS, async () => {
           const found = await find();
           return found?.status === "completed" && found;
@@ -553,8 +594,14 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
       const refusedOnce = task.codes === 2 && (await saidBy("CHANGES_REQUESTED"));
       check("risky, refused once", refusedOnce, refusedOnce ? "the task went back to the code stage by itself" : "it went on WITHOUT being sent back by the person");
       await until("the second question", CHANGE, () => asked(task) > 1 && !task.running && task.change.state === "waiting");
+      const refusals = async () => (await github.reviews(name, task.change.number!)).filter((r) => r.user?.id === approver.id && r.state === "CHANGES_REQUESTED").length;
+      const before = await refusals();
       person("risky", `${how} This time choose Approve, and send it.`);
       await until("the approval", PERSON, () => task.change.state !== "waiting", true);
+      // The task went back once more, as it should.
+      if ((task.codes > 2 || task.next === "code") && (await refusals()) > before && !(await saidBy("APPROVED"))) {
+        return lines.line("NOT RUN", "risky, approved", "you asked for changes again, but the second answer has to be Approve");
+      }
       const state = await reaches(task, ["live", "reverted", "stopped", "waiting"]);
       const approved = await saidBy("APPROVED");
       check("risky, approved", state === "live" && approved, `${state}${approved ? "" : " WITHOUT an approval"}; nobody moved the task. ${state === "live" ? "" : why(task)}`);
@@ -574,7 +621,9 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
         await deployed(moved.merged!);
         const rules = await rulesNow();
         // Otherwise a merge later on says nothing about the bypass.
-        refused("bypass, refused before", await merge(first, first.head));
+        const without = await merge(first, first.head);
+        refused("bypass, refused before", without);
+        if (!isRefusal(without)) return;
         const command = `runner/scripts/rehearsal-repo.sh`;
         person("bypass", `run: ${command} bypass-on ${name} ${settings.appId}`);
         let value: string | undefined;
@@ -594,13 +643,13 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
           if (same) {
             check("bypass, seen by the App", value !== "never", value ? told.said : `${told.said}, so the runner can't refuse such a repository`);
             if (last.merged) check("bypass, a branch that is behind", true, "GitHub MERGED it though main had moved. So the App must be on no bypass list");
-            else check("bypass, a branch that is behind", [405, 409].includes(last.status) && !last.passing, `still refused: ${last.message}`);
+            else check("bypass, a branch that is behind", isRefusal(last), `still refused: ${last.message}`);
           }
         } finally {
           person("bypass", `run: ${command} bypass-off ${name}`);
         }
         if (last.merged) await deployed(last.merged);
-        if (value === undefined) return lines.line("NOT RUN", "bypass, off again", "GitHub doesn't tell: look at the ruleset. Its bypass list must be empty, and its four rules there");
+        if (value === undefined) return lines.line("NOT RUN", "bypass, off again", "GitHub doesn't tell. Look at the ruleset by hand: its bypass list must be empty, and its four rules there");
         await until("the empty bypass list", PERSON, async () => (await mayBypass()).value === "never", true);
         const back = (await rulesNow()) === rules;
         check("bypass, off again", back, back ? "the App may no longer bypass, and the rules are the same as before" : "the App may no longer bypass, but the rules are NOT the same as before: make the repository again");

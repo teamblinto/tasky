@@ -123,7 +123,7 @@ export REHEARSAL_KEY_FILE=/home/tasky/.config/tasky/github-app.pem
 node scripts/check-ship.ts                 # or only some items: node scripts/check-ship.ts lease risky
 ```
 
-Lines with DO NOW say what a person must press on GitHub, within 15 minutes each. Every other line must say PASS. NOT RUN means that nothing is proven: run that item again. A rehearsal that passes says nothing about the settings of the real repository: check steps 2 and 3 there by hand.
+Lines with DO NOW say what a person must press on GitHub, within 15 minutes each. Every other line must say PASS. NOT RUN means that nothing is proven: run that item again, unless the line says to look by hand. A rehearsal that passes says nothing about the settings of the real repository: check steps 2 and 3 there by hand.
 
 The script closes its pull requests and deletes its branches. If it was killed, these stay, and so do a folder `tasky-rehearsal-…` in the temporary folder, maybe the App on the bypass list, and a `main` whose deploy failed, with which no item starts any more: delete the repository and make it again. When you are done, take the App off the repository, delete the repository by hand, and start the runner.
 
