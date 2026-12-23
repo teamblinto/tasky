@@ -1,7 +1,7 @@
 // A run from its claim to its finish, with real processes: a stand-in for Claude
 // Code, and one for Tasky. All that counts is what Tasky received.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,6 +11,7 @@ import { launchClaude } from "../src/launch.ts";
 import { createRedactor } from "../src/redact.ts";
 import { createRuns, type RunDeps } from "../src/run.ts";
 import { stopScope } from "../src/scope.ts";
+import { createSpool, type Claim } from "../src/spool.ts";
 import { createTasky } from "../src/tasky.ts";
 import { fakeTasky, type Answer, type Call } from "./fake-tasky.ts";
 
@@ -95,11 +96,14 @@ async function setup(o: { answer?: (call: Call, what: string) => Answer | Promis
   const lines: string[] = [];
   const plays = new Map<string, Step[]>();
   const jobs = new Map<string, RunJob>();
-  const runs = createRuns({
+  const spoolDir = path.join(home, "spool");
+  /** As when the runner starts: it reads what is in the folder. */
+  const newRunner = () => createRuns({
     redactor: createRedactor({ token: TOKEN, home }),
     webDomains: [],
     limits: { memoryMax: "500M", slice: SLICE },
     home,
+    spool: createSpool({ dir: spoolDir, log: (line) => lines.push(line) }),
     log: (line) => lines.push(line),
     scope: (job) => `tasky-test-${job.id}-${job.attempt}`,
     launch: (options, scope, ...rest) => {
@@ -108,8 +112,9 @@ async function setup(o: { answer?: (call: Call, what: string) => Answer | Promis
       return launchClaude({ ...options, command: "/usr/bin/env", args: [...env, process.execPath, path.join(import.meta.dirname, "fake-claude.mjs"), ...options.args] }, scope, ...rest);
     },
     ...o.deps,
-    times: { check: 20, interrupt: 400, exit: 400, stopAgain: 20, stopFor: 200, memoryAgain: 10, gather: 30, silence: 60, ...o.times },
+    times: { check: 20, interrupt: 400, exit: 400, stopAgain: 20, stopFor: 200, memoryAgain: 10, gather: 30, silence: 60, pace: 0, ...o.times },
   });
+  let runs = newRunner();
   const tasky = createTasky({ url: server.url, token: TOKEN });
 
   function start(steps: Step[], job = newJob()) {
@@ -145,7 +150,15 @@ async function setup(o: { answer?: (call: Call, what: string) => Answer | Promis
     expect(r.events().map((e) => e.seq)).toEqual(r.events().map((_, n) => r.job.nextSeq + n));
     return { ...r, body };
   }
-  return { start, run, runs, lines, server };
+  /** Another runner takes over, and sends what the one before left. */
+  function restart() {
+    runs = newRunner();
+    const stop = new AbortController();
+    return { stop, done: runs.recover(tasky, stop.signal), runs };
+  }
+  /** What waits for Tasky, as it is on disk. */
+  const files = () => (existsSync(spoolDir) ? readdirSync(spoolDir) : []);
+  return { start, run, restart, files, spoolDir, isRunning: (id: string) => runs.isRunning(id), unheard: () => runs.unheard(), lines, server };
 }
 
 const HANG: Step[] = [["say", "Working"], ["hang"]];
@@ -474,7 +487,7 @@ describe("a lost lease", () => {
     const calls = r.seen().length;
     await new Promise((done) => setTimeout(done, 200));
     expect([r.finishes(), r.seen().length, r.pids().some(alive)]).toEqual([[], calls, false]);
-    expect(t.runs.isRunning(r.job.taskId)).toBe(false);
+    expect(t.isRunning(r.job.taskId)).toBe(false);
   });
 
   it("is noticed by the finish too", async () => {
@@ -486,23 +499,25 @@ describe("a lost lease", () => {
 });
 
 describe("sending", () => {
-  it("reads no further while Tasky is slow, which counts as no silence, and loses nothing", async () => {
-    let slow = true;
-    const t = await setup({ times: { stalled: 300 }, answer: async (call, what) => {
-      if (what === "events" && slow && call.body.includes("word")) await new Promise((done) => setTimeout(done, 1500));
-      return undefined;
-    } });
+  it("lets Claude go on while Tasky is away, keeps all of it on disk, and loses nothing", async () => {
+    let away = true;
+    const t = await setup({ answer: (_, what) => (away && what !== "task" ? { status: 503 } : undefined) });
     const words = Array.from({ length: 600 }, (_, n): Step => ["say", `word ${n}`]);
     const r = t.start([...words, ["done"]]);
-    await vi.waitFor(() => expect(r.events().length).toBeGreaterThan(0), 10_000);
-    slow = false;
+    // Claude is done though nothing was taken.
+    await vi.waitFor(() => expect(r.notes()).toContain("stdin closed"), 10_000);
+    const [file] = t.files();
+    await vi.waitFor(() => expect(readFileSync(path.join(t.spoolDir, file), "utf8")).toContain('"finish"'), 10_000);
+    away = false;
     await r.done;
     expect(r.finishes().map((f) => f.body.outcome)).toEqual(["completed"]);
-    expect(r.events().map((e) => (e.payload as { text: string }).text)).toEqual(words.map(([, text]) => text));
+    // Whatever Tasky refused came again, in order.
+    const got = [...new Map(r.events().map((e) => [e.seq, e])).values()];
+    expect(got.map((e) => (e.payload as { text: string }).text)).toEqual(words.map(([, text]) => text));
     expect(r.seen().at(-1)!.what).toBe("finish");
     expect(Math.max(...r.calls().map((c) => c.events.length))).toBe(64);
-    expect(r.notes()).not.toContain("interrupt");
-  });
+    expect([r.notes().includes("interrupt"), t.files()]).toEqual([false, []]);
+  }, 20_000);
 
   it("goes on after errors of Tasky, with one finish that it takes", async () => {
     let n = 0;
@@ -589,7 +604,7 @@ describe("an end that Tasky can never take", () => {
     const t = await setup({ times: { deliver: 1500 }, answer: (call, name) => (on && refuse(call, name) ? { status: 500 } : undefined) });
     const r = t.start([["say", "last words"], ["done"]]);
     await r.done;
-    await vi.waitFor(() => expect(t.runs.isRunning(r.job.taskId)).toBe(false));
+    await vi.waitFor(() => expect(t.isRunning(r.job.taskId)).toBe(false));
     const calls = r.seen().length;
     await new Promise((done) => setTimeout(done, 1200));
     // No call that would renew the lease.
@@ -604,13 +619,182 @@ describe("an end that Tasky can never take", () => {
   }, 10_000);
 });
 
+describe("a stop of the runner", () => {
+  const hold = (what: string, calls: { on: boolean }) => ({ times: { deliverInStop: 300 }, answer: (_: Call, name: string) => (calls.on && name === what ? { status: 503 } : undefined) });
+
+  it("leaves a finish that waits, and the next runner sends it with the old lease", async () => {
+    const away = { on: true };
+    const t = await setup(hold("finish", away));
+    const r = t.start([["say", "Hm"], ["done"]]);
+    await vi.waitFor(() => expect(r.finishes().length).toBe(1), 10_000);
+    const at = performance.now();
+    r.stop.abort();
+    await r.done;
+    expect(performance.now() - at).toBeLessThan(1000);
+    expect(t.files().length).toBe(1);
+
+    away.on = false;
+    await t.restart().done;
+    expect(r.finishes().length).toBe(2);
+    expect(r.finishes()[1].body).toEqual(r.finishes()[0].body);
+    expect([r.events().length, t.files()]).toEqual([1, []]);
+  });
+
+  it("leaves a backlog too, which then comes before the finish", async () => {
+    const away = { on: true };
+    const t = await setup(hold("events", away));
+    const words = Array.from({ length: 300 }, (_, n): Step => ["say", `word ${n}`]);
+    const r = t.start([...words, ["say", "last"], ["hang"]]);
+    await vi.waitFor(() => expect(readFileSync(path.join(t.spoolDir, t.files()[0]), "utf8")).toContain('"last"'), 10_000);
+    r.stop.abort();
+    await r.done;
+    expect(r.finishes()).toEqual([]);
+
+    away.on = false;
+    const before = r.seen().length;
+    await t.restart().done;
+    const seen = r.seen().slice(before);
+    expect(seen.flatMap((s) => (s.what === "events" ? s.body.events.map((e) => e.seq) : []))).toEqual(Array.from({ length: 301 }, (_, n) => n + 1));
+    expect(seen.at(-1)).toMatchObject({ what: "finish", body: { outcome: "paused", used: { turns: 301 }, sessionId: expect.any(String) } });
+    expect(t.files()).toEqual([]);
+  });
+});
+
+describe("what an earlier runner left", () => {
+  const next = { kind: "resume" as const, text: "" };
+  /** A file as a killed runner leaves it. */
+  function left(t: Awaited<ReturnType<typeof setup>>, change: (claim: Claim) => void = () => {}, more: Partial<RunJob> = {}) {
+    const job = newJob(more);
+    job.lease = `old-${job.id}`;
+    const claim = createSpool({ dir: t.spoolDir, log: () => {} }).claim(job);
+    claim.begin();
+    claim.accept();
+    claim.session("s1");
+    claim.add({ kind: "message", payload: { text: "one" } }, { turns: 7, seconds: 80 });
+    change(claim);
+    claim.release();
+    return job;
+  }
+  const sent = (t: Awaited<ReturnType<typeof setup>>, job: RunJob) =>
+    t.server.calls.filter((c) => c.url.includes(job.id)).map((c) => ({ what: c.url.split("/").at(-1), lease: c.headers["x-lease-token"], body: JSON.parse(c.body.toString()) as EventsBody & FinishBody }));
+  const ends = (t: Awaited<ReturnType<typeof setup>>, job: RunJob) => sent(t, job).flatMap((c) => (c.what === "finish" ? [c.body] : []));
+
+  it.each<[string, (claim: Claim) => void, object]>([
+    ["a crash counts as an attempt", () => {}, { outcome: "failed", code: "runner_lost", retryable: true }],
+    ["a stop that took too long doesn't", (claim) => claim.stop(), { outcome: "paused" }],
+    ["an end is sent as it was", (claim) => (claim.stop(), claim.end({ outcome: "needs_input", summary: "Hm", questions: ["Which?"], used: { turns: 7, seconds: 80 }, sessionId: "s1" })), { outcome: "needs_input", questions: ["Which?"] }],
+  ])("is sent before the finish, and %s", async (_, change, body) => {
+    const t = await setup();
+    const job = left(t, change);
+    await t.restart().done;
+    const calls = sent(t, job);
+    expect(calls.map((c) => [c.what, c.lease])).toEqual([["events", job.lease], ["finish", job.lease]]);
+    expect(calls[0].body.events).toEqual([{ seq: 1, kind: "message", payload: { text: "one" } }]);
+    expect(finishBody.parse(calls[1].body)).toMatchObject({ ...body, sessionId: "s1", used: { turns: 7, seconds: 80 } });
+    expect(t.files()).toEqual([]);
+    expect(t.lines.join()).not.toContain(job.lease);
+  });
+
+  it("costs a run no attempt that was only waiting for its turn", async () => {
+    const t = await setup();
+    const job = newJob();
+    createSpool({ dir: t.spoolDir, log: () => {} }).claim(job).release();
+    await t.restart().done;
+    expect(ends(t, job)).toMatchObject([{ outcome: "paused" }]);
+  });
+
+  it("ends as cancelled if it was cancelled meanwhile", async () => {
+    const t = await setup(cancel);
+    const job = left(t, (claim) => claim.end({ outcome: "completed", summary: "Done", files: [] }));
+    await t.restart().done;
+    expect(ends(t, job).map((body) => finishBody.parse(body).outcome)).toEqual(["canceled"]);
+  });
+
+  it("goes when its lease is lost, but an end waits for the next attempt, also after one more restart", async () => {
+    const old = new Set<unknown>();
+    const t = await setup({ answer: (call) => (old.has(call.headers["x-lease-token"]) ? { status: 409, json: { error: "lease_lost" } } : undefined) });
+    const crashed = left(t);
+    const done = left(t, (claim) => claim.end({ outcome: "completed", summary: "Done before", files: [] }), { taskId: "other12345" });
+    old.add(crashed.lease).add(done.lease);
+    await t.restart().done;
+    expect([ends(t, crashed), t.files()]).toEqual([[], [`${done.id}.1.jsonl`]]);
+
+    const calls = t.server.calls.length;
+    await t.restart().done;
+    expect(t.server.calls.length).toBe(calls);
+    const again = t.start([["say", "Again"], ["done"]], { ...done, lease: "new-lease", attempt: 2, next });
+    await again.done;
+    expect(again.notes()).toEqual([]);
+    expect(again.events().at(-1)).toEqual({ seq: 1, kind: "message", payload: { text: "one" } });
+    expect(again.finishes().at(-1)!.body).toMatchObject({ outcome: "completed", summary: "Done before" });
+    expect(t.files()).toEqual([]);
+  });
+
+  it("is never sent for a new decision", async () => {
+    const t = await setup({ answer: (call) => (String(call.headers["x-lease-token"]).startsWith("old-") ? { status: 409, json: { error: "lease_lost" } } : undefined) });
+    const job = left(t, (claim) => claim.end({ outcome: "completed", summary: "Done before", files: [] }));
+    await t.restart().done;
+    expect(t.files().length).toBe(1);
+    const again = t.start([["say", "Again"], ["done", { summary: "New" }]], { ...job, lease: "new", attempt: 2, next: { kind: "changes", text: "Shorter" } });
+    await again.done;
+    expect(again.finishes().at(-1)!.body).toMatchObject({ summary: "New" });
+    expect(t.files()).toEqual([]);
+  });
+
+  it("isn't claimed again before Tasky has answered for it", async () => {
+    let away = true;
+    const t = await setup({ answer: () => (away ? { status: 503 } : undefined) });
+    left(t);
+    const r = t.restart();
+    expect(t.unheard()).toBe(true);
+    away = false;
+    await r.done;
+    expect(t.unheard()).toBe(false);
+  });
+
+  it("waits for as long as Tasky answers nothing at all, and a stop still ends that soon", async () => {
+    const t = await setup({ times: { deliver: 200, deliverInStop: 200 }, answer: () => ({ status: 503 }) });
+    const job = left(t, (claim) => claim.end({ outcome: "completed", summary: "Done", files: [] }));
+    const r = t.restart();
+    await new Promise((done) => setTimeout(done, 1000));
+    expect([t.isRunning(job.taskId), t.files().length]).toEqual([true, 1]);
+    const at = performance.now();
+    r.stop.abort();
+    await r.done;
+    expect(performance.now() - at).toBeLessThan(1000);
+    expect(t.files().length).toBe(1);
+  });
+
+  it("is sent for 5 runs at once at most, and those of one task one after another", async () => {
+    const now = new Set<string>();
+    let most = 0;
+    const t = await setup({ answer: async (call) => {
+      const id = call.url.split("/")[4];
+      now.add(id);
+      most = Math.max(most, now.size);
+      await new Promise((done) => setTimeout(done, 20));
+      if (call.url.endsWith("/finish")) now.delete(id);
+      return undefined;
+    } });
+    const jobs = Array.from({ length: 20 }, () => left(t, undefined, { taskId: createId() }));
+    await t.restart().done;
+    expect(most).toBe(5);
+    expect(jobs.map((job) => ends(t, job).length)).toEqual(jobs.map(() => 1));
+
+    most = 0;
+    for (let n = 0; n < 4; n++) left(t);
+    await t.restart().done;
+    expect(most).toBe(1);
+  });
+});
+
 describe("runs side by side", () => {
   it("never has two of one task at once", async () => {
     const t = await setup();
     const first = t.start([["say", "one"], ["sleep", 500], ["done"]]);
     const second = t.start([["say", "two"], ["done"]]);
     const other = t.start([["say", "three"], ["done"]], newJob({ taskId: "other12345" }));
-    expect([t.runs.isRunning("task123456"), t.runs.isRunning("none123456")]).toEqual([true, false]);
+    expect([t.isRunning("task123456"), t.isRunning("none123456")]).toEqual([true, false]);
     await other.done;
     expect(first.finishes()).toEqual([]);
     await second.begun();
@@ -619,7 +803,7 @@ describe("runs side by side", () => {
     expect(second.finishes().map((f) => f.body.outcome)).toEqual(["completed"]);
     // It kept its lease while it waited.
     expect(second.calls().length).toBeGreaterThan(3);
-    await vi.waitFor(() => expect(t.runs.isRunning("task123456")).toBe(false));
+    await vi.waitFor(() => expect(t.isRunning("task123456")).toBe(false));
   });
 
   it("doesn't start while a process of an earlier one may be left, and says so", async () => {
@@ -629,7 +813,7 @@ describe("runs side by side", () => {
     const first = t.start([["say", "one"], ["done"]], stuck);
     await first.done;
     expect(first.finishes().map((f) => f.body)).toMatchObject([{ outcome: "failed", code: "claude_error" }]);
-    expect(t.runs.isRunning("task123456")).toBe(true);
+    expect(t.isRunning("task123456")).toBe(true);
     const second = t.start([["done"]]);
     await second.done;
     expect(second.finishes().map((f) => f.body)).toMatchObject([{ outcome: "failed", code: "start_failed", retryable: true }]);

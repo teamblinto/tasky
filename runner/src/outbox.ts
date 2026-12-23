@@ -1,25 +1,16 @@
-// The way of a run's events to Tasky: in order, one call at a time, and an empty
-// call when nothing happens, which keeps the lease. The finish comes after
-// `close`. Events wait in memory only.
-import type { RunEvent, RunJob, UsedReport } from "../../lib/runner.ts";
-import { BadToken, LeaseLost, TaskyError, type Tasky } from "./tasky.ts";
+// The way of a run's events to Tasky: through the run's file (src/spool.ts), in
+// order, one call at a time, and an empty call when nothing happens, which keeps
+// the lease. The finish comes after `close` (src/deliver.ts). Only the batch on
+// its way is in memory, so it doesn't matter how long Tasky is away.
+import type { UsedReport } from "../../lib/runner.ts";
+import { MAX_BYTES, MAX_EVENTS, type Claim } from "./spool.ts";
+import { BadToken, fitEvent, LeaseLost, TaskyError, type NewEvent, type Tasky } from "./tasky.ts";
 
-type Unnumbered<E> = E extends RunEvent ? Omit<E, "seq"> : never;
-/** Without secrets: they are removed before a text is cut, and Tasky's client cuts. */
-export type NewEvent = Unnumbered<RunEvent>;
-
-// Copied from T3 Code (MIT License, Copyright (c) 2026 T3 Tools Inc.)
-// Adapted from its ProviderCommitBatch.ts, at 2d4fe89052.
-const MAX_EVENTS = 64;
-const MAX_BYTES = 1024 * 1024;
 /** In ms. */
 const GATHER = 1_000;
 export const SILENCE = 5_000;
-/**
- * As many may wait before Claude's messages are no longer taken from the SDK.
- * That doesn't pause Claude: the SDK keeps on reading into a queue without a limit.
- */
-const MAX_WAITING = 256;
+/** Between two calls with events, so that a backlog leaves other runs their share of Tasky's 600 calls a minute. */
+const PACE = 250;
 /** A refused token may be a mistake that someone is just correcting. */
 export const TOKEN_RETRY = 30_000;
 const TOKEN_PATIENCE = 600_000;
@@ -27,7 +18,7 @@ const TOKEN_PATIENCE = 600_000;
 export type Outbox = ReturnType<typeof createOutbox>;
 
 export function createOutbox(o: {
-  job: Pick<RunJob, "id" | "lease" | "nextSeq">;
+  claim: Claim;
   tasky: Pick<Tasky, "sendEvents">;
   used: () => UsedReport;
   /** Tasky says so with every answer. */
@@ -38,17 +29,16 @@ export function createOutbox(o: {
   /** For tests. */
   gather?: number;
   silence?: number;
+  pace?: number;
 }) {
-  const { job, tasky, gather = GATHER, silence = SILENCE } = o;
+  const { claim, tasky, gather = GATHER, silence = SILENCE, pace = PACE } = o;
   const over = new AbortController();
-  let waiting: { event: RunEvent; size: number }[] = [];
-  let bytes = 0;
-  let seq = job.nextSeq;
-  let accepted = false;
   let closing = false;
   let session: string | undefined;
   let gatherUntil = 0;
   let nextCall = performance.now() + silence;
+  let notBefore = 0;
+  let answeredAt = -Infinity;
 
   let wake = () => {};
   /** Waits `ms`, or until something changed. */
@@ -60,22 +50,10 @@ export function createOutbox(o: {
         done();
       };
     });
-  let forRoom: (() => void)[] = [];
-  const full = () => !over.signal.aborted && waiting.length >= MAX_WAITING;
-  const tellRoom = () => {
-    if (full()) return;
-    forRoom.forEach((done) => done());
-    forRoom = [];
-  };
 
-  /** What waited when it ended early. */
-  let unsent: RunEvent[] = [];
   const abandon = () => {
-    if (accepted && !over.signal.aborted) unsent = waiting.map((w) => w.event);
     over.abort();
-    waiting = [];
     wake();
-    tellRoom();
   };
   const lost = () => {
     abandon();
@@ -86,45 +64,54 @@ export function createOutbox(o: {
   function due(): number {
     const now = performance.now();
     if (session !== undefined) return 0;
-    if (!accepted || !waiting.length) return nextCall - now;
-    return closing || waiting.length >= MAX_EVENTS || bytes >= MAX_BYTES ? 0 : gatherUntil - now;
+    if (!claim.state.accepted || !claim.waiting()) return nextCall - now;
+    return Math.max(notBefore - now, closing || claim.waiting() >= MAX_EVENTS || claim.bytes() >= MAX_BYTES ? 0 : gatherUntil - now);
   }
 
   async function send(): Promise<void> {
-    const batch = accepted ? waiting.slice(0, MAX_EVENTS) : [];
+    const accepted = claim.state.accepted;
+    const events = accepted ? claim.batch() : [];
     const sessionId = session;
+    if (events.length) notBefore = performance.now() + pace;
     let tokenUntil = 0;
     for (;;) {
       try {
-        const body = { events: batch.map((w) => w.event), sessionId, ...(accepted ? { used: o.used() } : {}) };
-        if ((await tasky.sendEvents(job.id, job.lease, body, over.signal)).cancel) o.onCancel();
+        const body = { events, sessionId, ...(accepted ? { used: o.used() } : {}) };
+        const { cancel } = await tasky.sendEvents(claim.id, claim.lease, body, over.signal);
+        // Whoever ended this may have closed the file.
+        if (over.signal.aborted) return;
+        answeredAt = performance.now();
+        if (cancel) o.onCancel();
         break;
       } catch (error) {
         if (over.signal.aborted) return;
-        if (error instanceof LeaseLost || (error instanceof TaskyError && error.status === 404)) return lost();
+        if (error instanceof LeaseLost || (error instanceof TaskyError && error.status === 404)) {
+          claim.lose();
+          return lost();
+        }
         if (error instanceof BadToken) {
           tokenUntil ||= performance.now() + TOKEN_PATIENCE;
-          if (performance.now() >= tokenUntil) return lost();
+          // Once Claude is done, waiting costs nothing.
+          if (!closing && performance.now() >= tokenUntil) return lost();
           const again = performance.now() + TOKEN_RETRY;
           while (!over.signal.aborted && performance.now() < again) await pause(again - performance.now());
           if (over.signal.aborted) return;
           continue;
         }
-        o.log(`run ${job.id}: ${batch.length} events were not sent: ${error instanceof TaskyError ? error.message : ((error as Error | null)?.name ?? "Error")}`);
+        answeredAt = performance.now();
+        o.log(`run ${claim.id}: ${events.length} events were not sent: ${error instanceof TaskyError ? error.message : ((error as Error | null)?.name ?? "Error")}`);
         break;
       }
     }
     if (session === sessionId) session = undefined;
-    waiting = waiting.slice(batch.length);
-    bytes = waiting.reduce((sum, w) => sum + w.size, 0);
+    if (events.length) claim.sent();
     // Those that came meanwhile have waited already.
     gatherUntil = performance.now() + gather;
     nextCall = performance.now() + silence;
-    tellRoom();
   }
 
   const loop = (async () => {
-    while (!over.signal.aborted && !(closing && (!accepted || !waiting.length))) {
+    while (!over.signal.aborted && !(closing && (!claim.state.accepted || !claim.waiting()))) {
       const wait = due();
       await (wait > 0 ? pause(wait) : send());
     }
@@ -132,16 +119,16 @@ export function createOutbox(o: {
   })();
 
   return {
+    /** Too long is cut here, so secrets must be gone before. */
     add(event: NewEvent): void {
       if (closing || over.signal.aborted) return;
-      const size = JSON.stringify(event).length;
-      if (!waiting.length) gatherUntil = performance.now() + gather;
-      waiting.push({ event: { ...event, seq: seq++ } as RunEvent, size });
-      bytes += size;
+      if (!claim.waiting()) gatherUntil = performance.now() + gather;
+      claim.add(fitEvent(event), o.used());
       wake();
     },
     /** Goes with the next call, at once: without it a quick retry would begin a new session. */
     session(id: string): void {
+      claim.session(id);
       session = id;
       wake();
     },
@@ -150,21 +137,21 @@ export function createOutbox(o: {
      * Tasky takes one as the sign that a person's answer has arrived.
      */
     open(): void {
-      if (accepted) return;
-      accepted = true;
+      if (claim.state.accepted) return;
+      claim.accept();
       gatherUntil = performance.now() + gather;
       wake();
     },
-    full,
-    /** Until fewer than 256 events wait, or nothing is sent any more. */
-    room: () => (full() ? new Promise<void>((done) => void forRoom.push(done)) : Promise.resolve()),
     /** Sends all that waits. Takes no more events. */
     close(): Promise<void> {
       closing = true;
       wake();
       return loop;
     },
-    unsent: () => unsent,
+    /** When Tasky last answered a call, by performance.now(). */
+    answeredAt: () => answeredAt,
+    /** It just answered a call that wasn't made here. */
+    answered: () => void (answeredAt = performance.now()),
     /** Ends at once, also a call on its way. */
     abandon,
   };

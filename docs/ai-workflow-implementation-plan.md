@@ -1387,7 +1387,7 @@ Later messages: `answer` sends "Answers to your questions:" and the text, `chang
 - Send a run's events in order, one `sendEvents` call at a time, and call `finish` only after the last one is answered. The client doesn't do this: events still on their way after a finish can be refused with 409 and lost.
 - Never start a job while a process of the same task still runs here. Wait for it to stop first, 5 minutes at most, with the lease kept; then `start_failed`, retryable. This also covers a cancelled run whose lease ran out while Tasky was deploying.
 - Send no event, not even a `note`, before Claude has accepted the first message (6.2). Until then only empty batches keep the lease.
-- Events: collect for 1 second or up to 64 events or 1 MiB. Send an empty batch after 5 seconds of silence, with `used` once Claude has answered. If 256 are waiting, take no more messages from the SDK until some are sent, and pause the timer for `stalled`. This does not pause Claude: the SDK reads its output into a queue in memory that has no limit. P2-15 replaces this rule with the file, in `outbox.ts`.
+- Events: collect for 1 second or up to 64 events or 1 MiB. Send an empty batch after 5 seconds of silence, with `used` once Claude has answered. Take every message from the SDK at once: it would only keep them in memory, and Claude isn't paused by it. They wait in the run's file (P2-15).
 - `classify(ended): FinishBody` in `result.ts`:
 
   | Signal | Outcome |
@@ -1410,8 +1410,8 @@ Later messages: `answer` sends "Answers to your questions:" and the text, `chang
 
 - A valid result wins over every reason of the runner's own to end the run, but a cancel wins over it. When the runner stops while files are saved, it waits 20 seconds for them and then pauses.
 - If a scope can't be stopped for 5 minutes, finish `failed`, `claude_error`, and keep the task taken here until it is gone.
-- While Tasky doesn't take the finish, send empty events every 5 seconds, so that the lease holds. If it runs out all the same (S8) and this runner claims the run again before its finish arrives (S8b no longer works then), the old finish gets 409. The runner keeps it in memory and sends it, after the events that were not sent, under the new lease instead of starting Claude. Only for `completed`, `needs_input` and a `failed` that isn't retryable, only if `attempt` is one higher, and never if `next` is `answer` or `changes`: after a person's decision `attempt` counts from 0 again, and if the first claim after it got lost, `next` still has the decision. The text isn't compared, since a person can write the same twice. Then the work is done again.
-- If Tasky doesn't take the last events and the finish within 10 minutes, stop all calls, the empty ones too, and free the place and the task. The lease then runs out: the next attempt sends the kept end, and the third loss ends the run (S9).
+- While Tasky doesn't take the finish, send empty events every 5 seconds, so that the lease holds. If it runs out all the same (S8) and this runner claims the run again before its finish arrives (S8b no longer works then), the old finish gets 409. The runner keeps it (P2-15) and sends it, after the events that were not sent, under the new lease instead of starting Claude. Only for `completed`, `needs_input` and a `failed` that isn't retryable, only if `attempt` is one higher, and never if `next` is `answer` or `changes`: after a person's decision `attempt` counts from 0 again, and if the first claim after it got lost, `next` still has the decision. The text isn't compared, since a person can write the same twice. Then the work is done again.
+- If Tasky answers other calls but takes no more of the last events, or not the finish, for 10 minutes, stop all calls, the empty ones too, and free the place and the task. The lease then runs out: the next attempt sends the kept end, and the third loss ends the run (S9).
 - A session that is gone ends with an error result. It doesn't count as the run's: a stop, a cancel or a lost lease during its cleanup still ends the run, and no second session starts.
 - A refused token (401) is tried again every 30 seconds for 10 minutes. After that the lease counts as lost.
 - Guests see events and results. So a failed tool call's event doesn't say why, messages of failures are fixed sentences, and paths of the server are taken out of Claude's texts.
@@ -1459,17 +1459,22 @@ Later messages: `answer` sends "Answers to your questions:" and the text, `chang
 
 **Goal:** a deploy of Tasky or a restart of the runner loses nothing.
 **Depends on:** P2-13.
-**Files:** create `runner/src/spool.ts`, `runner/test/spool.test.ts`. Change `runner/src/run.ts`, `runner/src/main.ts`.
+**Files:** create `runner/src/spool.ts` (the files), `runner/src/deliver.ts` (last events and finish), `runner/test/spool.test.ts`, `runner/test/restart.test.ts` with `fake-runner.ts` (the program, killed and started again). Change `runner/src/outbox.ts`, `runner/src/run.ts`, `runner/src/main.ts`, and `runner/src/tasky.ts` (its cuts are used for the file too).
 
 **Changes**
 
-- One file per run in `/home/tasky/runner/spool/<runId>.jsonl`, mode 0600. The first line has the lease and the next number. Each event is added before it is sent, after secrets are removed. The finish body is added too. Delete the file when Tasky has confirmed the finish.
-- Tasky unreachable: keep reading from Claude and keep the events in the file. This replaces the 256 rule in P2-13, which doesn't limit memory: what isn't taken from the SDK waits in its own queue. So take each message at once, write its event to the file and keep only the batch on its way in memory. Send them in order when it answers again. If the file passes 50 MiB, drop `thinking` and tool details first and add a `note`.
-- Start: `stopLeftovers()`, then for each file: send the events that are left with the old lease; if a finish is stored, send it; if the runner stopped cleanly (the file's last line says so), send `paused`; otherwise send `failed` with `runner_lost`, retryable, so a run that crashes the runner fails after three attempts. On `lease_lost`, delete the file. Only then start claiming.
-- `SIGTERM`: interrupt each run, save the session id, add a "stopped cleanly" line, send `paused`. The run then continues in its session after the restart.
+- One file per **claim** in `~/runner/spool/<runId>.<n>.jsonl`, mode 0600 in a 0700 folder. Per claim and not per run, because a run can be claimed again while the end of its attempt before still waits. The highest `n` is the newest. The folder is a parameter of `start`.
+- The first line has the version, run, task, lease, attempt, next number, and whether the job had a person's decision. Every other line is a change: an event (after secrets are removed and it is cut), the last number that Tasky has, the session, `accepted`, `begun`, `stopping`, the finish, `lost`. Lines are only added. A half last line is cut off, a damaged one is skipped, and a file that is unreadable or of another version is left alone and never sent.
+- Each line is written at once, and synced within a second. Only the batch on its way is in memory. Every message is taken from the SDK at once: the 256 rule is gone. A backlog is sent with at least 250 ms between calls, since Tasky takes 600 a minute from all runs together.
+- A file over 50 MiB is written anew without what Tasky has, and with 25 MiB at most: `thinking` goes first, then the details of tools, then the oldest messages. A `note` says how many. If the file can't be written, up to 8 MiB wait in memory by the same rule.
+- Start: `stopLeftovers()`, then for the newest file of each run, 5 at once: the events that are left with the old lease, then the finish. Without one in the file: `paused` if the runner was asked to stop or the work on this claim hadn't begun, else `failed` with `runner_lost`, retryable, so a run that crashes the runner fails after three attempts. `lease_lost` deletes the file, unless it holds an end that is kept (next point).
+- An end that Tasky didn't take, by the rules in P2-13, stays in its file for the next attempt, for a week at most. It is dropped when a later claim of the run begins its work.
+- No claim while Tasky hasn't answered for one of the runner's own runs for 30 seconds, or yet for one from before the start: that claim could bring the same run, and what is left of it would get 409. `want` is 0 then, so Tasky still sees the runner. Once claims are answered this lasts 2 minutes at most, so that one bad run can't stop the others.
+- The 10 minutes of P2-13 count only while Tasky answers other calls. While it answers nothing, the lease runs out by itself, and giving up would only lose what is there.
+- `SIGTERM`: write `stopping` at once, since the process may be ended before the run is. Interrupt each run and write the finish `paused` with the session id. Try to deliver for 5 seconds. The rest waits for the next start.
 
-**T3 Code to reuse:** `RestartContinuation.ts` 39–91 and 172–241 for when resuming is safe (adapt).
-**Tests:** Tasky answers 503 for 2 minutes during a run; a restart between the last event and the finish; `kill -9` in the middle, and three times for the same run; an old lease; a half-written last line; the size limit.
+**T3 Code to reuse:** nothing in the end. `RestartContinuation.ts` 39–91 and 172–241 decides from T3's own records whether a turn may go on. Here Tasky decides that (`attempt`, `next`). It confirmed two rules: what never started isn't blamed for a crash, and three tries are the limit.
+**Tests:** Tasky answers 503 during a run; a stop while the finish or a backlog waits; `kill -9` in the middle, while Tasky is away, during a stop, and three times for the same run; an old lease, a cancel and a new decision; damaged and unknown files, a full disk; the size limit.
 **Done when:** the tests pass, and a run survives a restart of both the runner and a local Tasky.
 
 ### P2-16: Remote Control and Open in Claude (M)
@@ -1617,7 +1622,7 @@ Write a full plan for each after Phase 2 has been in use.
 |---|---|---|
 | Runner or server dies | P2-2 `jobs.test.ts` (requeue, third loss), P2-15 `kill -9` | P2-20 step 5 |
 | An old runner reports late | P2-3 and P2-4: 409, nothing saved | – |
-| Tasky is deploying | P2-15: 503 for 2 minutes. P2-3: duplicates. P2-2: 90 seconds uptime | P2-20 step 5 |
+| Tasky is deploying | P2-15: 503 during a run. P2-3: duplicates. P2-2: 90 seconds uptime | P2-20 step 5 |
 | Network error or overload | P2-13: 529 and lost connection. P2-4: delays, third attempt | – |
 | Usage limit | P2-13: 429 with, without and with a past reset time. P2-2: 85% | Watch the first real one |
 | Login expired or rejected | P2-13, P2-17, P2-9 | Sign out on the server, see the note, sign in |

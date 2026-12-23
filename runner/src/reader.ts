@@ -3,7 +3,8 @@
 import { homedir } from "node:os";
 import type { SDKAssistantMessageError, SDKMessage, SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import { toolLabel } from "./labels.ts";
-import type { NewEvent, Outbox } from "./outbox.ts";
+import type { Outbox } from "./outbox.ts";
+import type { NewEvent } from "./tasky.ts";
 
 export type Reader = ReturnType<typeof createReader>;
 
