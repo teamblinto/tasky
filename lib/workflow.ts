@@ -24,8 +24,17 @@ export const REPO_URL = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/(?!\.{1,2}$)(?![
 /** "owner/name" in lower case, as a runner's `repos` are compared with it. */
 export const repoName = (url: string) => url.slice("https://github.com/".length).toLowerCase();
 
-/** `tasks.repo`. `at` and `runId`: the last report and its run. */
-export type TaskRepo = TaskChange & { at: string; runId: string; reasons: RiskReason[]; rounds: { review: number; failed: number } };
+/**
+ * `tasks.repo`. `at` and `runId`: the last report and its run. `reasons`: why
+ * it is risky. `reason`: why it is `reverted`, `stopped` or closed (`none`),
+ * else "". `status`: the task's while it merges, or where the end put it; a
+ * person moved the task when it has another one by now.
+ */
+export type TaskRepo = TaskChange & { at: string; runId: string; reasons: RiskReason[]; reason: string; status: string | null; rounds: { review: number; failed: number } };
+/** Before the first pull request. */
+export const NO_CHANGE: TaskRepo = { state: "none", n: 0, number: null, url: null, commit: null, ready: null, feedback: "", at: "", runId: "", reasons: [], reason: "", status: null, rounds: { review: 0, failed: 0 } };
+/** How many reviews may ask for changes, and how often CI or a merge may fail, before a person has to act. */
+export const MAX_ROUNDS = 3;
 
 /** The states of a run that hasn't ended. */
 export const ACTIVE_STATES: readonly RunState[] = RUN_STATES.slice(0, 5);

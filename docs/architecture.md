@@ -704,6 +704,7 @@ All jobs run from one `setInterval(60 s)` in `server.ts`. Each one:
 | — (v2 only) | — | Queued pushes left by a failure or a restart, every minute (`server/pushSend.ts`) | Rows are leased with `FOR UPDATE SKIP LOCKED` |
 | — (v2 only) | — | `run-sweep`, every minute: cancels active AI runs that no longer fit their task, stage or workflow, and all of them without a runner (`server/runState.ts`) | Cancelled runs don't match again |
 | — (v2 only) | — | `run-requeue`, every minute, once the app has been up for 90 seconds: AI runs whose lease ran out go back to the queue, or fail at the third loss (`server/runs.ts`) | One transaction per run, `SKIP LOCKED`; the lease is cleared |
+| — (v2 only) | — | `repo-watch`, every minute, once the app has been up for 90 seconds: a change that merges without a word from the runner for 6 hours is `stopped`, and a repository run that waited 48 hours without a known end fails, its task Blocked (`server/repo.ts`) | One transaction per task, checked again with its locks held |
 | — (v2 only) | — | `run-events-purge`, daily: deletes what AI runs did more than 30 days ago (`ai_run_events`). Runs keep their result | Deleting is idempotent; `SKIP LOCKED` |
 | — (v2 only) | — | `runner-status`, every minute: the AI runner is `offline` after 2 minutes without a call. One row for all workspaces | The state is then already `offline` |
 | — (v2 only) | — | Expired sessions and verifications, daily | Idempotent |
@@ -734,6 +735,12 @@ When a run ends, the runner calls `POST /api/runner/runs/:id/finish` (`finishRun
 - **an error:** back to the queue up to the third attempt if it may pass, else failed.
 
 The same finish again gets the run's state and changes nothing. A run that went back to the queue has no lease any more, so there a repeat gets 409.
+
+In a project with a repository (`server/repo.ts`) a task's change has a state of its own, `tasks.repo`:
+- `GET /api/runner/repo` lists the pull requests the runner looks at, and those to close. `POST` reports a new state, or asks "may I merge?". Both need the runner's token only, since a change outlives its run and its lease. The same report again changes nothing.
+- A finish can also be `changes` (back to the code stage) or `blocked`. A run that failed for good moves its task to Blocked.
+- Only a change that is `live` completes the task. While it is `merging`, no end of a run moves the task.
+- A report locks its project's workflow `for update`, so only one change of a repository gets "go".
 
 Lock order for everything that touches runs: places, workspace, workflow, tasks by `seq`, runs (`server/runState.ts`). Saving a run's file takes the workspace, the task and the run. The claim and `run-requeue` lock with `SKIP LOCKED`, so they never wait for another change. Saving events waits for its run while it holds nothing else. Finishing takes the whole order from the workspace on. While a project's workflow is being saved, its runs are passed over until the next call.
 

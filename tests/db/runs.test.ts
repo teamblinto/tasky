@@ -2320,6 +2320,7 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
       const id = await moved("progress", MANAGER);
       const run = (await claim())!;
       await db().update(schema.memberships).set({ role: "member" }).where(and(eq(schema.memberships.workspaceId, WS), eq(schema.memberships.userId, MANAGER)));
+      await db().update(schema.tasks).set({ repo: { state: "open", n: 1, number: 1, url: `${URL}/pull/1`, runId: run.id } }).where(eq(schema.tasks.id, id));
       await finishRun(run.id, run.lease, { outcome: "completed", summary: "Done", files: [] });
       expect((await runs(id)).at(-1)).toEqual(["review", "awaiting_start"]);
     });
