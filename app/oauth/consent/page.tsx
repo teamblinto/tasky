@@ -10,7 +10,7 @@ import { getDb } from "@/db/client";
 import { oauthClient } from "@/db/schema";
 import { redirectHost, WRITE_SCOPE } from "@/lib/mcp";
 import { getSessionUser } from "@/server/auth";
-import { AccessMessage } from "@/ui/AccessMessage";
+import { AccessMessage } from "@/app/AccessMessage";
 import { ConsentScreen } from "./ConsentScreen";
 
 export const metadata: Metadata = { title: "Connect an app · Tasky" };

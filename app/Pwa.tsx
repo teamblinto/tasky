@@ -4,8 +4,8 @@
 // keeps the install prompt, and says when there is no connection.
 import { useRouter } from "next/navigation";
 import { useEffect, useSyncExternalStore } from "react";
-import { listenForInstall } from "./install";
-import { registerWorker } from "./push";
+import { listenForInstall } from "@/lib/pwa/install";
+import { registerWorker } from "@/lib/pwa/push";
 
 const onConnection = (fn: () => void) => {
   window.addEventListener("online", fn);

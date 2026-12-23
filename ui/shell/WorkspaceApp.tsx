@@ -58,7 +58,7 @@ import { workWeekValues } from "@/ui/time/workWeekValues";
 import { teamValues } from "@/ui/time/teamValues";
 import type { TimeViewDeps } from "@/ui/time/viewDeps";
 import { timeViewsFromPrefs } from "@/lib/selectors/timeViews";
-import { dropPush, syncPush } from "@/ui/pwa/push";
+import { dropPush, syncPush } from "@/lib/pwa/push";
 import { SearchDialog } from "@/ui/search/SearchDialog";
 import { searchValues } from "@/ui/search/searchValues";
 import type { ViewId } from "@/ui/tasks/ViewSwitch";

@@ -1,7 +1,7 @@
 // Prototype components/AccessMessage.jsx, markup verbatim: the login
 // screen's layout with a title, a line, one button and a footnote.
 import Link from "next/link";
-import { IconGoogle } from "@/ui/icons";
+import { IconGoogle } from "@/app/IconGoogle";
 
 export function AccessMessage({
   title,
