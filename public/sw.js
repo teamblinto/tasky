@@ -80,7 +80,7 @@ self.addEventListener("notificationclick", (event) => {
   );
 });
 
-/** An open window goes there itself (ui/pwa/Pwa.tsx), so unsaved changes are asked about; else a new one opens. */
+/** An open window goes there itself (app/Pwa.tsx), so unsaved changes are asked about; else a new one opens. */
 async function open(href) {
   const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
   const client = windows.find((w) => w.focused) ?? windows.find((w) => w.visibilityState === "visible") ?? windows[0];

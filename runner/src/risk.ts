@@ -1,0 +1,139 @@
+// Which changes a person must approve before they merge
+// (docs/ai-workflow-phase3-plan.md, section 3): a list of ordinary files;
+// whatever isn't on it is risky, also a file nobody thought of.
+// The content rules catch the usual cases; they are no proof.
+import { isBuiltin } from "node:module";
+import path from "node:path";
+
+export type Risk = { file: string; reason: string };
+
+/** A file or folder name that doesn't begin with a dot. */
+const NAME = "[^/.][^/]*";
+/** One with no dot at all. */
+const BARE = "[^/.]+";
+const ORDINARY = [
+  `ui/(?:${BARE}/)*${BARE}\\.tsx?`,
+  "lib/(?:live|richTextEditing|shortcuts|sortable|store)\\.ts",
+  `lib/selectors/(?:${BARE}/)*${BARE}\\.ts`,
+  // Coding agents take these two for instructions.
+  `docs/(?:${NAME}/)*(?!(?:AGENTS|CLAUDE)\\.md$)${NAME}\\.md`,
+  `public/(?:${NAME}/)*${NAME}\\.(?:png|woff2)`,
+  `tests/(?:${NAME}/)*${NAME}\\.(?:test|spec)\\.ts`,
+].map((pattern) => new RegExp(`^${pattern}$`));
+
+export const isOrdinary = (file: string): boolean => ORDINARY.some((pattern) => pattern.test(file));
+
+// Comments may stand anywhere inside an import.
+const GAP = String.raw`(?:\s|/\*[\s\S]*?\*/|//[^\n]*\n)*`;
+const CLAUSE = String.raw`(?:/\*[\s\S]*?\*/|//[^\n]*\n|[^;'"\x60()=/])*?`;
+const STATIC = new RegExp(
+  String.raw`(?<![\w$.])(?:import|export)(?!${GAP}type(?:\s*[{*]|\s+(?!from\b)[\w$]))(?:${CLAUSE}(?<![\w$])from(?![\w$]))?${GAP}(["'])([^"'\n]*)\1`,
+  "g",
+);
+const CALL = new RegExp(String.raw`(?<![\w$.])(?:import|require)${GAP}\(${GAP}(?:(["'])([^"'\n]*)\1(?=${GAP}[),]))?`, "g");
+
+/** Lines that are only a comment. */
+const code = (source: string) => source.replace(/^[ \t]*\/\/.*$|^[ \t]*\/\*[\s\S]*?\*\//gm, "");
+
+/** What a source loads; `import type` loads nothing. No `spec`: a call that doesn't name it as plain text. */
+export function imports(source: string): { spec: string | undefined; dynamic: boolean; line: string }[] {
+  const text = code(source);
+  const found = (pattern: RegExp, dynamic: boolean) =>
+    [...text.matchAll(pattern)].map((match) => ({ spec: match[2], dynamic, line: text.slice(match.index).split("\n", 1)[0]!.trim() }));
+  return [...found(STATIC, false), ...found(CALL, true)];
+}
+
+/** A package, ui/ or lib/. Node's own modules are none of these. */
+function allowed(file: string, spec: string): boolean {
+  const local = spec.startsWith("@/") ? spec.slice(2) : spec.startsWith(".") ? path.posix.join(path.posix.dirname(file), spec) : undefined;
+  if (local !== undefined) return /^(?:ui|lib)\//.test(path.posix.normalize(local));
+  return !/^[/#]|:/.test(spec) && !isBuiltin(spec);
+}
+
+/** What `after` has more often than `before`. */
+function more(before: string[], after: string[]): boolean {
+  const left = new Map<string, number>();
+  for (const item of before) left.set(item, (left.get(item) ?? 0) + 1);
+  return after.some((item) => {
+    const count = left.get(item) ?? 0;
+    left.set(item, count - 1);
+    return count < 1;
+  });
+}
+
+const lines = (source: string, pattern: RegExp) => code(source).split("\n").map((line) => line.trim()).filter((line) => pattern.test(line));
+const tests = (source: string) => code(source).match(/(?<![\w$.])(?:it|test)(?:\.(?:each|for|only|skip|concurrent|sequential|serial|fails))?\s*[(`]/g)?.length ?? 0;
+
+const NEW_IN_CODE: [RegExp, string][] = [
+  [/["']use server["']/, '"use server"'],
+  [/\bprocess\.env\b/, "process.env"],
+  [/\binnerHTML\b/, "innerHTML"],
+  [/\bdangerouslySetInnerHTML\b/, "dangerouslySetInnerHTML"],
+  [/\bwith\s*:?\s*\{/, "import attributes"],
+];
+
+function content(file: string, before: string, after: string): string[] {
+  const reasons: string[] = [];
+  if (file.startsWith("tests/")) {
+    if (tests(after) < tests(before)) reasons.push("fewer tests than before");
+    const skip = /\.(?:skip|only|todo|fixme|skipIf|runIf)\b/;
+    if (more(lines(before, skip), lines(after, skip))) reasons.push("a test is skipped or singled out");
+  }
+  if (/^(?:ui|lib)\//.test(file)) {
+    for (const [pattern, what] of NEW_IN_CODE) if (more(lines(before, pattern), lines(after, pattern))) reasons.push(`new ${what}`);
+    const outside = (source: string) => imports(source).filter((i) => i.spec === undefined || !allowed(file, i.spec)).map((i) => i.spec ?? i.line);
+    if (more(outside(before), outside(after))) reasons.push("new import from outside ui/, lib/ and packages");
+  }
+  return reasons;
+}
+
+const UNREADABLE = "the diff can't be read";
+/** `:<mode> <mode> <sha> <sha> <status>`, NUL, path, NUL. */
+const ENTRY = /:(\d{6}) (\d{6}) ([0-9a-f]{40}) ([0-9a-f]{40}) ([AMDT])\0([^\0]+)\0/y;
+const utf8 = new TextDecoder("utf-8", { fatal: true });
+
+/** A blob's text, or why there is none. */
+function text(sha: string, read: (sha: string) => Buffer | undefined): { text: string } | { reason: string } {
+  if (/^0+$/.test(sha)) return { text: "" };
+  try {
+    const blob = read(sha);
+    if (!blob) return { reason: UNREADABLE };
+    return blob.includes(0) ? { reason: "not a text file" } : { text: utf8.decode(blob) };
+  } catch (error) {
+    // `decode` throws a TypeError; anything else is `read` failing.
+    return { reason: error instanceof TypeError ? "not a text file" : UNREADABLE };
+  }
+}
+
+/**
+ * Why a change needs a person, by file; empty when it may merge by itself.
+ * `raw` is the output of `git diff --raw -z --no-renames --no-abbrev <base>...<head>`,
+ * `read` gives a blob's bytes (`git cat-file blob <sha>`). The caller checks
+ * that git succeeded: empty output means an empty diff.
+ */
+export function riskyReasons(raw: string, read: (sha: string) => Buffer | undefined): Risk[] {
+  const risks: Risk[] = [];
+  ENTRY.lastIndex = 0;
+  const entries: RegExpExecArray[] = [];
+  for (let end = 0; end < raw.length; end = ENTRY.lastIndex) {
+    const entry = ENTRY.exec(raw);
+    if (!entry) return [{ file: "", reason: UNREADABLE }];
+    entries.push(entry);
+  }
+  for (const entry of entries) {
+    const [, from, to, oldSha, newSha, status, file] = entry as unknown as [string, string, string, string, string, string, string];
+    const risk = (reason: string) => risks.push({ file, reason });
+    if (!isOrdinary(file)) risk("not on the list of ordinary files");
+    else if ((status !== "A" && from !== "100644") || (status !== "D" && to !== "100644")) risk("a symlink, a submodule or a changed file mode");
+    else if (status === "D") {
+      if (file.startsWith("tests/")) risk("a test is removed or renamed");
+    } else if (/\.(?:tsx?|md)$/.test(file)) {
+      const before = text(oldSha, read);
+      const after = text(newSha, read);
+      if ("reason" in after) risk(after.reason);
+      else if ("reason" in before) risk(before.reason);
+      else content(file, before.text, after.text).forEach(risk);
+    }
+  }
+  return risks;
+}

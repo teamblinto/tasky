@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import { usePopoverPosition } from "@/ui/hooks/usePopoverPosition";
-import { promptInstall, useInstall } from "@/ui/pwa/install";
+import { promptInstall, useInstall } from "@/lib/pwa/install";
 import type { Shell } from "./types";
 
 const FOOTPRINT = { flexShrink: 0, minWidth: 0, marginTop: "auto", maxWidth: "none" } as const;

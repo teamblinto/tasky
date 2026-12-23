@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { SPLASHES } from "@/lib/splash";
-import { Pwa } from "@/ui/pwa/Pwa";
-import { ZodConfig } from "@/ui/ZodConfig";
+import { Pwa } from "@/app/Pwa";
+import { ZodConfig } from "@/app/ZodConfig";
 import "./globals.css";
 
 // Matches the prototype's src/app/layout.jsx: same metadata, viewport,

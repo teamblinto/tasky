@@ -1,7 +1,7 @@
 // /no-access (prototype app/no-access/page.jsx), copy verbatim.
 import type { Metadata } from "next";
 import { connection } from "next/server";
-import { AccessMessage } from "@/ui/AccessMessage";
+import { AccessMessage } from "@/app/AccessMessage";
 
 export const metadata: Metadata = { title: "No workspace · Tasky" };
 

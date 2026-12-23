@@ -5,7 +5,7 @@
 // back to after signing in.
 import { useRouter } from "next/navigation";
 import { useEffect } from "react";
-import { LoadingScreen } from "@/ui/LoadingScreen";
+import { LoadingScreen } from "@/app/LoadingScreen";
 
 export function SignInRedirect({ workspace }: { workspace: string }) {
   const router = useRouter();

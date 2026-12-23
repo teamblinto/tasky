@@ -3,7 +3,7 @@
 // /login: the prototype's AuthScreen (components/AuthScreen.jsx), markup
 // verbatim, wired to Better Auth's Google sign-in instead of the mock.
 import { useState } from "react";
-import { IconGoogle } from "@/ui/icons";
+import { IconGoogle } from "@/app/IconGoogle";
 
 export function LoginScreen({ configured, next, connecting = false, initialError }: { configured: boolean; next: string | null; connecting?: boolean; initialError: string }) {
   const [busy, setBusy] = useState(false);

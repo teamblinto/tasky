@@ -8,7 +8,7 @@ import { isValidWorkspaceSlug } from "@/lib/routes";
 import { getSessionUser } from "@/server/auth";
 import { membershipFor } from "@/server/policy";
 import { buildSnapshot } from "@/server/snapshot";
-import { AccessMessage } from "@/ui/AccessMessage";
+import { AccessMessage } from "@/app/AccessMessage";
 import { SignInRedirect } from "./SignInRedirect";
 import { WorkspaceClient } from "./WorkspaceClient";
 

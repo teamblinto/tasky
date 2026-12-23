@@ -12,7 +12,7 @@ let installed = false;
 const listeners = new Set<() => void>();
 const changed = () => listeners.forEach((fn) => fn());
 
-/** Starts listening; ui/pwa/Pwa.tsx calls it once. */
+/** Starts listening; app/Pwa.tsx calls it once. */
 export function listenForInstall(): () => void {
   const onPrompt = (event: Event) => {
     // Our own button asks, not the browser's banner.

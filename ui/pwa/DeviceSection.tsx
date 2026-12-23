@@ -2,8 +2,8 @@
 // Settings → Notifications → "This device": installing the app here, and push
 // notifications here. Both act at once: they belong to this browser, not to
 // the saved settings below them.
-import { promptInstall, useInstall, type Install } from "./install";
-import { usePush, type PushState } from "./push";
+import { promptInstall, useInstall, type Install } from "@/lib/pwa/install";
+import { usePush, type PushState } from "@/lib/pwa/push";
 
 const CARD = "[max-width:760px] [border:1px_solid_#E5E7EB] [border-radius:12px] [background:#FFFFFF]";
 const SWITCH = "[width:38px] [height:22px] shrink-0 box-border [border-radius:11px] [padding:2px] flex [transition:background_.15s]";

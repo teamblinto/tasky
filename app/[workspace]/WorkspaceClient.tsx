@@ -6,7 +6,7 @@
 // starts afresh (key).
 import dynamic from "next/dynamic";
 import type { Snapshot } from "@/server/snapshot";
-import { LoadingScreen } from "@/ui/LoadingScreen";
+import { LoadingScreen } from "@/app/LoadingScreen";
 
 const WorkspaceApp = dynamic(() => import("@/ui/shell/WorkspaceApp").then((m) => m.WorkspaceApp), {
   ssr: false,

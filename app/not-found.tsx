@@ -1,7 +1,7 @@
 // 404 (prototype app/not-found.jsx), copy verbatim.
 import type { Metadata } from "next";
 import { connection } from "next/server";
-import { AccessMessage } from "@/ui/AccessMessage";
+import { AccessMessage } from "@/app/AccessMessage";
 
 export const metadata: Metadata = { title: "Page not found · Tasky" };
 
