@@ -334,6 +334,27 @@ describe("removeFolders", () => {
     expect(readdirSync(path.join(home, ".claude")).sort()).toEqual([".credentials.json", "projects"]);
   });
 
+  it("deletes the sessions of both working folders and the git folder", async () => {
+    const gits = (task: string) => path.join(home, "git", `${task}.git`);
+    for (const task of [TASK, OTHER]) {
+      mkdirSync(`${session(task)}-repo`);
+      mkdirSync(gits(task), { recursive: true });
+      writeFileSync(path.join(gits(task), "HEAD"), "ref: refs/heads/main");
+    }
+    await removeFolders([TASK], { home, isRunning: idle });
+    expect([existsSync(session(TASK)), existsSync(`${session(TASK)}-repo`), existsSync(gits(TASK))]).toEqual([false, false, false]);
+    expect([existsSync(session(OTHER)), existsSync(`${session(OTHER)}-repo`), existsSync(gits(OTHER))]).toEqual([true, true, true]);
+    expect(readdirSync(path.join(home, "git"))).toEqual([`${OTHER}.git`]);
+  });
+
+  it("counts the longer session name of repo/ in the length of the home folder", async () => {
+    const dir = path.join(home, "projects", PROJECT, "tasks", TASK);
+    // As long as fits without the suffix: one folder name that brings it to 143 characters.
+    const long = path.join(home, "h".repeat(143 - dir.length - 1));
+    mkdirSync(long);
+    await expect(prepareFolder(JOB, fake([]).tasky, { home: long })).rejects.toThrow("too long");
+  });
+
   it("deletes a task's folders in every project it was in", async () => {
     await prepare([], { ...JOB, projectId: "proj999999" });
     mkdirSync(session(TASK, "proj999999"));

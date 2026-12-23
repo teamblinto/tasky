@@ -97,6 +97,8 @@ jobs:
         working-directory: runner
       # Claude Code doesn't start without it, not even for `claude auth status`.
       - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      # The tests of the runner's git run it in bwrap, which Ubuntu 24.04 allows with this profile only.
+      - run: sudo install -m 0644 runner/deploy/apparmor-bwrap /etc/apparmor.d/bwrap && sudo systemctl reload apparmor
       - run: pnpm test
         working-directory: runner
         env:
