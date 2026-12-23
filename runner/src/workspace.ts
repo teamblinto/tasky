@@ -338,6 +338,30 @@ export function taskFolders({ home = homedir(), log = () => {} }: { home?: strin
     .map(({ id }) => id);
 }
 
+/** Deletes all of this name in the folder, also what a package closed to its owner. */
+async function removeNamed(folder: Folder, name: string, ...depth: string[]): Promise<void> {
+  // find follows no link, and rm deletes a link, never what it leads to.
+  const each = (...then: string[]) => exec("find", [`/proc/${process.pid}/fd/${folder.fd}/`, ...depth, "-name", name, "-prune", ...then, "{}", "+"]);
+  const remove = () => each("-exec", "rm", "-rf");
+  await remove().catch(async () => {
+    await each("-type", "d", "-exec", "chmod", "-R", "u+rwX");
+    await remove();
+  });
+}
+
+/**
+ * Deletes the packages in a task's repo/ and the store they came from: a gigabyte
+ * that the next install makes again. Only while no run of the task is at work.
+ */
+export async function removePackages(taskId: string, { home = homedir(), log = () => {} }: { home?: string; log?: Log } = {}): Promise<void> {
+  if (!isValidId(taskId)) return;
+  const real = realpathSync(home);
+  for (const steps of taskParents(real)) {
+    await within(log, real, [...steps, taskId, "tmp"], (tmp) => removeNamed(tmp, "store", "-maxdepth", "1"));
+    await within(log, real, [...steps, taskId, REPO_FOLDER], (repo) => removeNamed(repo, "node_modules"));
+  }
+}
+
 /** Moves a folder out of the way, in the one it is in. False if there is none by that name. */
 function setAside(folder: Folder, name: string): boolean {
   if (!lstatSync(folder.at(name), { throwIfNoEntry: false })?.isDirectory()) return false;
