@@ -106,7 +106,7 @@ export function RunPanel({ v }: { v: RunPanelVals }) {
 
   // The card's run is what is known before the run itself is read.
   const card = v.cardRun?.id === shownId ? v.cardRun : undefined;
-  const known: TaskRun | undefined = run ? { id: run.id, state: run.state, wait: run.wait, until: run.until } : card;
+  const known: TaskRun | undefined = run ? { id: run.id, state: run.state, wait: run.wait, until: run.until, outcome: run.result?.outcome } : card;
   const statusId = v.runs.find((r) => r.id === shownId)?.statusId;
   const stage = run?.stage ?? (statusId ? v.stageName(statusId) : "");
   const now = new Date();
@@ -255,7 +255,7 @@ export function RunPanel({ v }: { v: RunPanelVals }) {
                     onClick={() => show({ id: r.id, over: latest })}
                     className="zt-run-btn zt-btn w-full cursor-pointer rounded-[8px] border border-solid border-[#E5E7EB] bg-white p-[6px_10px] text-left font-sans text-[13px] text-[#374151]"
                   >
-                    {v.stageName(r.statusId)} · {runLabel({ id: r.id, state: r.state, wait: null, until: null }, null, new Date(), v.prefs).text} · {formatDateTime(r.createdAt, v.prefs)}
+                    {v.stageName(r.statusId)} · {runLabel({ id: r.id, state: r.state, wait: null, until: null, outcome: r.outcome }, null, new Date(), v.prefs).text} · {formatDateTime(r.createdAt, v.prefs)}
                   </button>
                 </li>
               ))}

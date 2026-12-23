@@ -9,7 +9,9 @@ import type { Task } from "@/lib/tasks";
 import type { AiRunner, TaskRun } from "@/lib/workflow";
 import type { Snapshot } from "@/server/snapshot";
 import type { RunEventsPage } from "@/lib/workflow";
-import { addToFeed, EMPTY_FEED, feedStart, limitLine, movingTask, ownMove, panelTarget, runnerNotice, runOffers, runLabel, usageLine } from "@/ui/runs/runValues";
+import { addToFeed, changeView, EMPTY_FEED, feedStart, limitLine, movingTask, ownMove, panelTarget, runnerNotice, runOffers, runLabel, usageLine } from "@/ui/runs/runValues";
+import { ChangeBox } from "@/ui/runs/ChangeBox";
+import type { DetailRepo } from "@/lib/taskDetail";
 import { Decision } from "@/ui/runs/RunPanel";
 import { taskActs } from "@/ui/tasks/taskActs";
 
@@ -379,5 +381,51 @@ describe("runnerNotice", () => {
     expect(runnerNotice(runner("offline"), "failed")).toBeNull();
     expect(runnerNotice(runner("ok"), "queued")).toBeNull();
     expect(runnerNotice(null, "queued")).toBeNull();
+  });
+});
+
+describe("how a run of a repository ended", () => {
+  it("isn't called done when it asked for changes or needs a person", () => {
+    expect(runLabel(run("succeeded", { outcome: "changes" }), null, now)).toEqual({ text: "Asked for changes", tone: "amber" });
+    expect(runLabel(run("succeeded", { outcome: "blocked" }), null, now)).toEqual({ text: "Needs a person", tone: "amber" });
+    expect(runLabel(run("succeeded"), null, now)).toEqual({ text: "Done", tone: "grey" });
+  });
+});
+
+describe("changeView: the task's pull request", () => {
+  const url = "https://github.com/acme/site/pull/7";
+  const change = (over: Partial<DetailRepo> = {}): DetailRepo => ({ state: "open", number: 7, url, reason: "", reasons: [], ...over });
+
+  it("links to it and says its state in one line", () => {
+    expect(changeView(change(), "review")).toEqual({ link: { href: url, text: "Pull request #7" }, line: "Not live yet", reason: "", risky: null });
+    expect(changeView(change({ state: "merging" }), "review").line).toBe("Going to the live site now");
+    expect(changeView(change({ state: "live" }), "done").line).toBe("Live");
+  });
+
+  it.each(["https://evil.example/acme/site/pull/7", "http://github.com/acme/site/pull/7", "https://github.com.evil.example/pull/7", "javascript:alert(1)", ""])("shows no link to %s", (bad) => {
+    expect(changeView(change({ url: bad }), "review").link).toBeNull();
+  });
+
+  it("gives the reason once: in Blocked the Blocked reason has it", () => {
+    const gone = change({ state: "reverted", reason: "The deploy failed" });
+    expect(changeView(gone, "blocked").reason).toBe("");
+    expect(changeView(gone, "todo").reason).toBe("The deploy failed");
+  });
+
+  it("asks for a review of a risky change, and says when it can't be undone", () => {
+    const reasons = [{ file: "server/auth.ts", reason: "Sign-in" }];
+    expect(changeView(change({ state: "waiting", reasons }), "blocked").risky).toEqual({ reasons, permanent: false });
+    expect(changeView(change({ state: "waiting", reasons: [{ file: "db/schema.ts", reason: "The database" }] }), "blocked").risky?.permanent).toBe(true);
+    expect(changeView(change({ reasons }), "review").risky).toBeNull();
+  });
+
+  it("shows the runner's text as text, with the warnings and one link to review", () => {
+    const html = renderToStaticMarkup(createElement(ChangeBox, { v: changeView(change({ state: "waiting", reasons: [{ file: "db/<i>x</i>.sql", reason: "<b>New table</b>" }] }), "blocked") }));
+    expect(html).toContain("db/&lt;i&gt;x&lt;/i&gt;.sql");
+    expect(html).toContain("&lt;b&gt;New table&lt;/b&gt;");
+    expect(html).toContain("This goes to the live site");
+    expect(html).toContain("This can’t be undone automatically");
+    expect(html).toMatch(new RegExp(`<a href="${url}" target="_blank" rel="noopener noreferrer"[^>]*>Review on GitHub</a>`));
+    expect(renderToStaticMarkup(createElement(ChangeBox, { v: changeView(change({ state: "waiting", url: "https://evil.example/pull/7" }), "blocked") }))).not.toContain("evil.example");
   });
 });

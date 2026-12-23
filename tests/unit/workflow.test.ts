@@ -369,6 +369,22 @@ describe("status editor: workflow", () => {
     }
   });
 
+  it("says before Save that a changed or removed address closes the open pull requests", async () => {
+    const SAID = "This project's open pull requests will be closed.";
+    const changes: [string, boolean, string | null][] = [
+      ["the address in other letters", false, "https://github.com/Acme/Site"],
+      ["another address", true, "https://github.com/acme/other"],
+      ["no repository", true, null],
+    ];
+    for (const [name, said, repoUrl] of changes) {
+      const e = editor({ own: [...DEFAULT_STATUSES], saved: { a: withRepo } });
+      await e.open();
+      expect(e.v().movedNote.includes(SAID), "before a change").toBe(false);
+      e.v().wf!.setProject({ repoUrl });
+      expect(e.v().movedNote.includes(SAID), name).toBe(said);
+    }
+  });
+
   it("drops the repository step of a stage that isn't Claude's, whose field is hidden", async () => {
     const e = editor({ own: [...DEFAULT_STATUSES], saved: { a: withRepo } });
     await e.open();

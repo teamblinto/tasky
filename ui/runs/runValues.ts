@@ -1,7 +1,7 @@
 // What a task card says about its AI run, and what its run panel shows.
 import { formatDateTime, formatTime, type DateFormatPrefs } from "@/lib/dateFormat";
 import type { RunState } from "@/lib/runner";
-import type { TaskDetail } from "@/lib/taskDetail";
+import type { DetailRepo, TaskDetail } from "@/lib/taskDetail";
 import type { Task } from "@/lib/tasks";
 import { ACTIVE_STATES, type AiRunner, type RunEventsPage, type RunView, type TaskRun } from "@/lib/workflow";
 
@@ -36,6 +36,7 @@ function limitText(until: string | null, now: Date, prefs: DateFormatPrefs): str
 }
 
 export function runLabel(run: TaskRun, runner: AiRunner | null, now: Date, prefs?: DateFormatPrefs): RunLabel {
+  if (run.outcome) return { text: run.outcome === "changes" ? "Asked for changes" : "Needs a person", tone: "amber" };
   if (run.state !== "queued") return LABELS[run.state];
   const grey = (text: string): RunLabel => ({ text, tone: "grey" });
   if (run.wait === "daily_limit") return grey("Daily limit reached, starts tomorrow");
@@ -43,6 +44,29 @@ export function runLabel(run: TaskRun, runner: AiRunner | null, now: Date, prefs
   if (runner?.state === "limit") return grey(limitText(runner.until, now, prefs));
   if (run.wait === "retry") return grey("Trying again soon");
   return grey(runner?.state === "offline" || runner?.state === "login" ? "Waiting for the AI runner" : "Queued");
+}
+
+const CHANGE_LINES: Record<DetailRepo["state"], string> = {
+  none: "Closed without going live",
+  open: "Not live yet",
+  waiting: "Waiting for a person to review it on GitHub",
+  merging: "Going to the live site now",
+  live: "Live",
+  reverted: "Taken back from the live site",
+  stopped: "Merged, but it isn’t known whether it is live",
+};
+
+/** What a task says about its pull request. `risky`: it waits for a review; `permanent`: it changes the database. */
+export type ChangeView = { link: { href: string; text: string } | null; line: string; reason: string; risky: { reasons: DetailRepo["reasons"]; permanent: boolean } | null };
+
+export function changeView({ state, number, url, reason, reasons }: DetailRepo, status: string): ChangeView {
+  return {
+    link: url.startsWith("https://github.com/") ? { href: url, text: `Pull request #${number}` } : null,
+    line: CHANGE_LINES[state],
+    // In Blocked the task's Blocked reason already says it.
+    reason: status === "blocked" ? "" : reason,
+    risky: state === "waiting" ? { reasons, permanent: reasons.some((r) => r.file.startsWith("db/")) } : null,
+  };
 }
 
 /**

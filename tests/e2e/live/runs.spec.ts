@@ -659,3 +659,47 @@ test("the owner is told in the Inbox when the runner's sign-in is lost", async (
     await page.screenshot({ path: testInfo.outputPath(name) });
   }
 });
+
+test("a risky change shows why and where to review it, on a phone and by keyboard, and both browsers follow", async ({ browser }, testInfo) => {
+  test.setTimeout(120_000);
+  const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+  const { page, project, addTask, runner } = await setup(browser, APP_URL);
+  const name = `acme/e2e-${project}`;
+  const url = `https://github.com/${name}`;
+  await mutate(page, "workflow.save", {
+    projectId: project,
+    enabled: true,
+    statuses: STATUSES,
+    project: { instruction: "", model: null, dailyRunLimit: 20, shell: false, network: "restricted", repoUrl: url },
+    stages: STATUSES.map((s) => ({ statusId: s.id, mode: s.id === "progress" || s.id === "review" ? "ai" : s.id === "blocked" ? "off_path" : "manual", instruction: "", approveBefore: false, approveAfter: false, model: null, limits: {}, repoStep: s.id === "progress" ? "code" : s.id === "review" ? "review" : null })),
+  });
+  const task = await addTask("progress");
+  const phone = await signedIn(browser, APP_URL, "demo-omar", { width: 375, height: 812 });
+  await page.goto(task.path);
+  await phone.page.goto(task.path);
+  const box = (on: Page) => on.locator(".zt-task-detail").getByRole("region", { name: "Pull request" });
+
+  const commit = "a".repeat(40);
+  let run = await runner.claim(task.id, [name]);
+  await runner.change(run, { state: "open", number: 7, url: `${url}/pull/7`, n: 1, commit });
+  await expect(box(page).getByText("Not live yet")).toBeVisible();
+  await runner.finish(run, { outcome: "completed", summary: "Opened it", files: [] });
+
+  run = await runner.claim(task.id, [name]);
+  await runner.change(run, { state: "waiting", number: 7, commit, reasons: [{ file: "db/schema.ts", reason: "<b>The database</b>" }] });
+  await runner.finish(run, { outcome: "blocked", summary: "It looks right.", reason: "A risky change.", files: [] });
+
+  for (const on of [page, phone.page]) {
+    await expect(box(on).getByRole("link", { name: "Pull request #7" })).toHaveAttribute("href", `${url}/pull/7`);
+    await expect(box(on).getByText("This goes to the live site. This can’t be undone automatically.")).toBeVisible();
+    await expect(box(on).getByRole("list", { name: "Why it is risky" }).getByRole("listitem")).toHaveText(["db/schema.ts: <b>The database</b>"]);
+    await expect(onTask(on).state).toHaveText("Needs a person");
+    await expect(onTask(on).panel.getByText("It looks right.")).toBeVisible();
+  }
+  const review = box(phone.page).getByRole("link", { name: "Review on GitHub" });
+  expect((await review.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect(await box(phone.page).evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await box(phone.page).getByRole("link", { name: "Pull request #7" }).focus();
+  await phone.page.keyboard.press("Tab");
+  await expect(review).toBeFocused();
+});

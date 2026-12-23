@@ -11,6 +11,7 @@ import { CollabEditor } from "@/ui/editor/CollabEditor";
 import { useCollabNotice } from "@/ui/editor/collab";
 import { RichText } from "@/ui/RichText";
 import { useCompactDates } from "@/ui/hooks/useCompactDates";
+import { ChangeBox } from "@/ui/runs/ChangeBox";
 import { RunPanel } from "@/ui/runs/RunPanel";
 import { CommentFiles, ComposerAttachButton, ComposerFiles } from "./CommentAttachments";
 import { ReplyBar, ReplyButton, ReplyQuote } from "./CommentReply";
@@ -927,6 +928,7 @@ ${e.dt.deptLabel ?? ""}
                   {/* Sprint and the manager's own time (sprint planning, manager time). */}
                   <TaskPlanningFields v={e} />
                 </div>
+                {!!e.dt.change && <ChangeBox v={e.dt.change} />}
                 {!!e.dt.run && <RunPanel key={e.dt.run.taskId} v={e.dt.run} />}
                 {!!e.dt.isBlocked && (
                   <Fragment>
