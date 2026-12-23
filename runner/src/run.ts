@@ -4,10 +4,10 @@
 // stage in the same folder right after that finish.
 import { homedir } from "node:os";
 import { query, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { FinishBody, RunJob, TaskForRun, UsageReport, UsedReport } from "../../lib/runner.ts";
+import type { FinishBody, RunEvent, RunJob, TaskForRun, UsageReport, UsedReport } from "../../lib/runner.ts";
 import { queryOptions } from "./claude.ts";
 import { claudeEnv, launchClaude, type ScopeLimits } from "./launch.ts";
-import { createOutbox, TOKEN_PATIENCE, TOKEN_RETRY, type NewEvent } from "./outbox.ts";
+import { createOutbox, SILENCE, TOKEN_PATIENCE, TOKEN_RETRY, type NewEvent } from "./outbox.ts";
 import { nextMessage } from "./prompt.ts";
 import { cleaner, createReader } from "./reader.ts";
 import type { Redactor } from "./redact.ts";
@@ -59,12 +59,19 @@ export type RunDeps = {
   wasKilledForMemory?: typeof wasKilledForMemory;
 };
 
+/** A run that is done, but whose end Tasky never took from this attempt, and the events before it. */
+type Undelivered = { runId: string; attempt: number; body: FinishBody; events: RunEvent[] };
+
 /** The place of a run among the runs of its task. */
 type Turn = {
   /** When the earlier ones are gone, their processes too. */
   before: Promise<void>;
   /** Keeps the task until this ends. */
   hold: (until: Promise<void>) => void;
+  /** For when this runner is given the run again. */
+  keep: (end: Undelivered) => void;
+  /** What an earlier attempt of the run kept. Ask once, after `before`. */
+  kept: () => Undelivered | undefined;
 };
 
 const nameOf = (error: unknown) => (error instanceof TaskyError || error instanceof BadToken ? error.message : ((error as Error | null)?.name ?? "Error"));
@@ -81,6 +88,8 @@ async function within(ms: number, ...these: Promise<unknown>[]): Promise<boolean
 /** Runs of different tasks go on side by side, those of one task one after another. */
 export function createRuns(deps: RunDeps) {
   const busy = new Map<string, Promise<void>>();
+  // ponytail: one per task whose finish failed, until its next run or the runner's end.
+  const undelivered = new Map<string, Undelivered>();
   return {
     /** From the claim until no process of the run is left. */
     isRunning: (taskId: string) => busy.has(taskId),
@@ -96,7 +105,18 @@ export function createRuns(deps: RunDeps) {
         if (busy.get(job.taskId) === all) busy.delete(job.taskId);
       });
       try {
-        await executeRun(job, tasky, stop, deps, { before, hold: (until) => void holds.push(until) });
+        await executeRun(job, tasky, stop, deps, {
+          before,
+          hold: (until) => void holds.push(until),
+          keep: (end) => void undelivered.set(job.taskId, end),
+          kept: () => {
+            const end = undelivered.get(job.taskId);
+            undelivered.delete(job.taskId);
+            // One attempt later means that the lease ran out. Had Tasky taken the end, a run could only
+            // come back after a person's decision, and its attempts would count from 0 again.
+            return end?.runId === job.id && end.attempt + 1 === job.attempt ? end : undefined;
+          },
+        });
       } catch (error) {
         deps.log(`run ${job.id} failed: ${nameOf(error)}`);
       } finally {
@@ -137,7 +157,9 @@ export async function executeRun(job: RunJob, tasky: Tasky, stop: AbortSignal, d
   let turns = 0;
   let worked = 0;
   let live = { turns: () => 0, ms: () => 0 };
-  const used = (): UsedReport => ({ turns: job.used.turns + turns + live.turns(), seconds: job.used.seconds + (worked + live.ms()) / 1000 });
+  /** Set when only the end of an earlier attempt is to be delivered. */
+  let earlier: Undelivered | undefined;
+  const used = (): UsedReport => earlier?.body.used ?? ({ turns: job.used.turns + turns + live.turns(), seconds: job.used.seconds + (worked + live.ms()) / 1000 });
   let usage: UsageReport | undefined;
   let sessionId: string | undefined;
 
@@ -258,7 +280,8 @@ export async function executeRun(job: RunJob, tasky: Tasky, stop: AbortSignal, d
           for await (const message of claude) {
             reader.read(message);
             if (state.result) {
-              answered = true;
+              // A session that is gone answers with an error. That is no end of the run: a stop still counts.
+              answered = !(now.sessionId && isSessionGone(state));
               resultIn();
             } else if (outbox.full() && !halted.signal.aborted) {
               waiting = true;
@@ -342,14 +365,22 @@ export async function executeRun(job: RunJob, tasky: Tasky, stop: AbortSignal, d
 
   async function carryOut(): Promise<Outcome> {
     const ending = () => stoppedOutcome(why === "lost" || !why ? "canceled" : why);
+    const free = await within(times.earlier, turn.before, isHalted);
+    if (free && (earlier = turn.kept())) {
+      line("its end was not delivered, so that is all there is to do");
+      usage = earlier.body.usage;
+      sessionId = earlier.body.sessionId;
+      outbox.open();
+      for (const event of earlier.events) if (event.seq >= job.nextSeq) outbox.add(event);
+      return earlier.body;
+    }
+
     const left = { turns: job.config.limits.turns - job.used.turns, usd: job.config.limits.usd - job.used.usd };
     if (left.turns < 1) return fail("turn_limit", "Claude reached the turn limit of this stage.");
     if (left.usd <= 0) return fail("size_limit", "Claude reached the cost limit of this stage.");
-    if (job.config.limits.minutes * 60 - job.used.seconds <= 0) return stoppedOutcome("time_limit");
+    if (job.used.seconds >= job.config.limits.minutes * 60) return stoppedOutcome("time_limit");
 
-    if (!halted.signal.aborted && !(await within(times.earlier, turn.before, isHalted))) {
-      return fail("start_failed", "An earlier run of this task has not ended yet.", true);
-    }
+    if (!free) return fail("start_failed", "An earlier run of this task has not ended yet.", true);
 
     let dir: string;
     let task: TaskForRun;
@@ -368,6 +399,7 @@ export async function executeRun(job: RunJob, tasky: Tasky, stop: AbortSignal, d
 
     for (let resume = job.sessionId; ; resume = null) {
       const seconds = job.config.limits.minutes * 60 - used().seconds;
+      if (seconds <= 0) return stoppedOutcome("time_limit");
       const now = { ...job, sessionId: resume, config: { ...job.config, limits: { ...job.config.limits, ...left } } };
       const { ended, tools, gone } = await session(now, dir, task, seconds);
       if (!gone) return why === "canceled" ? ending() : fail("claude_error", "Claude could not be stopped.");
@@ -396,18 +428,53 @@ export async function executeRun(job: RunJob, tasky: Tasky, stop: AbortSignal, d
   stop.removeEventListener("abort", pause);
   await outbox.close();
   if (why === "canceled") outcome = stoppedOutcome("canceled");
+  const body: FinishBody = { ...outcome, usage, sessionId, used: used() };
   // It may have been cancelled only while the last events were sent, so this comes after them.
-  if (why === "lost") return line("lost its lease");
-  await finish({ ...outcome, usage, sessionId, used: used() });
+  if (why === "lost") {
+    keep(outbox.unsent());
+    return line("lost its lease");
+  }
+  // The outbox is closed. While Tasky doesn't take the finish, these keep the run from being given
+  // away. They hold nothing, so it doesn't matter which call arrives first.
+  const beats = new AbortController();
+  let beating = false;
+  const heart = setInterval(() => {
+    if (beating) return;
+    beating = true;
+    void tasky
+      .sendEvents(job.id, job.lease, { events: [] }, beats.signal)
+      .catch(() => {})
+      .finally(() => (beating = false));
+  }, times.silence ?? SILENCE);
+  try {
+    await finish();
+  } finally {
+    clearInterval(heart);
+    beats.abort();
+  }
 
-  async function finish(body: FinishBody): Promise<void> {
+  /**
+   * Work that is done must not be done twice: if the lease ran out and this
+   * runner is given the run again, only this is sent. Not an end after which
+   * the run is tried again anyway: Tasky may have taken that one, and lost its answer.
+   */
+  function keep(events: RunEvent[]): void {
+    if (body.outcome === "completed" || body.outcome === "needs_input" || (body.outcome === "failed" && !body.retryable)) {
+      turn.keep({ runId: job.id, attempt: job.attempt, body, events });
+    }
+  }
+
+  async function finish(): Promise<void> {
     const until = performance.now() + TOKEN_PATIENCE;
     for (;;) {
       try {
         const { state } = await tasky.finish(job.id, job.lease, body);
         return line(`${body.outcome}${body.outcome === "failed" ? ` (${body.code})` : ""}, now ${state}`);
       } catch (error) {
-        if (!(error instanceof BadToken) || performance.now() >= until) return line(`its finish was not taken (${nameOf(error)})`);
+        if (!(error instanceof BadToken) || performance.now() >= until) {
+          keep([]);
+          return line(`its finish was not taken (${nameOf(error)})`);
+        }
         await sleep(TOKEN_RETRY, new AbortController().signal);
       }
     }

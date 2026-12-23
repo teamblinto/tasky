@@ -23,8 +23,11 @@ export const ACTIVE_STATES: readonly RunState[] = RUN_STATES.slice(0, 5);
 /** `until`: when a waiting run is tried again, set with `wait`. */
 export type TaskRun = { id: string; state: RunState; wait: "usage_limit" | "daily_limit" | "retry" | null; until: string | null };
 
-/** `total`: what the run used. `last`: the last report, which holds a session's totals. */
-/** `since`: what its limits count, from the start or a person's last answer or request for changes. `usd` is what `total` was then. */
+/**
+ * `total`: what the run used. `last`: the last report, which holds a session's
+ * totals. `since`: what its limits count, from the start or a person's last
+ * answer or request for changes. `usd` is what `total` was then.
+ */
 export type RunUsage = { total: Omit<UsageReport, "sessionId">; last: UsageReport | null; since?: { turns: number; seconds: number; usd: number } };
 export const NO_USAGE: RunUsage = { total: { usd: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, last: null };
 /** How often changes can be asked for in one run. */

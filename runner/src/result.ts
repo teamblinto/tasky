@@ -123,7 +123,7 @@ function resetTime(seconds: number | undefined, now: number): string {
 const SESSION_GONE = "No conversation found with session ID:";
 
 /** Whether the session to go on with isn't on this disk any more. */
-export function isSessionGone({ result, errors }: Ended): boolean {
+export function isSessionGone({ result, errors }: Pick<Ended, "result" | "errors">): boolean {
   if (result && result.subtype !== "success") {
     return result.startup_failure_reason === "resume_target_not_found" || result.errors.some((error) => error.startsWith(SESSION_GONE));
   }

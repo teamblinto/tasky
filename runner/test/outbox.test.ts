@@ -82,6 +82,15 @@ describe("the outbox", () => {
     box.abandon();
   });
 
+  it("tells what was used with every call once Claude has answered, also in silence", async () => {
+    const { box, sent } = setup();
+    await pass(5000);
+    box.open();
+    await pass(5000);
+    expect(sent.map((s) => [s.seqs, s.body.used])).toEqual([[[], undefined], [[], { turns: 3, seconds: 4 }]]);
+    box.abandon();
+  });
+
   it("never sends what Claude did before it accepted the message, if it never did", async () => {
     const { box, sent } = setup();
     box.add(say("a"));

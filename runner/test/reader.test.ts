@@ -86,6 +86,7 @@ describe("cleaner", () => {
     ["done\r", "done"],
     [`${ESC}[31mred${ESC}[0m ${ESC}[1;38;5;10mgreen`, "red green"],
     [`${ESC}]8;;https://x.example${ESC}\\link${ESC}]8;;${ESC}\\`, "link"],
+    [`${ESC}]0;a title without an end\nThe text`, "\nThe text"],
     [`SECRET${ESC}[0mVALUE`, "[removed]"],
     [`cwd is ${DIR}.`, "cwd is the task's folder."],
     ["see /home/u/.claude/x", "see ~/.claude/x"],

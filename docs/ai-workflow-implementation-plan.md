@@ -1387,7 +1387,7 @@ Later messages: `answer` sends "Answers to your questions:" and the text, `chang
 - Send a run's events in order, one `sendEvents` call at a time, and call `finish` only after the last one is answered. The client doesn't do this: events still on their way after a finish can be refused with 409 and lost.
 - Never start a job while a process of the same task still runs here. Wait for it to stop first, 5 minutes at most, with the lease kept; then `start_failed`, retryable. This also covers a cancelled run whose lease ran out while Tasky was deploying.
 - Send no event, not even a `note`, before Claude has accepted the first message (6.2). Until then only empty batches keep the lease.
-- Events: collect for 1 second or up to 64 events or 1 MiB. Send an empty batch after 5 seconds of silence. If 256 are waiting, stop reading from Claude until some are sent, and pause the timer for `stalled`. P2-15 replaces this rule with the file, in `outbox.ts`.
+- Events: collect for 1 second or up to 64 events or 1 MiB. Send an empty batch after 5 seconds of silence, with `used` once Claude has answered. If 256 are waiting, take no more messages from the SDK until some are sent, and pause the timer for `stalled`. This does not pause Claude: the SDK reads its output into a queue in memory that has no limit. P2-15 replaces this rule with the file, in `outbox.ts`.
 - `classify(ended): FinishBody` in `result.ts`:
 
   | Signal | Outcome |
@@ -1410,6 +1410,8 @@ Later messages: `answer` sends "Answers to your questions:" and the text, `chang
 
 - A valid result wins over every reason of the runner's own to end the run, but a cancel wins over it. When the runner stops while files are saved, it waits 20 seconds for them and then pauses.
 - If a scope can't be stopped for 5 minutes, finish `failed`, `claude_error`, and keep the task taken here until it is gone.
+- While Tasky doesn't take the finish, send empty events every 5 seconds, so that the lease holds. If it runs out all the same (S8) and this runner claims the run again before its finish arrives (S8b no longer works then), the old finish gets 409. The runner keeps it in memory and sends it, after the events that were not sent, under the new lease instead of starting Claude. Only for `completed`, `needs_input` and a `failed` that isn't retryable, and only if `attempt` is one higher: after a person's decision it counts from 0 again, so that is new work.
+- A session that is gone ends with an error result. It doesn't count as the run's: a stop, a cancel or a lost lease during its cleanup still ends the run, and no second session starts.
 - A refused token (401) is tried again every 30 seconds for 10 minutes. After that the lease counts as lost.
 - Guests see events and results. So a failed tool call's event doesn't say why, messages of failures are fixed sentences, and paths of the server are taken out of Claude's texts.
 - `main.ts`: `stopLeftovers()` before the first claim. With the first claim and then hourly, `folders`; what Tasky answers in `remove` is deleted.
@@ -1461,7 +1463,7 @@ Later messages: `answer` sends "Answers to your questions:" and the text, `chang
 **Changes**
 
 - One file per run in `/home/tasky/runner/spool/<runId>.jsonl`, mode 0600. The first line has the lease and the next number. Each event is added before it is sent, after secrets are removed. The finish body is added too. Delete the file when Tasky has confirmed the finish.
-- Tasky unreachable: keep reading from Claude and keep the events in the file. This replaces the 256 rule in P2-13. Send them in order when it answers again. If the file passes 50 MiB, drop `thinking` and tool details first and add a `note`.
+- Tasky unreachable: keep reading from Claude and keep the events in the file. This replaces the 256 rule in P2-13, which doesn't limit memory: what isn't taken from the SDK waits in its own queue. So take each message at once, write its event to the file and keep only the batch on its way in memory. Send them in order when it answers again. If the file passes 50 MiB, drop `thinking` and tool details first and add a `note`.
 - Start: `stopLeftovers()`, then for each file: send the events that are left with the old lease; if a finish is stored, send it; if the runner stopped cleanly (the file's last line says so), send `paused`; otherwise send `failed` with `runner_lost`, retryable, so a run that crashes the runner fails after three attempts. On `lease_lost`, delete the file. Only then start claiming.
 - `SIGTERM`: interrupt each run, save the session id, add a "stopped cleanly" line, send `paused`. The run then continues in its session after the restart.
 

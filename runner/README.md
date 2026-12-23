@@ -4,7 +4,7 @@ A program that carries out Tasky's AI runs with Claude, on a server of its own. 
 
 It claims runs and carries them out, but it is not ready for a real server yet. Don't start it against a live Tasky before it has these:
 
-- Events wait in memory only. If the runner is killed, the ones not sent are lost, and Tasky starts the run again after its lease has run out. A file for them, and going on after a restart, are missing.
+- Events wait in memory only, without a limit: a slow Tasky doesn't slow Claude down. If the runner is killed, the ones not sent are lost, and Tasky starts the run again after its lease has run out. A file for them, and going on after a restart, are missing.
 - It always reports the login as fine and no usage, so Tasky neither warns before the login ends nor waits when the usage limit is near.
 - Runs can't be opened in the Claude app (Remote Control).
 - There is no service file, firewall or setup for the server, and no complete trial there.
@@ -46,7 +46,7 @@ Each run is a systemd scope of its own, `tasky-run-<run id>-<attempt>.scope` in 
 
 ## How a run ends
 
-`src/run.ts` carries out a run: folder, Claude, files, finish. However it ends, its scope is stopped first, then all events are sent in order (`src/outbox.ts`), then one finish. If Tasky says that the run isn't this runner's any more, nothing is sent. A run of the same task waits until no process of the one before is left.
+`src/run.ts` carries out a run: folder, Claude, files, finish. However it ends, its scope is stopped first, then all events are sent in order (`src/outbox.ts`), then one finish. While Tasky doesn't take the finish, empty calls keep the lease. If Tasky says that the run isn't this runner's any more, nothing is sent. If this runner is then given the same run again because the lease ran out, and the work was done, it sends the end it kept instead of doing the work twice. It keeps that in memory only. A run of the same task waits until no process of the one before is left.
 
 `src/result.ts` decides what an ending means. A run ends early when Claude reaches the stage's turns, dollars or minutes, sends nothing for 10 minutes while no tool runs, sends no first message within 5 minutes, or has no Tasky tools after 90 seconds. The limits hold for all attempts together, until a person answers or asks for changes. After a usage limit the run waits until it resets, or 15 minutes if nobody said when.
 

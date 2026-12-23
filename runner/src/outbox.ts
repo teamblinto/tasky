@@ -14,8 +14,11 @@ const MAX_EVENTS = 64;
 const MAX_BYTES = 1024 * 1024;
 /** In ms. */
 const GATHER = 1_000;
-const SILENCE = 5_000;
-/** As many may wait before Claude is no longer read. */
+export const SILENCE = 5_000;
+/**
+ * As many may wait before Claude's messages are no longer taken from the SDK.
+ * That doesn't pause Claude: the SDK keeps on reading into a queue without a limit.
+ */
 const MAX_WAITING = 256;
 /** A refused token may be a mistake that someone is just correcting. */
 export const TOKEN_RETRY = 30_000;
@@ -71,7 +74,10 @@ export function createOutbox(o: {
     wake();
     tellRoom();
   };
+  /** What waited when the lease was lost. */
+  let unsent: RunEvent[] = [];
   const lost = () => {
+    unsent = waiting.map((w) => w.event);
     abandon();
     o.onLost();
   };
@@ -90,7 +96,7 @@ export function createOutbox(o: {
     let tokenUntil = 0;
     for (;;) {
       try {
-        const body = { events: batch.map((w) => w.event), sessionId, ...(batch.length ? { used: o.used() } : {}) };
+        const body = { events: batch.map((w) => w.event), sessionId, ...(accepted ? { used: o.used() } : {}) };
         if ((await tasky.sendEvents(job.id, job.lease, body, over.signal)).cancel) o.onCancel();
         break;
       } catch (error) {
@@ -158,6 +164,7 @@ export function createOutbox(o: {
       wake();
       return loop;
     },
+    unsent: () => unsent,
     /** Ends at once, also a call on its way. */
     abandon,
   };

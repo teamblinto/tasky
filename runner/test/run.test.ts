@@ -202,7 +202,7 @@ describe("a run that Claude ends", () => {
   it("tells what it has used while it works, not only at the end", async () => {
     const t = await setup();
     const r = await t.run([["say", "one"], ["sleep", 150], ["say", "two"], ["sleep", 150], ["done"]], newJob({ used: { turns: 4, seconds: 60, usd: 1 } }));
-    expect(r.calls().flatMap((c) => c.used?.turns ?? [])).toEqual([5, 6]);
+    expect([...new Set(r.calls().flatMap((c) => c.used?.turns ?? []))]).toEqual([5, 6]);
     expect(r.body.used!.turns).toBe(6);
   });
 
@@ -236,6 +236,50 @@ describe("a run that Claude ends", () => {
     const t = await setup({ times: { stalled: 300 } });
     const r = await t.run([["gone"], ...HANG], newJob({ sessionId: "11111111-1111-4111-8111-111111111111" }));
     expect(r.body).toMatchObject({ outcome: "failed", code: "stalled" });
+  });
+
+  // The session's error is a result too, but not the run's.
+  describe.each(["the scope is stopped", "the memory question"])("while a session that is gone is cleaned up, during %s", (when) => {
+    const gone = { sessionId: "11111111-1111-4111-8111-111111111111" };
+    const hooked = (during: () => Promise<unknown>) => ({
+      stopScope: async (name: string) => {
+        if (when.startsWith("the scope")) await during();
+        await stopScope(name);
+      },
+      wasKilledForMemory: async () => {
+        if (when.startsWith("the memory")) await during();
+        return false;
+      },
+    });
+
+    it.each([
+      ["a stop of the runner", "paused", ["paused"]],
+      ["a cancel", "cancel", ["canceled"]],
+      ["a lost lease", "lost", []],
+    ])("%s is heeded", async (_, what, finishes) => {
+      let on = false;
+      let stopRunner = () => {};
+      const t = await setup({
+        answer: (_call, call) => (call !== "events" || !on || what === "paused" ? undefined : what === "cancel" ? { json: { cancel: true } } : { status: 409, json: { error: "lease_lost" } }),
+        deps: hooked(async () => {
+          on = true;
+          if (what === "paused") stopRunner();
+          await new Promise((done) => setTimeout(done, 300));
+        }),
+      });
+      const r = t.start([["gone"], ["say", "Hm"], ["done"]], newJob(gone));
+      stopRunner = () => r.stop.abort();
+      await r.done;
+      expect(r.finishes().map((f) => f.body.outcome)).toEqual(finishes);
+      expect(r.pids().length).toBe(1);
+    });
+  });
+
+  it("starts no new session when the gone one used up the time", async () => {
+    const t = await setup({ times: { check: 60_000 } });
+    const r = await t.run([["gone"], ["say", "Hm"], ["done"]], newJob({ sessionId: "11111111-1111-4111-8111-111111111111", used: { turns: 0, seconds: 30 * 60 - 0.01, usd: 0 } }));
+    expect(r.body).toMatchObject({ outcome: "failed", code: "time_limit" });
+    expect(r.pids().length).toBe(1);
   });
 
   it("says which files could not be saved", async () => {
@@ -467,6 +511,68 @@ describe("sending", () => {
     await r.done;
     expect(r.finishes().map((f) => f.body.outcome)).toEqual(["completed"]);
     expect(new Set(r.events().map((e) => e.seq))).toEqual(new Set([1]));
+  });
+});
+
+describe("a finish that Tasky doesn't take at once", () => {
+  it("keeps its lease meanwhile", async () => {
+    let tries = 0;
+    const t = await setup({ answer: (_, what) => (what === "finish" && ++tries < 3 ? { status: 503 } : undefined) });
+    const r = t.start([["say", "Hm"], ["done"]]);
+    await r.done;
+    const seen = r.seen();
+    const between = seen.slice(seen.findIndex((s) => s.what === "finish"));
+    expect(between.filter((s) => s.what === "events").length).toBeGreaterThan(5);
+    expect(between.every((s) => s.what !== "events" || !s.body.events.length)).toBe(true);
+    expect(r.finishes().length).toBe(3);
+    const calls = seen.length;
+    await new Promise((done) => setTimeout(done, 300));
+    expect(r.seen().length).toBe(calls);
+  });
+
+  /** The first attempt ends with `steps`, but its lease is lost with its finish. Then this runner claims the run again. */
+  async function claimedAgain(steps: Step[], next: Partial<RunJob>, lostWith = "finish") {
+    const job = newJob();
+    const refuse = (call: Call, what: string) => call.headers["x-lease-token"] === job.lease && (what === "finish" || (what === lostWith && call.body.includes("last words")));
+    let tries = 0;
+    // Events are refused at the second try only, a second later: Claude is done by then.
+    const t = await setup({ answer: (call, what) => (!refuse(call, what) ? undefined : what === "events" && !tries++ ? { status: 503 } : { status: 409, json: { error: "lease_lost" } }) });
+    const first = t.start(steps, job);
+    if (lostWith === "finish") await vi.waitFor(() => expect(first.finishes().length).toBe(1), 10_000);
+    else await first.done;
+    const before = first.seen().length;
+    const again = t.start([["say", "Again"], ["done", { summary: "Twice" }]], { ...job, lease: "new-lease", attempt: 2, nextSeq: 1 + first.events().length, ...next });
+    await Promise.all([first.done, again.done]);
+    const seen = again.seen().slice(before);
+    return { finish: seen.flatMap((s) => (s.what === "finish" ? [s.body] : [])), events: seen.flatMap((s) => (s.what === "events" ? s.body.events : [])), said: first.notes().filter((n) => typeof n === "object" && n.message).length };
+  }
+
+  it.each<[string, Step[], object]>([
+    ["a result", [["say", "Hm"], ["done"]], { outcome: "completed", summary: "All done.", used: { turns: 1 }, usage: { usd: 0.5 }, sessionId: expect.any(String) }],
+    ["questions", [["say", "Hm"], ["done", { outcome: "needs_input", questions: ["Which?"] }]], { outcome: "needs_input", questions: ["Which?"] }],
+    ["a failure for good", [["say", "Hm"], ["failed", { subtype: "error_max_turns" }]], { outcome: "failed", code: "turn_limit" }],
+  ])("is given with the new lease when the run comes back, without doing %s twice", async (_, steps, body) => {
+    const r = await claimedAgain(steps, { next: { kind: "resume", text: "" } });
+    expect(r.finish).toMatchObject([body]);
+    expect([r.events, r.said]).toEqual([[], 1]);
+  });
+
+  it("comes after the events that were lost with the lease", async () => {
+    const r = await claimedAgain([["say", "Hm"], ["sleep", 200], ["say", "last words"], ["done"]], { nextSeq: 2 }, "events");
+    expect(r.events).toEqual([{ seq: 2, kind: "message", payload: { text: "last words" } }]);
+    expect(r.finish).toMatchObject([{ outcome: "completed", summary: "All done." }]);
+    expect(r.said).toBe(1);
+    // Tasky had it after all, only its answer was lost.
+    expect((await claimedAgain([["say", "Hm"], ["sleep", 200], ["say", "last words"], ["done"]], { nextSeq: 3 }, "events")).events).toEqual([]);
+  });
+
+  it.each<[string, Step[], Partial<RunJob>]>([
+    ["it was taken after all, and a person asked for changes", [["say", "Hm"], ["done"]], { attempt: 1, next: { kind: "changes", text: "More" } }],
+    ["it only asked for another try", [["say", "Hm"], ["exit", 1]], {}],
+  ])("is dropped when %s", async (_, steps, next) => {
+    const r = await claimedAgain(steps, next);
+    expect(r.finish).toMatchObject([{ outcome: "completed", summary: "Twice" }]);
+    expect(r.said).toBe(2);
   });
 });
 
