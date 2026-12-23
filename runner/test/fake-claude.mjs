@@ -2,6 +2,7 @@
 // scenario in FAKE_CLAUDE: a list of steps such as ["say", "Hello"]. What it was
 // started with and what it was told goes to FAKE_LOG, one JSON value a line.
 import { randomUUID } from "node:crypto";
+import { spawn } from "node:child_process";
 import { appendFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 
@@ -16,7 +17,7 @@ const emit = (message) => send({ uuid: randomUUID(), session_id, ...message });
 const reply = (request_id, response) => send({ type: "control_response", response: { subtype: "success", request_id, response } });
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
-note({ start: process.pid, args: process.argv.slice(2), session_id });
+note({ start: process.pid, args: process.argv.slice(2), session_id, cwd: process.cwd(), env: process.env });
 
 const asked = new Map();
 function ask(request) {
@@ -46,6 +47,18 @@ const play = {
     const { mcp_response } = await ask({ subtype: "mcp_message", server_name: "tasky", message: { jsonrpc: "2.0", id, method: "tools/call", params: { name, arguments: args } } });
     note({ tool: name, answer: mcp_response.result });
     answer(id, mcp_response.result?.content ?? "", !!mcp_response.result?.isError);
+  },
+  /** A tool call that the hooks decide on. If it may, a command's script really runs, for `ms`; no hook tells its end. */
+  async call(id, name, input, ms = 100) {
+    assistant([{ type: "tool_use", id, name, input }]);
+    const [{ hookCallbackIds }] = hooks.PreToolUse;
+    const { hookSpecificOutput: { permissionDecision = "allow" } = {} } = await ask({ subtype: "hook_callback", callback_id: hookCallbackIds[0], tool_use_id: id, input: { hook_event_name: "PreToolUse", session_id, transcript_path: "/none", cwd: process.cwd(), tool_name: name, tool_input: input, tool_use_id: id } });
+    note({ call: id, decision: permissionDecision });
+    if (permissionDecision === "allow" && name === "Bash") {
+      spawn("setsid", ["sh", "-c", input.command], { stdio: "ignore" });
+      await sleep(ms);
+    }
+    answer(id, "ok", permissionDecision !== "allow");
   },
   /** The same, without waiting for the answer. */
   ask: (name, args) => void play.tasky(name, args),
@@ -87,6 +100,7 @@ if (has("stubborn")) {
   setInterval(() => {}, 1000);
 }
 
+let hooks = {};
 let begun = false;
 let connects = 0;
 createInterface({ input: process.stdin })
@@ -117,6 +131,7 @@ createInterface({ input: process.stdin })
       reply(request_id, { still_queued: [] });
       failed({ terminal_reason: "aborted_streaming" });
     } else if (request.subtype === "initialize") {
+      hooks = request.hooks ?? {};
       reply(request_id, { commands: [], agents: [], output_style: "default", available_output_styles: [], models: [], account: {}, hook_on_failure_supported: true, hooks_applied: true, settings_applied: true });
     } else if (request.subtype === "mcp_status") {
       reply(request_id, { mcpServers: [{ name: "tasky", status: has("noTools") ? "pending" : "connected" }] });

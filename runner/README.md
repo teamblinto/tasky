@@ -85,7 +85,7 @@ A run gets a short, fixed list of environment variables (`src/launch.ts`). It ca
 
 ## What a run may do
 
-`src/claude.ts` sets the options of every session, `src/guard.ts` decides on every tool call before it happens. A run has the file tools in its own task folder, Tasky's tools, and the web tools if the project's network setting allows them. It has no shell. A tool, or an input of a tool, that `src/guard.ts` doesn't know is refused.
+`src/claude.ts` sets the options of every session, `src/guard.ts` decides on every tool call before it happens. A run has the file tools in its own task folder, Tasky's tools, and the web tools if the project's network setting allows them. It has a shell only in a stage that works in a repository with `shell` on: its commands run in Claude Code's sandbox, never beside a file tool, and all that one leaves is ended before the next call. With less than 10 GB free, no command starts and a running one is ended with its run. A tool, or an input of a tool, that `src/guard.ts` doesn't know is refused.
 
 The project's and the stage's instructions go into the system prompt. The task itself is passed as data, with everything that people wrote marked as such, and each part has a maximum length (`src/prompt.ts`).
 

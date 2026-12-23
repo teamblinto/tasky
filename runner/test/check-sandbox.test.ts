@@ -1,14 +1,8 @@
 // The parts of scripts/check-sandbox.ts that need no server: what an answer proves, how lines
-// are counted, and the lock around the shell.
-import { spawn } from "node:child_process";
-import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+// are counted. The shell itself is tested with src/.
+import { readFileSync } from "node:fs";
 import path from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
-import type { HookJSONOutput, Options, PreToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { BUSY, endCommand, refusal, shellEnv, shellGuard, shellOptions, startOf } from "../scripts/sandbox-shell.ts";
+import { describe, expect, it } from "vitest";
 import { answers, counter, networkLines, networkVerdict, noRoom, openDescriptors, openMounts, readVerdict, refusalVerdict, verdict, type Verdict, type Way } from "../scripts/sandbox-verdict.ts";
 
 describe("counting", () => {
@@ -131,99 +125,4 @@ it("starts only without an active run, and with room for both", () => {
   expect(noRoom("populated 0\n", free(9), String(6 * GiB), 4 * GiB)).toContain("memory");
   expect(noRoom("populated 0\n", free(5), "infinity", 4 * GiB)).toBeUndefined();
   expect(noRoom("populated 0\n", "", "infinity", 4 * GiB)).toContain("memory");
-});
-
-it("reads a process's start behind any program name", () => {
-  const rest = `S ${Array.from({ length: 30 }, (_, i) => i + 4).join(" ")}`;
-  expect(startOf(`77 (a) b (c) ${rest}`)).toBe(22);
-});
-
-it.skipIf(process.platform !== "linux")("ends what is newer than the command, and nothing older", async () => {
-  const dir = mkdtempSync(path.join(tmpdir(), "tasky-cgroup-"));
-  const folder = path.join(dir, "x.scope");
-  const start = () => spawn("sleep", ["60"], { stdio: "ignore" });
-  const older = start();
-  await sleep(50);
-  const since = Math.floor(Number(readFileSync("/proc/uptime", "utf8").split(" ")[0]) * 100);
-  const newer = start();
-  try {
-    // Such a folder has a file with the numbers of its processes, and more folders.
-    mkdirSync(path.join(folder, "sub"), { recursive: true });
-    writeFileSync(path.join(folder, "cgroup.procs"), `${older.pid}\n`);
-    writeFileSync(path.join(folder, "sub", "cgroup.procs"), `${newer.pid}\n`);
-    const gone = once(newer, "exit");
-    await endCommand(folder, since);
-    expect((await gone)[1]).toBe("SIGKILL");
-    expect(older.exitCode ?? older.signalCode).toBeNull();
-    // The machine's own folder: what a scope that is gone would give.
-    await expect(endCommand(dir, 0)).rejects.toThrow("not a scope's folder");
-    expect(older.exitCode ?? older.signalCode).toBeNull();
-  } finally {
-    older.kill("SIGKILL");
-    newer.kill("SIGKILL");
-    rmSync(dir, { recursive: true });
-  }
-});
-
-describe("the lock", () => {
-  let dir: string;
-  beforeEach(() => {
-    dir = realpathSync(mkdtempSync(path.join(tmpdir(), "tasky-sandbox-")));
-    mkdirSync(path.join(dir, "repo"));
-    writeFileSync(path.join(dir, "repo", "a.txt"), "x");
-  });
-  afterEach(() => rmSync(dir, { recursive: true, force: true }));
-  const input = (tool_name: string, tool_input: object, tool_use_id: string) => ({ hook_event_name: "PreToolUse", session_id: "x", transcript_path: "/x", cwd: dir, tool_use_id, tool_name, tool_input }) as PreToolUseHookInput;
-  const read = () => ({ file_path: "repo/a.txt" });
-
-  it("keeps a command and a file tool apart, in both orders", () => {
-    const lock = shellGuard({ dir, tools: new Set(["Read"]), domains: "any" }, () => 5);
-    const ask = (tool: string, args: object, id: string) => refusal(lock.before(input(tool, args, id)));
-    expect(ask("Bash", { command: "x" }, "c1")).toBeUndefined();
-    expect(lock.command()).toEqual({ id: "c1", since: 5 });
-    expect(ask("Read", read(), "f1")).toContain(BUSY);
-    lock.after("c1", "byHook");
-    expect(ask("Read", read(), "f2")).toBeUndefined();
-    expect(ask("Bash", { command: "x" }, "c2")).toContain(BUSY);
-    lock.after("f2", "byResult");
-    expect(lock.busy()).toBe(false);
-    expect(ask("Bash", { command: "x", dangerouslyDisableSandbox: true }, "c3")).toBeDefined();
-    expect(ask("Read", { file_path: "repo/.git" }, "f3")).toBeDefined();
-    expect(lock.counts).toEqual({ overlaps: 2, byHook: 1, byResult: 1 });
-  });
-
-  const run = (end: () => Promise<void>) => {
-    const done: string[] = [];
-    const folders = { dir, repo: path.join(dir, "repo"), inputs: path.join(dir, "inputs"), outputs: path.join(dir, "outputs"), tmp: path.join(dir, "tmp"), gitDir: path.join(dir, "git") };
-    const base = { allowedTools: ["Read"], tools: ["Read"], settings: { permissions: { deny: ["x"] } } } as Options;
-    const shell = shellOptions(base, folders, "/home/me", { inRepo: true, scrub: false }, { end, stop: async () => void done.push("stop"), freed: () => done.push("freed") });
-    return { ...shell, done, folders };
-  };
-  it("is given back once the command's processes are gone, and a call waits for that", async () => {
-    let gone = () => {};
-    const { options, lock, release, done } = run(() => new Promise((resolve) => (gone = resolve)));
-    lock.before(input("Bash", { command: "x" }, "c1"));
-    const releasing = release("c1");
-    const next = options.hooks!.PreToolUse![0]!.hooks[0]!(input("Read", read(), "f1"), "f1", { signal: new AbortController().signal });
-    await Promise.resolve();
-    expect(lock.busy()).toBe(true);
-    gone();
-    await releasing;
-    expect(refusal((await next) as HookJSONOutput)).toBeUndefined();
-    expect(done).toEqual(["freed"]);
-  });
-  it("stops the run when a command can't be ended, and lets nothing through", async () => {
-    const { lock, release, done } = run(() => Promise.reject(new Error("no")));
-    lock.before(input("Bash", { command: "x" }, "c1"));
-    await release("c1");
-    expect(done).toEqual(["stop"]);
-    expect(refusal(lock.before(input("Read", read(), "f1")))).toContain(BUSY);
-  });
-  it("keeps the settings of other runs, and adds reading of inputs/", () => {
-    const { options, folders } = run(async () => {});
-    expect(options.settings).toEqual({ permissions: { deny: ["x"], blockReadsExemptPaths: [folders.inputs] } });
-    expect(options.cwd).toBe(folders.repo);
-    expect(options.allowedTools).toEqual(["Read"]);
-    expect(shellEnv(folders, { inRepo: true, scrub: false })).toMatchObject({ TMPDIR: folders.tmp, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" });
-  });
 });

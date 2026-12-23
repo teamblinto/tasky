@@ -3,8 +3,11 @@
 //
 // Starts Claude in a process group and a systemd scope of its own, with an
 // environment that holds no secret.
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import path from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
+import { promisify } from "node:util";
 import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 import { checkScope, checkSlice, launched, memoryKills, requireScope, RUNS_SLICE, runtimeDir, signalProcessGroup, withoutScope } from "./scope.ts";
 
@@ -23,9 +26,27 @@ const FIXED = {
   BUN_ENABLE_CRASH_REPORTING: "0",
 };
 
-/** The complete environment of a run in the folder `dir`. */
-export function claudeEnv(from: NodeJS.ProcessEnv, dir: string): Record<string, string> {
-  const env: Record<string, string> = { ...FIXED, TMPDIR: path.join(dir, "tmp") };
+/** Of a run with a repository. `gitDir`: the task's git folder, which `openRepo` makes. */
+export type RepoWork = { gitDir: string; shell: boolean };
+
+const repoEnv = (dir: string, { gitDir, shell }: RepoWork) => ({
+  // On, Claude Code puts files of its own into repo/. Nothing is lost: there is no secret here.
+  CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0",
+  // For the git that Claude Code runs itself.
+  ...{ GIT_DIR: gitDir, GIT_WORK_TREE: path.join(dir, "repo"), GIT_OPTIONAL_LOCKS: "0" },
+  // A copy: the guard refuses a file with a second name.
+  ...{ npm_config_store_dir: path.join(dir, "tmp/store"), npm_config_package_import_method: "copy", npm_config_userconfig: "/dev/null", XDG_CACHE_HOME: path.join(dir, "tmp/cache") },
+  ...(shell && {
+    // Else a command goes on beside the next calls when its time is over.
+    CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+    // Else Claude Code runs its git where the last command went, and finds a .git that was put there.
+    CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "1",
+  }),
+});
+
+/** The complete environment of a run. `dir` is the task's folder. */
+export function claudeEnv(from: NodeJS.ProcessEnv, dir: string, repo?: RepoWork): Record<string, string> {
+  const env: Record<string, string> = { ...FIXED, TMPDIR: path.join(dir, "tmp"), ...(repo && repoEnv(dir, repo)) };
   for (const name of PASSED) if (from[name] !== undefined) env[name] = from[name];
   // A relative folder would be one in the task folder, and a run could put a program there.
   // An empty PATH means that folder too, so then there is none.
@@ -66,7 +87,7 @@ const scopeCommand = (unit: string, limits: ScopeLimits) => [
   "--expand-environment=no",
   `--slice=${limits.slice ?? RUNS_SLICE}`,
   `--unit=${unit}.scope`,
-  ...[`MemoryMax=${limits.memoryMax}`, "MemorySwapMax=0", "TasksMax=256", "CPUQuota=200%", "OOMPolicy=stop", "TimeoutStopSec=10s", "Delegate=yes"].map((p) => `--property=${p}`),
+  ...[`MemoryMax=${limits.memoryMax}`, "MemorySwapMax=0", "TasksMax=512", "CPUQuota=200%", "OOMPolicy=stop", "TimeoutStopSec=10s", "Delegate=yes"].map((p) => `--property=${p}`),
   "--",
   // systemd-run adds it.
   ...["env", "-u", "INVOCATION_ID", "--"],
@@ -76,17 +97,19 @@ const scopeCommand = (unit: string, limits: ScopeLimits) => [
  * For the SDK's `spawnClaudeCodeProcess`. `scope` comes from `scopeName`. What the
  * SDK has in `o.env` beyond the list is dropped. The caller ends the run with
  * `stopScope`: a process that left the group outlives Claude's exit. Throws where
- * the run would have no scope.
+ * the run would have no scope. `work`: for a run with a repository, whose working
+ * folder isn't the task's folder `dir`.
  */
-export function launchClaude(o: SpawnOptions, scope: string, limits: ScopeLimits, onStderr: (text: string) => void = () => {}): SpawnedProcess {
+export function launchClaude(o: SpawnOptions, scope: string, limits: ScopeLimits, onStderr: (text: string) => void = () => {}, work?: RepoWork & { dir: string }): SpawnedProcess {
   checkScope(scope);
   checkSlice(limits.slice ?? RUNS_SLICE);
   if (launched.has(scope)) throw new Error(`${scope} is still running`);
   requireScope();
   const systemd = !withoutScope();
+  if (work?.shell && !systemd) throw new Error("A shell needs a scope: without one its commands can't be ended.");
 
   const dir = path.resolve(o.cwd ?? ".");
-  const env = claudeEnv(o.env, dir);
+  const env = claudeEnv(o.env, work?.dir ?? dir, work);
   // systemd-run needs it to reach this user's manager.
   if (systemd) env.XDG_RUNTIME_DIR = runtimeDir();
   const child = spawn(
@@ -117,4 +140,71 @@ export function launchClaude(o: SpawnOptions, scope: string, limits: ScopeLimits
   }
   // Node's typings make stdin and stdout nullable once stdio has a fourth entry; both are pipes.
   return child as unknown as SpawnedProcess;
+}
+
+const sh = promisify(execFile);
+
+/** The folder of a running scope in /sys/fs/cgroup, by the process that was launched in it. Never one above: what is killed in it would be the server's. */
+export function scopeFolder(scope: string): string {
+  const pid = launched.get(scope)?.pid;
+  const [, folder] = new RegExp(`^0::(/.*/${scope}\\.scope)(/|$)`, "m").exec(pid ? readFileSync(`/proc/${pid}/cgroup`, "utf8") : "") ?? [];
+  if (!folder) throw new Error(`${scope} can't be looked at`);
+  return path.join("/sys/fs/cgroup", folder);
+}
+
+/** Every process in the folder, by pid. `key` tells it from a later one with the same pid. */
+export function processes(folder: string): Map<number, { key: string; sandboxed: boolean }> {
+  const found = new Map<number, { key: string; sandboxed: boolean }>();
+  const own = readlinkSync("/proc/self/ns/pid");
+  for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true })) {
+    if (entry.name !== "cgroup.procs") continue;
+    for (const pid of readFileSync(path.join(entry.parentPath, entry.name), "utf8").split("\n").filter(Boolean).map(Number)) {
+      try {
+        // After the name, which may hold anything: the 20th value is the start.
+        const key = `${pid} ${readFileSync(`/proc/${pid}/stat`, "utf8").replace(/^.*\) /s, "").split(" ")[19]}`;
+        let sandboxed = false;
+        try {
+          sandboxed = readlinkSync(`/proc/${pid}/ns/pid`) !== own;
+        } catch {
+          // A process can keep this to itself, as Claude's may. One of a command is newer anyway.
+        }
+        found.set(pid, { key, sandboxed });
+      } catch {
+        // It just ended.
+      }
+    }
+  }
+  return found;
+}
+
+/**
+ * For `createGate`: call it as a command begins. What it gives ends all that the command left and
+ * waits until it is gone, since a process can be deaf to signals and outlive its time or an
+ * interrupt: whatever is newer than this moment, a shell that has no sandbox yet too, and
+ * whatever is in a sandbox. Then it removes each .git below the top of `repo`, which Claude
+ * Code's own git, outside the sandbox, could find. Throws where the scope can't be seen, and
+ * rejects if something still runs after `limit` ms.
+ */
+export function beginCommand(scope: string, repo: string, limit = 5_000): () => Promise<void> {
+  checkScope(scope);
+  const folder = scopeFolder(scope);
+  const before = new Set([...processes(folder).values()].map((p) => p.key));
+  return async () => {
+    const left = () => [...processes(folder)].filter(([, p]) => p.sandboxed || !before.has(p.key)).map(([pid]) => pid);
+    const until = performance.now() + limit;
+    // Twice nothing: one may be on its way at the first look.
+    for (let empty = 0; empty < 2; await wait(10)) {
+      const pids = left();
+      empty = pids.length ? 0 : empty + 1;
+      if (pids.length && performance.now() > until) throw new Error("a command did not end");
+      for (const pid of pids) {
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+      }
+    }
+    // Neither follows a link. A folder the command closed would hide what is in it.
+    await sh("find", [repo, "-type", "d", "!", "-perm", "-700", "-exec", "chmod", "u+rwx", "{}", ";"]);
+    await sh("find", [repo, "-mindepth", "2", "-name", ".git", "-prune", "-exec", "rm", "-rf", "{}", "+"]);
+  };
 }

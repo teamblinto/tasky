@@ -1,5 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -7,7 +7,7 @@ import { loadConfig } from "../src/config.ts";
 
 const TOKEN = `tskr_${"a".repeat(43)}`;
 const base = { TASKY_URL: "https://tasky.example", RUNNER_TOKEN: TOKEN };
-const system = { uid: 1000, node: "22.18.0" };
+const system = { uid: 1000, node: "22.18.0", home: tmpdir() };
 const load = (env: Record<string, string> = {}, sys = system) => loadConfig({ ...base, ...env }, sys);
 
 describe("loadConfig", () => {
@@ -149,5 +149,25 @@ describe("the GitHub settings", () => {
 
   it.skipIf(process.platform === "win32")("takes a key file that only the owner can read", () => {
     expect(load({ ...github, GITHUB_APP_KEY_FILE: write("key-400.pem", PEM, 0o400) }).github).toBeDefined();
+  });
+
+  // The sandbox of a run hides the home folder, but for the run's own folders in projects/ and git/.
+  it.skipIf(process.platform === "win32")("wants the key in the home folder, outside projects/ and git/, links followed", () => {
+    const home = path.join(dir, "home");
+    for (const folder of ["keys", "projects/p", "git", "projects-old"]) mkdirSync(path.join(home, folder), { recursive: true });
+    const at = (name: string) => () => load({ ...github, GITHUB_APP_KEY_FILE: write(name, PEM) }, { ...system, home });
+    expect(at("home/keys/a.pem")).not.toThrow();
+    expect(at("home/projects-old/a.pem")).not.toThrow();
+    for (const name of ["outside.pem", "home/projects/p/a.pem", "home/git/a.pem"]) expect(at(name)).toThrow(/^GITHUB_APP_KEY_FILE must be in the home folder/);
+    symlinkSync(path.join(dir, "outside.pem"), path.join(home, "keys/link.pem"));
+    symlinkSync(path.join(home, "keys/a.pem"), path.join(dir, "in.pem"));
+    const link = (file: string) => () => load({ ...github, GITHUB_APP_KEY_FILE: file }, { ...system, home });
+    expect(link(path.join(home, "keys/link.pem"))).toThrow("GITHUB_APP_KEY_FILE must be in the home folder");
+    expect(link(path.join(dir, "in.pem"))).not.toThrow();
+    // projects/ may itself be a link.
+    mkdirSync(path.join(home, "disk"));
+    rmSync(path.join(home, "projects"), { recursive: true });
+    symlinkSync("disk", path.join(home, "projects"));
+    expect(at("home/disk/a.pem")).toThrow("GITHUB_APP_KEY_FILE must be in the home folder");
   });
 });

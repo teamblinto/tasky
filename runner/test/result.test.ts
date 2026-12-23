@@ -2,7 +2,7 @@ import type { SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it } from "vitest";
 import { finishBody } from "../../lib/runner.ts";
 import { toolLabel } from "../src/labels.ts";
-import { classify, isSessionGone, usageReport, type Ended } from "../src/result.ts";
+import { classify, isSessionGone, repoAnswer, usageReport, type Ended } from "../src/result.ts";
 
 const NOW = Date.parse("2027-01-01T12:00:00Z");
 const good = { outcome: "completed", summary: "Done", questions: [], files: ["a.md"] };
@@ -126,5 +126,40 @@ describe("toolLabel", () => {
     ["Something", { file_path: "x" }, "Something"],
   ])("%s %j", (name, input, label, detail = "") => {
     expect(toolLabel(name, input, dir)).toEqual({ label, detail });
+  });
+});
+
+describe("in a repository", () => {
+  const answer = (more: object = {}) => success({ structured_output: { outcome: "completed", summary: "Done", files: ["a.md"], ...more } });
+  const repo = (step: "code" | "review" | null) => ({ url: "https://github.com/acme/app", step });
+
+  it("reads what each step answers", () => {
+    expect(repoAnswer(answer({ title: "feat: x" }), "code")).toEqual({ outcome: "completed", summary: "Done", files: ["a.md"], title: "feat: x" });
+    expect(repoAnswer(answer({ review: "changes" }), "review")).toEqual({ outcome: "completed", summary: "Done", files: ["a.md"], review: "changes" });
+    expect(repoAnswer(answer(), null)).toEqual({ outcome: "completed", summary: "Done", files: ["a.md"] });
+  });
+
+  it.each([
+    ["code", {}],
+    ["review", { title: "x" }],
+    ["review", { review: "fine" }],
+    [null, { outcome: "needs_input", questions: ["Which?"] }],
+  ] as const)("takes no answer in a %s step with %j", (step, more) => {
+    expect(repoAnswer(answer(more), step)).toBeNull();
+    expect(classify(ended({ result: answer(more), repo: repo(step) }))).toMatchObject(failed("bad_result", false));
+  });
+
+  it("ends completed, blocked or failed", () => {
+    const of = (more: object) => classify(ended({ result: answer({ title: "t", ...more }), repo: repo("code") }));
+    expect(of({})).toEqual({ outcome: "completed", summary: "Done", files: ["a.md"] });
+    const blocked = of({ outcome: "blocked", summary: "Which key?" });
+    expect(blocked).toEqual({ outcome: "blocked", summary: "Which key?", reason: "Which key?", files: ["a.md"] });
+    expect(finishBody.parse(blocked)).toEqual(blocked);
+    expect(of({ outcome: "failed" })).toMatchObject({ ...failed("claude_error", false), message: "Done" });
+  });
+
+  it("names a command that wouldn't end and a full disk", () => {
+    expect(classify(ended({ stopped: "stuck_command" }))).toMatchObject(failed("claude_error", true));
+    expect(classify(ended({ stopped: "disk_full" }))).toMatchObject({ ...failed("size_limit", false), message: expect.stringContaining("disk") });
   });
 });

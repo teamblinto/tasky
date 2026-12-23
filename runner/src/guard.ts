@@ -4,15 +4,20 @@
 //
 // Left to others: where a host's name leads (the server's firewall), redirects
 // (WebFetch asks again before it goes to another host), and the inputs of
-// Tasky's own tools (they check them). It counts on no tool being able to make
-// a link: whoever adds a shell has to look at this file again.
+// Tasky's own tools (they check them). It looks at a path before the tool opens
+// it, so nothing may make a link in between: a shell needs `createGate`.
 import { lstatSync, realpathSync } from "node:fs";
 import { isIP } from "node:net";
 import path from "node:path";
 import type { HookJSONOutput, PreToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
 
-/** `tools`: exact names, those of MCP tools too. `domains`: "any" is the open web. */
-export type GuardContext = { dir: string; tools: ReadonlySet<string>; domains: readonly string[] | "any" };
+/**
+ * `dir` is the task's folder. `tools`: exact names, those of MCP tools too. `domains`: "any" is the open web.
+ * `repo`: repo/ in it, where Claude works in a run with a repository. Unset, that is `dir`.
+ */
+export type GuardContext = { dir: string; tools: ReadonlySet<string>; domains: readonly string[] | "any"; repo?: string };
+/** What a run with a repository may write. The attached files, beside them, it may only read. */
+export const WRITABLE = ["repo", "outputs", "tmp"];
 
 type Kind = "path" | "glob" | "url" | "number" | "free";
 /** Every input of the tools a run can have. A tool or an input that isn't here is refused. "number" is a yes/no too. */
@@ -44,18 +49,84 @@ const MAX_ALTERNATIVES = 50;
 /** The message is for Claude. It never repeats the input. */
 class Refused extends Error {}
 
+const denied = (why: string): HookJSONOutput => ({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `Refused: ${why}` } });
+const isDenied = (out: HookJSONOutput) => "hookSpecificOutput" in out && out.hookSpecificOutput?.hookEventName === "PreToolUse" && out.hookSpecificOutput.permissionDecision === "deny";
+
+const FILE_TOOLS = new Set(["Read", "Write", "Edit", "Glob", "Grep"]);
+
+export type Gate = ReturnType<typeof createGate>;
+
+/**
+ * `guard` for a run with a shell: a command never runs beside a file tool, or it could swap in a
+ * link after the guard has looked. `begin` is called as a command is let through. It gives what
+ * ends the command with all it left, and no call gets through before that is done. If either
+ * fails, `stuck` is called: the run has to end.
+ */
+export function createGate(begin: () => () => Promise<void>, stuck: () => void) {
+  let command: { id: string; over: boolean; end: () => Promise<void> } | undefined;
+  let ending: Promise<void> | undefined;
+  const files = new Set<string>();
+  /** One for all calls that wait: a second one could end the next command. */
+  const end = (over: NonNullable<typeof command>) => (ending ??= over.end().then(() => void (command = undefined)).finally(() => (ending = undefined)));
+
+  return {
+    /** From a command's start until nothing of it is left. */
+    busy: () => command !== undefined,
+    async check(input: PreToolUseHookInput, ctx: GuardContext): Promise<HookJSONOutput> {
+      const { tool_name: tool, tool_use_id: id } = input;
+      if (command?.over) {
+        try {
+          await end(command);
+        } catch {
+          stuck();
+          return denied("The last command could not be ended.");
+        }
+      }
+      // No await from here on: another call may be waiting too.
+      const isCommand = tool === "Bash" && ctx.tools.has(tool);
+      const out = isCommand ? checkCommand(input.tool_input) : guard(input, ctx);
+      if (isDenied(out)) return out;
+      if (isCommand) {
+        if (command || files.size) return denied("Another call is still running. Make this one again after it.");
+        try {
+          command = { id, over: false, end: begin() };
+        } catch {
+          stuck();
+          return denied("No command can run now.");
+        }
+      } else if (FILE_TOOLS.has(tool)) {
+        if (command) return denied("A command is still running. Make this call again after it.");
+        files.add(id);
+      }
+      return out;
+    },
+    /** The call with this id is over, however it ended. Fine to call twice, or for one that was refused. */
+    release(id: string): void {
+      files.delete(id);
+      if (command?.id === id) command.over = true;
+    },
+  };
+}
+
+/** Nothing else goes through: one input turns the sandbox off, another lets the command go on beside the next calls. */
+function checkCommand(args: unknown): HookJSONOutput {
+  const { command, description = "", timeout = 0, ...others } = (args ?? {}) as Record<string, unknown>;
+  const known = typeof command === "string" && typeof description === "string" && typeof timeout === "number" && !Object.keys(others).length;
+  return known ? {} : denied("Only command, description and timeout can be given.");
+}
+
 export function guard(input: PreToolUseHookInput, ctx: GuardContext): HookJSONOutput {
   try {
     const updatedInput = check(input, ctx);
     return updatedInput ? { hookSpecificOutput: { hookEventName: "PreToolUse", updatedInput } } : {};
   } catch (error) {
-    const why = error instanceof Refused ? error.message : "This call could not be checked.";
-    return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `Refused: ${why}` } };
+    return denied(error instanceof Refused ? error.message : "This call could not be checked.");
   }
 }
 
 /** Throws to refuse. Returns the input to use instead, if it must change. */
-function check(input: PreToolUseHookInput, { dir, tools, domains }: GuardContext): Record<string, unknown> | undefined {
+function check(input: PreToolUseHookInput, ctx: GuardContext): Record<string, unknown> | undefined {
+  const { tools, domains, repo } = ctx;
   const tool = input.tool_name;
   // The SDK's own, for the result.
   if (tool === "StructuredOutput") return;
@@ -79,8 +150,17 @@ function check(input: PreToolUseHookInput, { dir, tools, domains }: GuardContext
       throw new Refused("An input that must be a number, true or false is something else.");
     }
     const text = kind === "url" ? plain(value) : plainPath(value, kind === "glob" ? MAX_PATTERN : MAX_LENGTH);
-    if (kind === "path" && !inside(text, dir) && !(tool === "Read" && isSavedResult(text, input))) throw new Refused("Only the current folder can be used, by a path without .. or ~.");
-    if (kind === "glob" && !globInside(text, values.get("path"), dir)) throw new Refused("A pattern must stay in the current folder: no .., ~ or backslash, and no other folder's path.");
+    if (kind === "path" && !inside(text, ctx, tool === "Write" || tool === "Edit") && !(tool === "Read" && isSavedResult(text, input))) {
+      throw new Refused(repo ? "Only the folders named in your instructions can be used, by a path without .., ~ or .git. Files in inputs/ can only be read." : "Only the current folder can be used, by a path without .. or ~.");
+    }
+    if (kind === "glob" && !globInside(text, values.get("path"), ctx)) throw new Refused("A pattern must stay in the current folder: no .., ~ or backslash, and no other folder's path.");
+  }
+
+  // A command can have changed the folder that a tool starts from, so it gets the path that was checked.
+  if (repo && FILE_TOOLS.has(tool)) {
+    const name = known.has("file_path") ? "file_path" : "path";
+    const given = values.get(name) ?? ".";
+    if (typeof given === "string" && !path.isAbsolute(given)) return { ...Object.fromEntries(values), [name]: path.resolve(repo, given) };
   }
 
   if (tool === "WebFetch" && !hostAllowed(plain(values.get("url")), domains)) throw new Refused("This address can't be fetched here.");
@@ -133,16 +213,21 @@ function ordinary(real: string): boolean {
   return !stat || stat.isDirectory() || (stat.isFile() && stat.nlink === 1);
 }
 
-function inside(value: string, dir: string): boolean {
+const isGit = (step: string) => step.toLowerCase() === ".git";
+
+function inside(value: string, { dir, repo }: GuardContext, write = false): boolean {
   if (value.startsWith("~") || value.split("/").includes("..")) return false;
   const root = realpathSync(dir);
+  const folders = repo && write ? WRITABLE.map((name) => path.join(root, name)) : [root];
   // Tools may look for the composed form of a name.
   return [...new Set([value, value.normalize("NFC")])].every((p) => {
-    const written = path.resolve(dir, p);
+    const written = path.resolve(repo ?? dir, p);
     // As written too: /proc/self is this process here and Claude's in the tool.
     if (!within(written, path.resolve(dir)) && !within(written, root)) return false;
     const real = realTarget(written);
-    return within(real, root) && ordinary(real);
+    // Claude Code runs git by itself, outside the sandbox: nobody but the runner says which folder it uses.
+    if (repo && [written, real].some((at) => at.split(path.sep).some(isGit))) return false;
+    return folders.some((folder) => within(real, folder)) && ordinary(real);
   });
 }
 
@@ -175,13 +260,16 @@ function alternatives(pattern: string): string[] {
   return done;
 }
 
-function globInside(pattern: string, base: unknown, dir: string): boolean {
+function globInside(pattern: string, base: unknown, ctx: GuardContext): boolean {
   // Other ways to write a dot, a slash or alternatives: \. and [.] and @(a|b).
   if (/\\|\[[^\]./~]*[./~]|[@!+?*]\(/.test(pattern)) return false;
   const all = alternatives(pattern);
   if (all.some((p) => p.includes("..") || /[{}]/.test(p))) return false;
   // Grep takes several patterns, parted by spaces and commas. "!" leaves files out.
-  const parts = new Set(all.flatMap((p) => p.split(/[\s,]+/)).map((p) => p.replace(/^!+/, "")));
+  const given = all.flatMap((p) => p.split(/[\s,]+/));
+  if (ctx.repo && given.some((p) => !p.startsWith("!") && p.split("/").some(isGit))) return false;
+  // To leave .git out is fine.
+  const parts = new Set(given.map((p) => p.replace(/^!+/, "")).filter((p) => !ctx.repo || !isGit(p)));
   /** The folders where the search would start: each pattern up to its first wildcard. */
   const starts = new Set<string>();
   for (const part of parts) {
@@ -191,8 +279,8 @@ function globInside(pattern: string, base: unknown, dir: string): boolean {
     starts.add(wild < 0 ? part : steps.slice(0, wild).join("/") || (part.startsWith("/") ? "/" : "."));
   }
   if (starts.size > MAX_ALTERNATIVES) throw new Refused("The pattern has too many alternatives.");
-  const from = path.resolve(dir, base === undefined ? "." : plainPath(base));
-  return [...starts].every((start) => inside(path.resolve(from, start), dir));
+  const from = path.resolve(ctx.repo ?? ctx.dir, base === undefined ? "." : plainPath(base));
+  return [...starts].every((start) => inside(path.resolve(from, start), ctx));
 }
 
 /** Names of this machine or a local network, and endings that no public site has. */
