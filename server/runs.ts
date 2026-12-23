@@ -7,7 +7,9 @@
 //
 // Lock order: server/runState.ts. A claim takes a workflow and a run, and the
 // `run-requeue` job a run, all with SKIP LOCKED: neither ever waits for a lock
-// another change holds, so neither can be part of a deadlock. Saving events
+// another change holds, so neither can be part of a deadlock. The third loss of
+// a repository's run is a transaction of its own, in the whole order
+// (server/repo.ts). Saving events
 // waits for the run while it holds nothing, and takes nothing after it.
 // Finishing, and what people do, takes the whole order: workspace, workflow,
 // task, run, then its requests and the notifications about them. Saving a
@@ -25,7 +27,7 @@ import type { ClaimBody, ClaimReply, EventsBody, EventsReply, FinishBody, Finish
 import { formatDate } from "../lib/dateFormat.ts";
 import { personalOf } from "../lib/settings.ts";
 import { AI_NAME } from "../lib/taskDetail.ts";
-import { ACTIVE_STATES, addUsage, DEFAULT_LIMITS, DEFAULT_MODEL, MAX_CHANGES, nextStage, NO_USAGE, WORKFLOW_SCHEMAS, type AiRunner, type Decision, type RunEventsPage, type RunResult, type RunUsage, type RunView, type TaskRepo, type StageMode, type TaskRun } from "../lib/workflow.ts";
+import { ACTIVE_STATES, addUsage, DEFAULT_LIMITS, DEFAULT_MODEL, MAX_CHANGES, nextStage, NO_CHANGE, NO_USAGE, WORKFLOW_SCHEMAS, type AiRunner, type Decision, type RunEventsPage, type RunResult, type RunUsage, type RunView, type TaskRepo, type StageMode, type TaskRun } from "../lib/workflow.ts";
 import { projectStatuses, taskFromRow, withOutOfSprint, type Task } from "../lib/tasks.ts";
 import { cleanHtml } from "./comments.ts";
 import { publish, type Routed } from "./events.ts";
@@ -33,9 +35,10 @@ import { logLine } from "./log.ts";
 import { defineMutation, type Emit, type Tx } from "./mutation.ts";
 import { notifyRunner, readRequestNotes } from "./notify.ts";
 import { canRun, HttpError, loadAccessData, type MemberCtx, type RunAction } from "./policy.ts";
+import { isOf, loseRepoRun, repoRun } from "./repo.ts";
 import { requireRunner } from "./runnerAuth.ts";
 import { runnerConfigured } from "./runnerConfig.ts";
-import { aiStage, askPerson, cancelRuns, holdWorkflow, holdWorkspace, isManager, mergingIn, openToGuest, runsAfterStatus, stageName, starterMayContinue } from "./runState.ts";
+import { aiStage, askPerson, cancelRuns, holdWorkflow, holdWorkspace, isDeadlock, isManager, mergingIn, openToGuest, runsAfterStatus, stageName, starterMayContinue } from "./runState.ts";
 import { runText } from "./runText.ts";
 import { TASK_COLUMNS } from "./snapshot.ts";
 import { actorOf, dayStart, loadWorld, lockTasks, todayIn, writeTaskChange, type World } from "./tasks.ts";
@@ -545,7 +548,9 @@ export async function loadTaskForRun(runId: string): Promise<TaskForRun> {
     : [];
   const f = schema.files;
   const files = await db.select({ id: f.id, name: f.name, size: f.size, type: f.mime }).from(f).where(filesOfTask(task)).orderBy(asc(f.createdAt), asc(f.id));
-  const change = task.repo as TaskRepo | null;
+  const saved = task.repo as TaskRepo | null;
+  // Of another repository's change only the count is of use here: the next pull request's n is higher.
+  const change = saved && (saved.url === null || isOf(saved.url, task.repoUrl) ? saved : { ...NO_CHANGE, n: saved.n });
   return {
     name: task.name,
     description: runText(task.descHtml),
@@ -726,8 +731,9 @@ export async function loadRunEvents(ctx: MemberCtx, runId: string, after: number
 
 /**
  * The `run-requeue` job: queues a run whose lease ran out again, or ends it at
- * its third loss, and ends the lease of a run that is over. The token stays,
- * so the old runner can still go on with it until someone else claims it.
+ * its third loss (in a project with a repository its task goes to Blocked
+ * then), and ends the lease of a run that is over. The token stays, so the old
+ * runner can still go on with it until someone else claims it.
  * Emits: task upd and run upd.
  *
  * Nothing until the app has been up for 90 seconds: a deploy can outlast the
@@ -742,9 +748,13 @@ export async function requeueRuns(workspaceId: string, now: Date, uptime = proce
   for (const { id } of runs) {
     const changed = await db.transaction(async (tx) => {
       // Checked again with the row held: it may have been renewed, claimed or cancelled meanwhile.
-      const [run] = await tx.select({ state: r.state, attempt: r.attempt, taskId: r.taskId }).from(r).where(and(eq(r.id, id), expired)).for("no key update", { skipLocked: true });
+      const [run] = await tx.select({ state: r.state, attempt: r.attempt, taskId: r.taskId, config: r.config }).from(r).where(and(eq(r.id, id), expired)).for("no key update", { skipLocked: true });
       if (!run) return null;
       const lost = run.attempt >= MAX_ATTEMPTS;
+      const error = { code: "runner_lost", message: "The AI runner stopped responding.", retryable: true };
+      const repo = (run.config as RunConfig | null)?.repo;
+      // Its task goes to Blocked, so it needs more locks, in their order: below, without this one.
+      if (run.state === "running" && lost && repo) return { last: repo, error, taskId: run.taskId };
       await tx
         .update(r)
         .set({
@@ -752,7 +762,7 @@ export async function requeueRuns(workspaceId: string, now: Date, uptime = proce
           ...(run.state !== "running"
             ? {}
             : lost
-              ? { state: "failed", finishedAt: now, error: { code: "runner_lost", message: "The AI runner stopped responding.", retryable: true } }
+              ? { state: "failed", finishedAt: now, error }
               : { state: "queued", waitReason: "retry", nextAt: new Date(now.getTime() + 30_000 * 2 ** run.attempt) }),
         })
         .where(eq(r.id, id));
@@ -761,6 +771,10 @@ export async function requeueRuns(workspaceId: string, now: Date, uptime = proce
       return { lost, runId: id, taskId: run.taskId, projectId: task.projectId };
     });
     if (!changed) continue;
+    if (changed.last) {
+      if (await loseRepoRun({ id, workspaceId, taskId: changed.taskId }, changed.last, now, changed.error)) counts.lost++;
+      continue;
+    }
     counts[changed.lost ? "lost" : "requeued"]++;
     runChanged(workspaceId, changed);
   }
@@ -790,7 +804,7 @@ export async function advance(tx: Tx, emit: Emit, run: Pick<typeof r.$inferSelec
   const before = taskFromRow(row);
   const w = await loadWorld(tx, { workspaceId });
   const stages = await tx
-    .select({ id: g.statusId, mode: g.mode })
+    .select({ id: g.statusId, mode: g.mode, repoStep: g.repoStep, repoUrl: p.repoUrl })
     .from(g)
     .innerJoin(p, and(eq(p.projectId, g.projectId), eq(p.enabled, true)))
     .where(eq(g.projectId, before.projectId));
@@ -798,20 +812,20 @@ export async function advance(tx: Tx, emit: Emit, run: Pick<typeof r.$inferSelec
   if (!stages.length) return;
   const status = nextStage(projectStatuses(w.places, before.projectId), Object.fromEntries(stages.map((x) => [x.id, x.mode as StageMode])), statusId);
   if (!status) return;
+  // Only a change that is live completes a task of a repository (server/repo.ts), and only its merge follows a review.
+  if (stages[0].repoUrl && (status === "done" || stages.find((x) => x.id === statusId)?.repoStep === "review")) return;
   const { after } = await writeTaskChange(tx, w, emit, before, withOutOfSprint({ ...before, status }, before, w.sprints), { workspaceId, userId: "", runId });
   await tx.insert(schema.auditLog).values({ id: createId(), workspaceId, actorId: null, via: "ai", action: "run.advance", targetType: "task", targetId: before.id, details: { runId, from: statusId, to: status } });
   // Completing never starts a run, also when the task repeats and reopens. Someone without a role can't start one alone.
   await runsAfterStatus(tx, emit, w, { workspaceId, before, after, by: { userId: startedBy, role: w.roles.get(startedBy) ?? "guest" }, start: status !== "done", ai: true });
 }
 
-const isDeadlock = (error: unknown) => (error as { cause?: { code?: string } })?.cause?.code === "40P01";
-
 /** Claude's words as a comment: the summary, then the questions as a list. */
 type Said = { html: string; text: string; questions: string[] };
 
 /** Null when the outcome says nothing on the task. */
 function wordsOf(body: FinishBody): Said | null {
-  if (body.outcome !== "completed" && body.outcome !== "needs_input") return null;
+  if (!("summary" in body)) return null;
   const summary = markdownToHtml(body.summary);
   let questions = body.outcome === "needs_input" ? body.questions.filter((x) => !isRichTextEmpty(markdownToHtml(x))) : [];
   // Someone has to answer, so there must be something to read.
@@ -886,8 +900,11 @@ async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: 
   const requeue = (inMs: number, set: Partial<typeof r.$inferInsert>) => save("queued", { nextAt: new Date(now.getTime() + inMs), leaseToken: null, ...set });
   // Not the run's fault, so it costs no attempt.
   const spared = { attempt: Math.max(0, run.attempt - 1) };
+  const repo = (run.config as RunConfig | null)?.repo;
+  // In a project with a repository an end may also move the task to Blocked or back, unless its change is merging.
+  const change = repo && (await repoRun(tx, emit, run, repo));
   const ask = (w: World, kind: "result" | "input", payload?: object) =>
-    askPerson(tx, emit, w, { run, task: { id: taskId, projectId, pm: task?.pm ?? "", assignee: task?.assignee ?? "" }, kind, payload, stage: (run.config as RunConfig).stage.name });
+    askPerson(tx, emit, w, { run, task: { id: taskId, projectId, pm: task?.pm ?? "", assignee: task?.assignee ?? "" }, kind, payload, stage: (run.config as RunConfig).stage.name, managers: !!repo });
 
   /** By nobody but the run. No notification: the one about the request covers it. */
   const comment = async () => {
@@ -896,11 +913,40 @@ async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: 
     emit({ type: "comment", id: taskId, op: "new" }, { places: [{ type: "project", id: projectId }] });
   };
 
+  /** The result as it is saved, with those of the files that this run made. */
+  const resultOf = async ({ summary, files }: { summary: string; files: string[] }) => {
+    const own = files.length
+      ? await tx.select({ id: schema.files.id }).from(schema.files).where(and(inArray(schema.files.id, files), eq(schema.files.runId, runId), isNull(schema.files.deletedAt)))
+      : [];
+    return { summary, files: [...new Set(files)].filter((id) => own.some((f) => f.id === id)) };
+  };
+  const fail = async (error: { code: string; message: string; retryable: boolean }, set: Partial<typeof r.$inferInsert> = {}) => {
+    const saved = await save("failed", { ...set, finishedAt: now, error });
+    await change?.block(error.message);
+    return saved;
+  };
+
   switch (body.outcome) {
-    // Refused like an unknown body until Tasky follows changes (P3-5).
-    case "changes":
-    case "blocked":
-      throw new HttpError(400, "invalid");
+    case "changes": {
+      // Only a repository's run can say so.
+      if (!change) throw new HttpError(400, "invalid");
+      const result = { summary: body.summary, files: [] };
+      // From another stage it would lead nowhere: a code run's task is in the code stage already.
+      if (repo!.step !== "review") return fail({ code: "bad_result", message: "Only a review may ask for changes.", retryable: false }, { result });
+      if (!change.merging && !change.isOpen(body.number)) return fail({ code: "bad_result", message: "The run asked for changes to a pull request that isn't this task's.", retryable: false }, { result });
+      const saved = await save("succeeded", { result, finishedAt: now });
+      await comment();
+      await change.sendBack(body.cause, body.feedback);
+      return saved;
+    }
+    case "blocked": {
+      if (!change) throw new HttpError(400, "invalid");
+      // The run did what it could: a person has to act now.
+      const saved = await save("succeeded", { result: await resultOf(body), finishedAt: now });
+      await comment();
+      await change.block(body.reason || "Claude can't go on with this alone.", true);
+      return saved;
+    }
     case "waiting":
       // Never at once: it costs no attempt, so a wrong time would start it again and again.
       return requeue(Math.max(Date.parse(body.resumesAt) - now.getTime(), 60_000), { ...spared, waitReason: "usage_limit" });
@@ -911,7 +957,7 @@ async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: 
       if (body.code === "login") return requeue(LOGIN_WAIT_MS, spared);
       if (body.retryable && run.attempt < MAX_ATTEMPTS) return requeue(30_000 * 2 ** run.attempt, { waitReason: "retry" });
       const { code, message, retryable } = body;
-      return save("failed", { finishedAt: now, error: { code, message, retryable } });
+      return fail({ code, message, retryable });
     }
     case "canceled":
       // Nobody asked for it here, so say who did.
@@ -923,10 +969,17 @@ async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: 
       return saved;
     }
     case "completed": {
-      const own = body.files.length
-        ? await tx.select({ id: schema.files.id }).from(schema.files).where(and(inArray(schema.files.id, body.files), eq(schema.files.runId, runId), isNull(schema.files.deletedAt)))
-        : [];
-      const result = { summary: body.summary, files: [...new Set(body.files)].filter((id) => own.some((f) => f.id === id)) };
+      const result = await resultOf(body);
+      if (change) {
+        if (!change.didIt()) return fail({ code: "bad_result", message: "The run said it was done, but there is no pull request or merge of it.", retryable: false }, { result });
+        // The change moves the task from here on.
+        if (repo!.step === "review" || change.merging) {
+          const saved = await save("succeeded", { result, finishedAt: now });
+          await comment();
+          return saved;
+        }
+        if (repo!.step === "code") await change.clearFeedback();
+      }
       const w = await loadWorld(tx, { workspaceId });
       // The stage may have been told to ask since the run started.
       const asksNow = await tx.$count(g, and(eq(g.projectId, projectId), eq(g.statusId, run.statusId), eq(g.approveAfter, true)));
