@@ -102,8 +102,22 @@ export async function unfit(repo: Repo, branch: string, redactor: Pick<Redactor,
   return null;
 }
 
-/** A key in PEM up to the first line that isn't of it. */
-const KEY = /-----BEGIN [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----(?:\r?\n[\w+/=:, \t-]*)*/g;
+const KEY_START = /(?=-----BEGIN [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----)/;
+const KEY_END = /-----END [A-Z ]{0,30}PRIVATE KEY/;
+/** Where the end is missing, this is what tells a line of a key from others. */
+const KEY_LINE = /[A-Za-z0-9+/=]{60}/;
+
+/** A key in PEM in `text` that `olds` don't have as it is, whatever stands around its lines, such as quotes. */
+function newKey(text: string, olds: string[]): string | undefined {
+  // Without its zeros, UTF-16 reads like the rest.
+  const [plain, ...before] = [text, ...olds].map((t) => t.replaceAll("\0", ""));
+  const known = new Set(before.flatMap((old) => old.split("\n")));
+  return plain.split(KEY_START).find((part) => {
+    if (part.search(KEY_START)) return false;
+    const end = part.search(KEY_END);
+    return end < 0 ? part.split("\n").some((line) => KEY_LINE.test(line) && !known.has(line)) : !before.some((old) => old.includes(part.slice(0, end)));
+  });
+}
 
 /** What `commit` has in the file that no version of main's has: its new lines, and a key whole if any line of it is new. */
 async function newIn(repo: Repo, data: Buffer, commit: string, name: string): Promise<Buffer> {
@@ -113,8 +127,7 @@ async function newIn(repo: Repo, data: Buffer, commit: string, name: string): Pr
   for (const at of [MAIN, base]) if (at) olds.push(await repo.git("cat-file", "blob", `${at}:${name}`).then((old) => old.toString("latin1"), () => ""));
   const text = data.toString("latin1");
   const known = new Set(olds.flatMap((old) => old.split("\n")));
-  const keys = [...text.matchAll(KEY)].map(([key]) => key).filter((key) => !olds.some((old) => old.includes(key)));
-  return Buffer.from([...text.split("\n").filter((line) => !known.has(line)), ...keys].join("\n"), "latin1");
+  return Buffer.from([...text.split("\n").filter((line) => !known.has(line)), newKey(text, olds) ?? ""].join("\n"), "latin1");
 }
 
 /** `clean`: from `cleaner`. `deps`: undefined without the App's settings. */
@@ -192,16 +205,16 @@ export function openChange(o: {
   const left = async (...only: string[]) => (await repo.git("for-each-ref", "--format=%(refname)", ...only, `refs/tasky/dropped/tasky/${job.taskId}-*/*`)).toString().split("\n").filter(Boolean);
   const keep = (commit: string) => repo.git("update-ref", `refs/tasky/dropped/${branch}/${commit}`, commit);
 
+  /** For a pull request that is over: the next run has another branch. */
+  async function keepLate(commit: string | null, pull: Pull): Promise<void> {
+    if (commit && !(await repo.git("merge-base", "--is-ancestor", commit, pull.head.sha).then(() => true, () => false))) await keep(commit);
+  }
+
   /** Work an earlier run left in the files must outlast their next use. */
-  async function setAside(signal: AbortSignal, next?: string): Promise<Blocked | null> {
+  async function setAside(signal: AbortSignal, next?: string): Promise<void> {
     who = await tries(signal, () => botWho(github));
-    try {
-      await repo.setAside(who, next);
-      return null;
-    } catch (error) {
-      if (error instanceof GitError) return blocked(`The unfinished files of an earlier run could not be kept, so nothing was done. ${o.clean(error.message)}`);
-      throw error;
-    }
+    const lost = await repo.setAside(who, next);
+    if (lost.length) o.log(o.clean(`git could not keep ${lost.length} unfinished files of an earlier run: ${lost.slice(0, 20).join(", ")}`));
   }
 
   /** Puts the branch back. A merge of main alone can't be taken back, and stays. */
@@ -223,8 +236,7 @@ export function openChange(o: {
       await fetch(signal);
       const agents = (await repo.git("cat-file", "blob", `${MAIN}:AGENTS.md`).catch(() => "")).toString();
       if (step !== "code") {
-        const stuck = await setAside(signal);
-        if (stuck) return stuck;
+        await setAside(signal);
         await repo.checkout(MAIN);
         return { task, agents };
       }
@@ -235,21 +247,28 @@ export function openChange(o: {
         branch = `tasky/${job.taskId}-${n}`;
         const pull = await look(signal);
         if (pull ? pull.state === "open" : !known) break;
+        // A run that was killed after its push may not have told of it.
+        if (pull) await keepLate(await ref(`refs/heads/${branch}`), pull);
         if (pull?.merged_at) return merged(pull, signal);
         if (known) await reportClosed(known, signal);
         known = null;
       }
-      const stuck = await setAside(signal, branch);
-      if (stuck) return stuck;
+      await setAside(signal, branch);
       signal.throwIfAborted();
       const prepared = await repo.prepare(branch, who);
       conflicts = prepared.conflicts;
-      const lost = prepared.refused ? [] : (await left(`--no-merged=${prepared.head}`)).map((ref) => ref.split("/").pop());
+      const lost = prepared.refused ? [] : (await left(`--no-merged=${prepared.head}`)).map((ref) => ref.split("/").pop()!);
+      const gone: string[] = [];
+      for (const commit of lost) {
+        const [subject, , ...names] = (await repo.git("show", "--no-patch", "--format=%B", commit)).toString().trim().split("\n");
+        if (subject === "Unfinished work" && names.length) gone.push(names.join(" "));
+      }
       const notes = [
         prepared.refused && `Your last changes were not pushed. They are still in the files. Repair this first: ${prepared.refused}`,
         !prepared.refused && prepared.resumed && !job.sessionId && "The files hold changes of an earlier run that aren't committed yet. Go on from them.",
         conflicts.length > 0 && `main was merged in, and these files conflict. Solve each and leave no conflict marker: ${conflicts.join(", ")}`,
-        lost.length > 0 && `These commits of earlier runs are no longer in the branch, because someone else pushed to it, or because they were refused or not finished: ${lost.join(", ")}. \`git show\` shows them. Do again what is still needed.`,
+        lost.length > 0 && `These commits of earlier runs are no longer in the branch, because someone else pushed to it, or because they were refused or not finished: ${lost.join(", ")}. \`git show\` shows them. Do again what is still needed. Some may hold what was refused, or only a merge of main.`,
+        gone.length > 0 && `Git could not keep these unfinished files of an earlier run, so they are gone: ${gone.join(", ")}`,
         was?.feedback,
       ].filter(Boolean);
       const none: TaskChange = { state: "none", n: 0, number: null, url: null, commit: null, ready: null, feedback: "" };
@@ -288,8 +307,7 @@ export function openChange(o: {
         await fetch(signal);
         const pull = await look(signal);
         if (pull && pull.state !== "open") {
-          // The next run has another branch.
-          if (head !== pull.head.sha) await keep(head);
+          await keepLate(head, pull);
           if (pull.merged_at) return merged(pull, signal, said);
           if (known) await reportClosed(known, signal);
           return blocked("The pull request was closed on GitHub while Claude worked, so nothing was pushed.", said);
@@ -321,6 +339,8 @@ export function openChange(o: {
         } catch (error) {
           if (!(error instanceof PushRefused)) throw error;
           if (error.newer) {
+            // By the next run the pull request may be over, and this branch with it.
+            await keep(head);
             repo.release();
             return blocked("Someone else pushed to the pull request's branch while Claude worked, so nothing was pushed. Move the task back to go on from what is there now.", said);
           }

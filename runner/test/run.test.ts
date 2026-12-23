@@ -993,7 +993,7 @@ describe("a run in a repository", () => {
     const t = await setup({ deps: stand() });
     const r = await t.run([["say", "Hm"], ["done", { title: "feat: x" }]], repoJob());
     const dir = path.join(home, TASK_DIR);
-    expect(first(r)).toMatchObject({ cwd: `${dir}/repo`, env: { TMPDIR: `${dir}/tmp`, GIT_DIR: `${home}/git/task123456.git`, GIT_WORK_TREE: `${dir}/repo`, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0" } });
+    expect(first(r)).toMatchObject({ cwd: `${dir}/repo`, env: { TMPDIR: `${dir}/run`, GIT_DIR: `${home}/git/task123456.git`, GIT_WORK_TREE: `${dir}/repo`, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0" } });
     expect(r.body).toMatchObject({ outcome: "completed", summary: "All done." });
   });
 
@@ -1089,6 +1089,17 @@ describe("a run in a repository", () => {
       const t = await setup({ deps: stand() });
       const r = await t.run([["call", "c1", "Bash", { command: "rm -r ../repo" }], ["done", { title: "t" }]], repoJob({ shell: true }));
       expect(r.body).toMatchObject({ outcome: "failed", code: "claude_error", retryable: true });
+    });
+
+    it.each<[string, Step[], object]>([
+      ["a usage limit", [["limit", { status: "rejected" }], ["refused", "rate_limit"], ["result", { is_error: true, api_error_status: 429 }]], { outcome: "waiting" }],
+      ["a login that is refused", [["refused", "authentication_failed"], ["result", { is_error: true, api_error_status: 401 }]], { outcome: "failed", code: "login" }],
+    ])("still names %s when it can't clear that away", async (_, end, body) => {
+      const refused = vi.fn();
+      const t = await setup({ deps: { ...stand(), meter: { event: () => {}, read: async () => {}, refused } } });
+      const r = await t.run([["call", "c1", "Bash", { command: "rm -r ../repo" }], ...end], repoJob({ shell: true }));
+      expect(r.body).toMatchObject(body);
+      expect(refused).toHaveBeenCalledTimes("code" in body ? 1 : 0);
     });
 
     it("ends what a command left before the next call, also when no hook told its end", async () => {

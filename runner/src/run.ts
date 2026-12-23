@@ -549,13 +549,14 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
       const now = { ...job, sessionId: resume, config: { ...job.config, limits: { ...job.config.limits, ...left } } };
       const { ended, tools, gone, cleared } = await session(now, dir, task, seconds);
       if (!gone) return why === "canceled" ? ending() : fail("claude_error", "Claude could not be stopped.");
-      if (!cleared) return why ? ending() : stoppedOutcome("stuck_command");
-      if (resume && !why && isSessionGone(ended)) {
+      if (resume && !why && cleared && isSessionGone(ended)) {
         line("its session is gone, so it starts a new one");
         continue;
       }
-      const outcome = classify(ended);
+      const outcome = resume && !why && isSessionGone(ended) ? stoppedOutcome("stuck_command") : classify(ended);
       if (outcome.outcome === "failed" && outcome.code === "login") deps.meter?.refused();
+      // The runner's own git comes after these. Any other end, such as a usage limit, says more than this.
+      if (!cleared && ["completed", "blocked", "needs_input"].includes(outcome.outcome)) return why ? ending() : stoppedOutcome("stuck_command");
       if (outcome.outcome === "completed") return delivered(outcome, repoAnswer(ended.result, "code")?.title, tools);
       if (outcome.outcome === "blocked") return delivered({ ...outcome, reason: clean(outcome.reason) }, undefined, tools);
       if (outcome.outcome === "needs_input") return { ...outcome, summary: clean(outcome.summary), questions: outcome.questions.map(clean).filter((question) => question.trim()) };

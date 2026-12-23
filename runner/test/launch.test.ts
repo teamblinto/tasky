@@ -155,7 +155,7 @@ describe("the environment in a repository", () => {
     // Else Claude Code puts files of its own into repo/.
     CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0",
     GIT_DIR: "/git/t.git", GIT_WORK_TREE: "/t/repo", GIT_OPTIONAL_LOCKS: "0",
-    npm_config_store_dir: "/t/tmp/store", npm_config_package_import_method: "copy", npm_config_userconfig: "/dev/null", XDG_CACHE_HOME: "/t/tmp/cache",
+    npm_config_store_dir: "/t/tmp/store", npm_config_package_import_method: "copy", npm_config_userconfig: "/dev/null", XDG_CACHE_HOME: "/t/tmp/cache", TMPDIR: "/t/run",
   };
 
   it("is as ever without one", () => expect(claudeEnv(from, "/t")).toEqual(today));
@@ -164,7 +164,7 @@ describe("the environment in a repository", () => {
     expect(claudeEnv(own, "/t", { gitDir: "/git/t.git", shell: false })).toEqual({ ...today, ...REPO });
   });
   it("and these for a shell", () => {
-    expect(claudeEnv(from, "/t", { gitDir: "/git/t.git", shell: true })).toEqual({ ...today, ...REPO, TMPDIR: "/t/run", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "1" });
+    expect(claudeEnv(from, "/t", { gitDir: "/git/t.git", shell: true })).toEqual({ ...today, ...REPO, CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "1" });
   });
 });
 
@@ -233,7 +233,7 @@ describe("without systemd, when that is allowed", () => {
     let out = "";
     child.stdout.on("data", (d) => (out += d));
     await new Promise((done) => (child as unknown as ChildProcess).on("close", done));
-    expect(out).toBe(`${dir}/repo\n${dir}/tmp\n/git/t.git\n`);
+    expect(out).toBe(`${dir}/repo\n${dir}/run\n/git/t.git\n`);
     expect(existsSync(path.join(dir, "repo/tmp"))).toBe(false);
   });
 
@@ -501,6 +501,17 @@ describe.runIf(works)("in a systemd scope", () => {
       await expect(clearNestedGit(repo(), 20)).rejects.toThrow();
       expect(performance.now() - at).toBeLessThan(1_000);
       await clearNestedGit(repo());
+    });
+
+    it("leaves nothing clearing once its time is over", async () => {
+      mkdirSync(path.join(repo(), "sub/.git"), { recursive: true });
+      // In place of the real one: deaf, and slow.
+      const bin = path.join(dir, "bin");
+      mkdirSync(bin);
+      writeFileSync(path.join(bin, "rm"), `#!/bin/sh\necho $$ > ${dir}/rm\ntrap '' TERM\nwhile :; do sleep 0.1; done\n`, { mode: 0o755 });
+      vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+      await expect(clearNestedGit(repo(), 500)).rejects.toThrow("find");
+      expect(alive(Number(readFileSync(path.join(dir, "rm"), "utf8")))).toBe(false);
     });
 
     it("says so when it doesn't end in time, and when the scope can't be seen", async () => {
