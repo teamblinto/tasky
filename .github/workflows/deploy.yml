@@ -68,23 +68,19 @@ jobs:
           tags: |
             ${{ env.IMAGE }}:sha-${{ github.sha }}
             ${{ env.IMAGE }}:main
-          # Layer cache across runs (the pnpm install layer rarely changes).
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
       - uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6
         with:
           context: ops/backup
           push: true
           tags: ${{ env.IMAGE }}-backup:sha-${{ github.sha }}
-          # Its own scope, so it doesn't replace the app's cache.
-          cache-from: type=gha,scope=backup
-          cache-to: type=gha,scope=backup,mode=max
 
   deploy:
     name: Deploy (${{ inputs.environment || 'test' }})
     needs: [ci, build]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # start.sh can wait 11 minutes for an earlier deploy's lock, then 5 for the new app and 5 to bring the
+    # previous one back; 9 for the pull, backup, migration and URL check.
+    timeout-minutes: 30
     environment:
       name: ${{ inputs.environment || 'test' }}
       url: https://${{ vars.APP_HOST }}
@@ -140,44 +136,31 @@ jobs:
             done
           } > deploy.env
 
+      # Only the folder: the two files go with the next step, and are written once it holds the host's lock.
       - name: Copy files
         run: |
           ssh "$DEPLOY_TARGET" "mkdir -p '$DEPLOY_PATH' && chmod 700 '$DEPLOY_PATH'"
-          scp deploy/docker-compose.yml "$DEPLOY_TARGET:$DEPLOY_PATH/docker-compose.yml"
-          scp deploy.env "$DEPLOY_TARGET:$DEPLOY_PATH/.env"
-          rm deploy.env
 
       - name: Pull, migrate, start
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
           CREATORS: ${{ secrets.CREATOR_EMAILS }}
+        # deploy/start.sh: brings the previous version back if the new one fails.
         run: |
+          set -o pipefail
           CREATORS=$(printf '%s' "$CREATORS" | tr -d '[:space:]' | tr 'A-Z' 'a-z')
           # Goes into the script text below, so only email characters are allowed.
           [[ "$CREATORS" =~ ^[a-z0-9._%+@,-]*$ ]] || { echo "::error::CREATOR_EMAILS has characters an email can't"; exit 1; }
-          ssh "$DEPLOY_TARGET" "cd '$DEPLOY_PATH' && GHCR_USER='${{ github.actor }}' bash -s" <<EOF
-          set -euo pipefail
-          printf '%s' '$GHCR_TOKEN' | docker login ghcr.io -u "\$GHCR_USER" --password-stdin >/dev/null
-          docker compose --profile backup pull --quiet app backup
-          docker logout ghcr.io >/dev/null
-          docker compose up -d --wait db minio
-          # A readable dump first, or nothing is migrated. The newest 10 are kept.
-          umask 077
-          mkdir -p backups
-          docker compose exec -T db pg_dump -U tasky -d tasky -Fc </dev/null >backups/new.part
-          docker compose exec -T db pg_restore --list <backups/new.part >/dev/null
-          mv backups/new.part "backups/tasky-\$(date -u +%Y%m%dT%H%M%SZ).dump"
-          ls -1 backups/tasky-*.dump | head -n -10 | xargs -r rm --
-          # Migrations run before the new version takes traffic, never at boot.
-          # -T and </dev/null: a run container would otherwise read the rest of this script from stdin.
-          docker compose run --rm -T --no-deps app node dist/db/migrate.js </dev/null
-          # Only adds: removing an email here doesn't take it off the list.
-          echo "insert into creator_allowlist (email) select distinct e from unnest(string_to_array(:'emails', ',')) e where e <> '' on conflict do nothing;" \
-            | docker compose exec -T db psql -U tasky -d tasky -v ON_ERROR_STOP=1 -q -v "emails=$CREATORS"
-          docker compose up -d --wait --remove-orphans app
-          docker image prune -f >/dev/null
-          docker compose ps
-          EOF
+          env_new=$(cat deploy.env)
+          compose_new=$(cat deploy/docker-compose.yml)
+          rm deploy.env
+          {
+            printf 'GHCR_TOKEN=%q\nGHCR_USER=%q\nCREATORS=%q\n' "$GHCR_TOKEN" "$GHCR_USER" "$CREATORS"
+            printf 'ENV_NEW=%q\nCOMPOSE_NEW=%q\n' "$env_new" "$compose_new"
+            cat deploy/start.sh
+          } |
+            ssh "$DEPLOY_TARGET" "cd '$DEPLOY_PATH' && bash -s"
 
       - name: Check the public URL
         run: |

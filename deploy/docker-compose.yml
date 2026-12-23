@@ -1,7 +1,7 @@
 # Tasky on a single Docker host behind the shared Traefik (proxy-network),
-# deployed by .github/workflows/deploy.yml. The workflow copies this file and
-# a generated .env (from the GitHub environment's vars and secrets) to
-# DEPLOY_PATH, then runs migrations, the optional seed, and `up -d`.
+# deployed by .github/workflows/deploy.yml. It sends this file and
+# a generated .env (from the GitHub environment's vars and secrets) with
+# start.sh, which writes them to DEPLOY_PATH, then runs migrations, the optional seed, and `up -d`.
 # Per-environment values live in the GitHub environment, not here: a
 # production stack is the same file with another environment.
 name: ${COMPOSE_PROJECT:-tasky}

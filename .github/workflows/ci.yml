@@ -64,6 +64,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm lint
+      - name: Deploy script (deploy/start.sh)
+        run: deploy/test.sh
       - run: pnpm db:migrate
       - name: Vitest (unit, lint rules, seed → Postgres → JSON round-trip)
         run: pnpm test
