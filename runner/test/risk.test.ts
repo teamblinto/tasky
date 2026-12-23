@@ -81,9 +81,56 @@ describe("content rules", () => {
     ['import x from "./a" with /* c */ { type: "json" };', "import attributes"],
     ["<div dangerouslySetInnerHTML={{ __html: a }} />", "dangerouslySetInnerHTML"],
     ['import data from "./a.json" with { type: "json" };', "import attributes"],
-    ['await import("./a.json", { with: { type: "json" } });', "import attributes"],
   ])("new in ui/ and lib/: %s", (line, what) => {
     for (const file of ["ui/a.tsx", "lib/store.ts"]) expect(changed(file, "const a = 1;\n", `const a = 1;\n${line}\n`)).toEqual(one(file, `new ${what}`));
+  });
+
+  it("a second argument to import() is more than a name", () => {
+    for (const second of ['{ with: { type: "json" } }', '{ "with": { type: "json" } }', '{ ["with"]: a }', "options"]) {
+      expect(changed("ui/a.ts", "const a = 1;\n", `const a = 1;\nawait import("./a", ${second});\n`).map((r) => r.reason)).toContain("new import from outside ui/, lib/ and packages");
+    }
+    expect(changed("ui/a.ts", "const a = 1;\n", 'const a = 1;\nawait import("./a",);\n')).toEqual([]);
+  });
+
+  it.each([
+    [String.raw`"use\x20server";`, '"use server"'],
+    [String.raw`"\u0075se server";`, '"use server"'],
+    [String.raw`"\u{75}se server";`, '"use server"'],
+    ['"use \\\nserver";', '"use server"'],
+    ['"use \\\r\nserver";', '"use server"'],
+    [String.raw`el.inner\u0048TML = a;`, "raw HTML"],
+    [String.raw`const k = process.\u0065nv.KEY;`, "process.env"],
+  ])("spelled with escapes: %s", (line, what) => {
+    expect(changed("ui/a.ts", "const a = 1;\n", `const a = 1;\n${line}\n`).map((r) => r.reason)).toContain(`new ${what}`);
+  });
+
+  it.each([String.raw`"use\40server";`, String.raw`const a = "\u{110000}";`, String.raw`const a = "\xZZ";`, String.raw`const a = "\u12";`])(
+    "an escape that can't be decoded: %s",
+    (line) => expect(changed("ui/a.ts", "", `${line}\n`)).toContainEqual({ file: "ui/a.ts", reason: "new escape that can't be decoded" }),
+  );
+
+  it.each([String.raw`"use \x63lient";`, String.raw`/* a */ 'a\tb'`, String.raw`function f() { "\x61"; }`])("an escape in a directive: %s", (line) => {
+    expect(changed("ui/a.ts", "", `${line}\n`)).toEqual(one("ui/a.ts", "new escape in a directive"));
+  });
+
+  it("ordinary escapes pass", () => {
+    const after = String.raw`const a = ["a\n", "\u2019", "\x41", "\0", /\d\\1/];` + "\n" + 'const b = x\n  ? "\\u2026"\n  : "";\n';
+    expect(added("ui/a.ts", after)).toEqual([]);
+  });
+
+  it.each(["\r", "\u2028", "\u2029"])("an unusual line end %j", (end) => {
+    for (const file of ["ui/a.ts", "tests/unit/a.test.ts"]) {
+      expect(added(file, `const a = 1; // x${end}const b = 2;\n`)).toEqual(one(file, "an unusual line end"));
+    }
+    expect(added("ui/a.ts", `import a // x${end} from "@/server/a";\n`).map((r) => r.reason)).toContain("an unusual line end");
+    expect(added("ui/a.ts", "const a = 1;\r\n")).toEqual([]);
+  });
+
+  it.each([
+    'export { a as "x\\"y" } from "@/server/a";', "export { a as 'x\\'y' } from \"@/server/a\";", 'import a from "@/ser\\\nver/a";',
+    'import a from "../server/a\'b";', 'const a = require("@/ser\\\nver/a");',
+  ])("an escape or a quote inside an import: %j", (line) => {
+    expect(changed("ui/a.ts", "const a = 1;\n", `const a = 1;\n${line}\n`)).toEqual(one("ui/a.ts", "new import from outside ui/, lib/ and packages"));
   });
 
   it("what was there may stay, and a changed line counts as new", () => {

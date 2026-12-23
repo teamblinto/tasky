@@ -43,7 +43,7 @@ function reached(roots: string[], dynamic: boolean): Map<string, string> {
 const ordinaryIn = (dir: string, seen: Map<string, string>) => [...seen].filter(([file]) => file.startsWith(`${dir}/`) && isOrdinary(file)).map(([, way]) => way);
 // Every root but app/: server code, and what builds and checks it. Test files
 // ship nowhere and quote imports as text; lint/fixtures/ is wrong on purpose.
-const server = () => [...["server", "db", "scripts", "runner", "lint"].flatMap(files), ...readdirSync(root).filter((file) => /\.(?:ts|mjs)$/.test(file))].filter((file) => !file.endsWith(".test.ts") && !file.startsWith("lint/fixtures/"));
+const server = () => [...["server", "db", "scripts", "runner", "lint"].flatMap(files), ...readdirSync(root).filter((file) => /\.(?:ts|mjs)$/.test(file))].filter((file) => !file.endsWith(".test.ts") && !file.startsWith("lint/fixtures/") && !file.endsWith(".d.ts"));
 
 describe("the import tests", () => {
   it("fails on a local import that names no file", () => {
@@ -53,6 +53,8 @@ describe("the import tests", () => {
   it("starts from the root's files and lint/ too", () => {
     expect(server()).toEqual(expect.arrayContaining(["server.ts", "proxy.ts", "next.config.ts", "eslint.config.mjs"]));
     expect(server().some((file) => file.startsWith("lint/"))).toBe(true);
+    // Generated and not in git, such as next-env.d.ts, which names files of a build.
+    expect(server().filter((file) => file.endsWith(".d.ts"))).toEqual([]);
   });
 
   it("no ordinary lib/ file is reached from server/, db/, scripts/, runner/ or app/", () => {

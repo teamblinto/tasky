@@ -28,16 +28,18 @@ export const isOrdinary = (file: string): boolean => ORDINARY.some((pattern) => 
 const BLOCK = String.raw`/\*(?:(?!\*/)[\s\S])*\*/`;
 const GAP = String.raw`(?:\s|${BLOCK}|//[^\n]*\n)*`;
 // Also a quoted export name: `"a b" as c`, `as "a b"`.
-const QUOTED = String.raw`(?:"[^"\n]*"|'[^'\n]*')(?=${GAP}(?:(?:as|from)(?![\w$])|[,}]))`;
+const QUOTED = String.raw`(?:"(?:[^"\\\n]|\\[\s\S])*"|'(?:[^'\\\n]|\\[\s\S])*')(?=${GAP}(?:(?:as|from)(?![\w$])|[,}]))`;
 const CLAUSE = String.raw`(?:${BLOCK}|//[^\n]*\n|${QUOTED}|[^;'"\x60()=/])*?`;
+// The name of a module, with its escapes: one that has any is refused.
+const SPEC = String.raw`(["'])((?:\\[\s\S]|(?!\1)[^\\\n])*)\1`;
 /** `import` or `require`, also spread. */
 const CALLEE = String.raw`(?:(?<![\w$.])|(?<=\.\.\.))`;
 // Each pattern looks ahead, so a match that begins in a comment can't swallow a real one.
 const STATIC = new RegExp(
-  String.raw`${CALLEE}(?=(?:import|export)(?!${GAP}type(?:\s*[{*]|\s+(?!from\b)[\w$]))(?:${CLAUSE}(?<![\w$])from(?![\w$]))?${GAP}(["'])([^"'\n]*)\1)`,
+  String.raw`${CALLEE}(?=(?:import|export)(?!${GAP}type(?:\s*[{*]|\s+(?!from\b)[\w$]))(?:${CLAUSE}(?<![\w$])from(?![\w$]))?${GAP}${SPEC})`,
   "g",
 );
-const CALL = new RegExp(String.raw`${CALLEE}(?=(?:import|require)${GAP}\(${GAP}(?:(["'])([^"'\n]*)\1(?=${GAP}[),]))?)`, "g");
+const CALL = new RegExp(String.raw`${CALLEE}(?=(?:import|require)${GAP}\(${GAP}(?:${SPEC}(?=${GAP}(?:,${GAP})?\)))?)`, "g");
 const ATTRIBUTES = new RegExp(String.raw`(?<![\w$])with(?![\w$])${GAP}(?::${GAP})?\{[^}]*\}?`, "g");
 
 /** Without the lines that are only a comment. For counting tests; the other rules read everything. */
@@ -70,6 +72,19 @@ function more(before: string[], after: string[]): boolean {
   });
 }
 
+// What makes a source read differently from how it looks.
+const UNUSUAL_LINE_END = /\r(?!\n)|[\u2028\u2029]/;
+/** Octal, or a `\x` or `\u` without its code. */
+const UNDECODABLE = /(?<!\\)(?:\\\\)*\\(?:x(?![\da-fA-F]{2})|u(?![\da-fA-F]{4}|\{0*(?:10[\da-fA-F]{4}|[\da-fA-F]{1,5})\})|[1-9]|0\d)/;
+/** A string that stands as a statement, such as `"use server"`, with an escape in it. */
+const ESCAPED_DIRECTIVE = /(?:^|[;{}]|\*\/)[ \t]*(["'])(?:(?!\1)[^\\\n])*\\[\s\S](?:\\[\s\S]|(?!\1)[^\\\n])*\1[ \t\r]*(?=;|$|\/\/|\/\*)/gm;
+/** The source with its escapes spelled out. */
+const plain = (source: string) =>
+  source.replace(
+    /\\(?:x([\da-fA-F]{2})|u([\da-fA-F]{4})|u\{0*(10[\da-fA-F]{4}|[\da-fA-F]{1,5})\}|\r?\n|([\s\S]))/g,
+    (_, x?: string, u?: string, long?: string, other?: string) => other ?? (x || u || long ? String.fromCodePoint(parseInt((x ?? u ?? long)!, 16)) : ""),
+  );
+
 const lines = (source: string, pattern: RegExp) => source.split("\n").map((line) => line.trim()).filter((line) => pattern.test(line));
 const tests = (source: string) => code(source).match(/(?<![\w$.])(?:it|test)(?:\.(?:each|for|only|skip|concurrent|sequential|serial|fails))?\s*[(`]/g)?.length ?? 0;
 
@@ -82,13 +97,19 @@ const NEW_IN_CODE: [RegExp, string][] = [
 
 function content(file: string, before: string, after: string): string[] {
   const reasons: string[] = [];
+  if (UNUSUAL_LINE_END.test(after)) reasons.push("an unusual line end");
   if (file.startsWith("tests/")) {
     if (tests(after) < tests(before)) reasons.push("fewer tests than before");
     const skip = /\.(?:skip|only|todo|fixme|skipIf|runIf)\b/;
     if (more(lines(before, skip), lines(after, skip))) reasons.push("a test is skipped or singled out");
   }
   if (/^(?:ui|lib)\//.test(file)) {
-    for (const [pattern, what] of NEW_IN_CODE) if (more(lines(before, pattern), lines(after, pattern))) reasons.push(`new ${what}`);
+    for (const [pattern, what] of NEW_IN_CODE) {
+      if ([(source: string) => source, plain].some((as) => more(lines(as(before), pattern), lines(as(after), pattern)))) reasons.push(`new ${what}`);
+    }
+    if (more(lines(before, UNDECODABLE), lines(after, UNDECODABLE))) reasons.push("new escape that can't be decoded");
+    const directives = (source: string) => source.match(ESCAPED_DIRECTIVE)?.map((found) => found.trim()) ?? [];
+    if (more(directives(before), directives(after))) reasons.push("new escape in a directive");
     const attributes = (source: string) => source.match(ATTRIBUTES) ?? [];
     if (more(attributes(before), attributes(after))) reasons.push("new import attributes");
     const outside = (source: string) => imports(source).filter((i) => i.spec === undefined || !allowed(file, i.spec)).map((i) => i.spec ?? i.line);
