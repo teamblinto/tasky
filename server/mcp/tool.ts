@@ -186,6 +186,7 @@ const MESSAGES: Record<string, string> = {
   upload_failed: "The file could not be stored. Try again.",
   rate_limited: "Too many requests. Wait a minute.",
   workflow_on: "This project's workflow is on, so it needs its own status list. Turn the workflow off first.",
+  repo_stages: "This project has a repository, so its list needs the code stage, a review stage after it, Complete right after that, and Blocked.",
   runner_off: "The AI runner isn't set up on this server, so a stage can't be set to AI.",
 };
 

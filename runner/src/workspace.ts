@@ -1,12 +1,15 @@
 // A task's folder: <home>/projects/<project>/tasks/<task>, with inputs/ for the
-// files people attached and outputs/ for what Claude delivers. A run can write
+// files people attached, outputs/ for what Claude delivers and, with a
+// repository, repo/ for its files (repo.ts). A run can write
 // in it, so nothing here goes by a path that was checked earlier: each folder is
 // opened in the one before it, no link is followed, and what was opened is used.
 import { closeSync, constants, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, unlinkSync } from "node:fs";
 import { open, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { ATTACHMENT_LIMIT } from "../../lib/files.ts";
 import { isValidId } from "../../lib/ids.ts";
 import type { RunJob, TaskForRun } from "../../lib/runner.ts";
@@ -16,6 +19,7 @@ import { TaskyError, Unreachable, type Tasky } from "./tasky.ts";
 /** For Claude. It names no path. */
 export class Refused extends Error {}
 
+const exec = promisify(execFile);
 const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK } = constants;
 /** Of all files in inputs/ together. */
 const MAX_INPUTS = 1024 ** 3;
@@ -26,6 +30,8 @@ const REMOVING = ".tasky-removing-";
 const FILE_TIME = 15 * 60_000;
 /** Claude Code shortens the name of a session folder in some places above this. */
 const MAX_SESSION_NAME = 143;
+/** Claude's working folder in a project with a repository, so its sessions have a name of their own. */
+export const REPO_FOLDER = "repo";
 
 type Folder = { fd: number; at: (name: string) => string; close: () => void };
 
@@ -90,7 +96,7 @@ export async function prepareFolder(job: RunJob, tasky: Tasky, o: { home?: strin
     const home = realpathSync(o.home ?? homedir());
     const steps = ["projects", job.projectId, "tasks", job.taskId];
     const dir = path.join(home, ...steps);
-    if (sessionName(dir).length > MAX_SESSION_NAME) throw new Error("The path of the home folder is too long");
+    if (sessionName(path.join(dir, REPO_FOLDER)).length > MAX_SESSION_NAME) throw new Error("The path of the home folder is too long");
     // The first may be there for something else too: its mode stays.
     steps.forEach((_, n) => makeFolder(n ? 0o700 : null, home, ...steps.slice(0, n + 1)));
     for (const name of ["inputs", "outputs"]) makeFolder(0o700, dir, name);
@@ -327,7 +333,7 @@ function setAside(folder: Folder, name: string): boolean {
 }
 
 /**
- * Deletes the folders of these tasks and Claude's sessions in them, and gives
+ * Deletes the folders of these tasks, their git folders and Claude's sessions in them, and gives
  * the ids that had one. Skipped: what isn't an id, and a task whose run still
  * goes on (`isRunning`). From the question to the renaming nothing else runs
  * here, so a run that starts later gets a new folder. What can't be deleted is
@@ -343,26 +349,35 @@ export async function removeFolders(ids: string[], { home = homedir(), isRunning
       for (const id of new Set(ids)) {
         if (!isValidId(id) || isRunning(id) || !lstatSync(tasks.at(id), { throwIfNoEntry: false })?.isDirectory()) continue;
         let sessions: Folder | null = null;
+        let gits: Folder | null = null;
         try {
-          // The sessions first: a task whose folder is still there is offered to Tasky again.
+          // The task's folder last: a task that still has it is offered to Tasky again.
           sessions = folderIfThere(real, ...sessionSteps);
-          if (sessions) setAside(sessions, sessionName(path.join(real, ...steps, id)));
+          if (sessions) for (const dir of [[], [REPO_FOLDER]]) setAside(sessions, sessionName(path.join(real, ...steps, id, ...dir)));
+          gits = folderIfThere(real, "git");
+          if (gits) setAside(gits, `${id}.git`);
           if (setAside(tasks, id)) removed.add(id);
         } catch (error) {
           log(`the folder of task ${id} can't be removed (${codeOf(error)})`);
         } finally {
           sessions?.close();
+          gits?.close();
         }
       }
     });
   }
   // Also what an earlier removal didn't finish.
-  for (const steps of [...parents, sessionSteps]) {
+  for (const steps of [...parents, sessionSteps, ["git"]]) {
     await within(log, real, steps, async (folder) => {
       for (const name of readdirSync(folder.at("."))) {
         if (!name.startsWith(REMOVING)) continue;
         // rm deletes a link, never what it leads to.
-        await rm(folder.at(name), { recursive: true, force: true }).catch((error: unknown) => log(`a removed folder can't be deleted (${codeOf(error)})`));
+        await rm(folder.at(name), { recursive: true, force: true }).catch(async (error: unknown) => {
+          // A folder a run closed, or a path too long for one call: these tools go folder by folder.
+          const there = `/proc/${process.pid}/fd/${folder.fd}/${name}`;
+          await exec("chmod", ["-R", "u+rwX", there]).catch(() => {});
+          await exec("rm", ["-rf", there]).catch(() => log(`a removed folder can't be deleted (${codeOf(error)})`));
+        });
       }
     });
   }
