@@ -8,10 +8,11 @@ import { useEffect, useRef } from "react";
 import { useEscape } from "@/ui/settings/SettingsDialog";
 
 const MOVE = { text: "Claude is working on this task. Moving it will cancel that work.", action: "Move and cancel" };
+const PLACE = { text: "Claude is working on tasks here. That work will be cancelled.", action: "Move and cancel" };
 const CANCEL = { text: "Cancelling stops Claude’s work on this task.", action: "Cancel work" };
 
-export function MoveConfirm({ cancelOnly = false, onConfirm, onClose }: { cancelOnly?: boolean; onConfirm: () => void; onClose: () => void }) {
-  const { text, action } = cancelOnly ? CANCEL : MOVE;
+export function MoveConfirm({ cancelOnly = false, place = false, onConfirm, onClose }: { cancelOnly?: boolean; place?: boolean; onConfirm: () => void; onClose: () => void }) {
+  const { text, action } = cancelOnly ? CANCEL : place ? PLACE : MOVE;
   const dialogRef = useRef<HTMLDivElement>(null);
   const keepRef = useRef<HTMLButtonElement>(null);
   useEscape(dialogRef, onClose);

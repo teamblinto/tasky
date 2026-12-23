@@ -672,6 +672,9 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     },
     [confirmLeave, openRoute, store],
   );
+  // A change that would cancel Claude's work, waiting for the person's answer.
+  const [moveAsk, setMoveAsk] = useState<{ go: () => void; cancelOnly?: boolean; place?: boolean } | null>(null);
+  const closeMoveAsk = useCallback(() => setMoveAsk(null), []);
   const places = useMemo(
     () =>
       // eslint-disable-next-line react-hooks/refs -- the acts read refs (confirmLeave's leaveRef) only when called from event handlers, never while rendering
@@ -683,6 +686,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
         anchor: menuAnchor,
         setAnchor: setMenuAnchor,
         workspaceSlug: slug,
+        confirmMove: (go) => setMoveAsk({ go, place: true }),
       }),
     [view.server, ui, store, openPage, menuAnchor, slug],
   );
@@ -710,9 +714,6 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
     [store, signals],
   );
   const files = useMemo<FileDeps>(() => ({ upload: (target, body, name) => uploadFile(slug, tab, target, body, name), reloadDetail: loadDetail }), [slug, tab, loadDetail]);
-  // A change that would cancel Claude's work, waiting for the person's answer.
-  const [moveAsk, setMoveAsk] = useState<{ go: () => void; cancelOnly?: boolean } | null>(null);
-  const closeMoveAsk = useCallback(() => setMoveAsk(null), []);
   const acts = useMemo(() => taskActs(() => store.getView().server, mutateTask, (go) => setMoveAsk({ go })), [store, mutateTask]);
   const [drafts] = useState(() =>
     textDrafts({ getUi: () => store.getView().ui, setUi: (patch) => store.setUi(patch), getServer: () => store.getView().server, acts, mutate: (m) => void store.mutate(m) }),
@@ -1165,6 +1166,7 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
       {moveAsk && (
         <MoveConfirm
           cancelOnly={moveAsk.cancelOnly}
+          place={moveAsk.place}
           onConfirm={() => {
             closeMoveAsk();
             moveAsk.go();

@@ -26,8 +26,9 @@ import { statusPlaces, TASK_APPLY, taskMutation } from "@/lib/taskMutations";
 import { isBuiltinStatus, isLockedStatus, normalizeStatusList, STATUS_GROUPS, statusGroupOf, type Status, type StatusGroup } from "@/lib/tasks";
 import type { Mutation } from "@/lib/store";
 import type { Snapshot } from "@/server/snapshot";
-import { ACTIVE_STATES, defaultStages, type StageMode, type Workflow, type WorkflowStage } from "@/lib/workflow";
+import { defaultStages, type StageMode, type Workflow, type WorkflowStage } from "@/lib/workflow";
 import { TEAM_COLORS } from "@/ui/palette";
+import { isActiveRun } from "@/ui/runs/runValues";
 import { postMutation } from "@/ui/settings/SettingsDialog";
 import type { SedState, SedWorkflow, UiState } from "@/ui/shell/viewModel";
 
@@ -211,6 +212,10 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
   // Tasks Apply would send back to To Do: their status isn't in the new list.
   const after = sedDirty(at) ? TASK_APPLY["statuses.set"](s, setArgs(at)).tasks : s.tasks;
   const moved = Object.values(s.tasks).filter((t) => after[t.id].status !== t.status).length;
+  // workflow.save cancels the project's runs in every status that isn't an AI stage.
+  const stops = (t: Snapshot["tasks"][string]) =>
+    savesWorkflow(at.wf) && t.projectId === place.id && !(at.wf.enabled && stageOf(at.wf.stages, t.status).mode === "ai");
+  const cancels = Object.values(s.tasks).some((t) => isActiveRun(t.run) && (after[t.id].status !== t.status || stops(t)));
   const saveTemplate = () => {
     const cur = act.getUi().sed;
     const name = cur?.tplName?.trim();
@@ -418,10 +423,12 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
         edit((x) => void (x.tplDel = ""));
       },
     })),
-    movedNote: moved
-      ? `${moved} task${moved === 1 ? " is in a status" : "s are in statuses"} this list doesn't have, and will move to ${at.list.find((x) => x.id === "todo")?.name || "To Do"}.` +
-        (Object.values(s.tasks).some((t) => after[t.id].status !== t.status && t.run && ACTIVE_STATES.includes(t.run.state)) ? " Claude's work in this stage will be cancelled." : "")
-      : "",
+    movedNote: [
+      moved ? `${moved} task${moved === 1 ? " is in a status" : "s are in statuses"} this list doesn't have, and will move to ${at.list.find((x) => x.id === "todo")?.name || "To Do"}.` : "",
+      cancels ? "Claude's work in this stage will be cancelled." : "",
+    ]
+      .filter(Boolean)
+      .join(" "),
     naming: at.tplName !== null,
     tplName: at.tplName ?? "",
     tplError: tplTaken ? "There is already a template with this name." : "",

@@ -391,6 +391,44 @@ describe("status editor: workflow", () => {
     }
   });
 
+  it("says so before Save when a stage stops being Claude's or the workflow is turned off under an active run", async () => {
+    const SAID = "Claude's work in this stage will be cancelled.";
+    const stages = [stage("progress", { mode: "ai" })];
+    const at = (projectId: string, state: string) => ({ t: { id: "t", projectId, status: "progress", run: { state } } });
+    const changes: Record<string, (e: ReturnType<typeof editor>) => void> = {
+      manual: (e) => row(e.v(), "In Progress").stage!.set({ mode: "manual" }),
+      off: (e) => e.v().wf!.toggle(),
+      stays: (e) => e.v().wf!.setProject({ instruction: "New" }),
+    };
+    const cases = [
+      ["manual", "a", "running", SAID],
+      ["off", "a", "awaiting_input", SAID],
+      ["stays", "a", "running", ""],
+      ["manual", "a", "failed", ""],
+      ["off", "b", "running", ""],
+    ] as const;
+    for (const [change, projectId, state, note] of cases) {
+      const e = editor({ own: [...DEFAULT_STATUSES], saved: { a: { enabled: true, project, stages } }, tasks: at(projectId, state) });
+      await e.open();
+      expect(e.v().movedNote).toBe("");
+      changes[change](e);
+      expect(e.v().movedNote).toBe(note);
+    }
+  });
+
+  it("says it once when a status is removed and the workflow turned off", async () => {
+    const e = editor({
+      own: [...DEFAULT_STATUSES, { id: "x", name: "Extra", color: "#9CA3AF", group: "active" }],
+      saved: { a: { enabled: true, project, stages: [stage("x", { mode: "ai" }), stage("progress", { mode: "ai" })] } },
+      tasks: { t: { id: "t", projectId: "a", status: "x", run: { state: "running" } }, u: { id: "u", projectId: "a", status: "progress", run: { state: "queued" } } },
+    });
+    await e.open();
+    row(e.v(), "Extra").remove();
+    e.v().wf!.toggle();
+    expect(e.v().movedNote).toContain("will move to To Do");
+    expect(e.v().movedNote.split("Claude's work").length).toBe(2);
+  });
+
   it("drops a late copy when a field, the list or the template changed while it loaded", async () => {
     const changes: ((e: ReturnType<typeof editor>) => void)[] = [
       (e) => e.v().wf!.setProject({ instruction: "Typed meanwhile" }),
