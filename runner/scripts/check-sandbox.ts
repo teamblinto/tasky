@@ -869,20 +869,30 @@ async function itemModes(): Promise<void> {
 
 /** This repository's own checks, in the sandbox. */
 async function itemRepo(): Promise<void> {
-  const task = makeTask(checkout);
-  const one = async (name: string, command: string) =>
+  const first = makeTask(checkout);
+  const one = async (name: string, command: string, task = first) =>
     withClaude(task, name, { memoryMax: "2560M" }, async (s) => {
       const log = path.join(task.outputs, `${name}.log`);
       await s.say(list(bash(script(task, name, `cd ${task.repo} || exit 1\n${command} >${log} 2>&1\necho "exit $? after $SECONDS s, TMPDIR \${TMPDIR#${task.dir}/}"\n`), { timeout: 600_000 })));
       const call = commandHas(s, `${name}.sh`).find((c) => c.answered);
       const peak = s.memoryPeak() / 1024 ** 2;
       const good = !!call?.answer.includes("exit 0 ") && peak < 2560;
-      const tail = existsSync(log) ? readFileSync(log, "utf8").replace(/\x1b\[[0-9;]*m/g, "").trim().split("\n").slice(-6).join(" | ") : "";
-      report(verdict(!!call && !good, good), `repository ${name}`, `${plain(call?.answer ?? "not tried")}, at most ${Math.round(peak)} MiB with cache${good ? "" : `; ${plain(tail)}`}`);
+      const text = existsSync(log) ? readFileSync(log, "utf8").replace(/\x1b\[[0-9;]*m/g, "").trim().split("\n") : [];
+      const wrong = [text.filter((l) => /\bFAIL\b|\berror\b|Error:|[×✖]/.test(l)).slice(0, 6), text.slice(-6)].map((lines) => plain(lines.join(" | "))).join(" ... ");
+      report(verdict(!!call && !good, good), `repository ${name}`, `${plain(call?.answer ?? "not tried")}, at most ${Math.round(peak)} MiB with cache${good ? "" : `; ${wrong}`}`);
       return good;
     });
   if (!(await one("install", "pnpm install --frozen-lockfile"))) return notRun("repository typecheck, lint, unit", "no packages");
-  await Promise.all([one("typecheck", "pnpm typecheck"), one("lint", "pnpm lint"), one("unit", "pnpm exec vitest run tests/unit lint")]);
+  // A task has one session at a time: two would share the places where the sandbox puts its own files.
+  const copy = () => {
+    const task = makeTask(checkout);
+    rmSync(task.repo, { recursive: true });
+    execFileSync("cp", ["-a", first.repo, task.repo]);
+    writeFileSync(path.join(task.repo, ".git"), `gitdir: ${task.gitDir}\n`);
+    return task;
+  };
+  const [second, third] = [copy(), copy()];
+  await Promise.all([one("typecheck", "pnpm typecheck"), one("lint", "pnpm lint", second), one("unit", "pnpm exec vitest run tests/unit lint", third)]);
 }
 
 // ----------------------------------------------------------------
