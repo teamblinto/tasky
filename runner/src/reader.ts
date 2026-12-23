@@ -84,7 +84,11 @@ export function createReader({ dir, clean, outbox, own }: { dir: string; clean: 
     if (!typed || !uuid || isSynthetic || parent_tool_use_id || heard.has(uuid)) return;
     heard.add(uuid);
     const { content } = message.message;
-    say("human", typeof content === "string" ? content : content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n"));
+    const text = typeof content === "string" ? content : content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
+    // What a command of Claude Code answers comes like a person's message, and the command itself in tags.
+    if (text.startsWith("<local-command-")) return;
+    const command = /^<command-name>(.*?)<\/command-name>.*<command-args>(.*)<\/command-args>$/s.exec(text);
+    say("human", command ? `${command[1]} ${command[2]}`.trim() : text);
   }
 
   function read(message: SDKMessage): void {

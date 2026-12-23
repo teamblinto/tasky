@@ -54,9 +54,11 @@ On SIGTERM the runs are paused: Tasky starts them again with the same session. A
 
 Each run is a session in the Claude app (Remote Control, `src/remote.ts`), named after the task and the stage. Whoever has the login can read it there and write to Claude while it works. Members find the link in the task's Claude panel. A paused or answered run goes on in the same session of the app, and after the run it can still be read.
 
-A run never waits for this. If the app gives no connection within 30 seconds, or Claude Code reports that it is lost, Tasky shows that the run is not available there, and the runner tries again after 1, 5 and 15 minutes.
+A run never waits for this. If the app gives no connection within 30 seconds, or Claude Code reports that it is lost, Tasky shows that the run is not available there, and the runner tries again after 1, 5 and 15 minutes. Claude Code did not report a network outage of a few minutes in our trials, so Tasky may go on showing the link during one.
 
-What a person types there becomes an event of the run, without secrets. The rules of a run hold for it too: it can't change the task's status, approve anything or give Claude another tool. `verbatimPrompts` in `src/claude.ts` does not reach these messages, so an `@path` in one attaches that file. Only the two `block…OutsideWorkingDirectories` settings keep that within the task folder: never remove them.
+Stop in the app ends the run as failed, and it does not start again by itself. Retry in Tasky goes on in the same session. A message sent just as Claude finishes may stay unanswered.
+
+What a person types there becomes an event of the run, without secrets. The rules of a run hold for it too: it can't change the task's status, approve anything or give Claude another tool. `verbatimPrompts` in `src/claude.ts` does not reach these messages. The two `block…OutsideWorkingDirectories` settings there are for them: never remove those.
 
 To turn it off, take out the call of `connectRemote` in `src/run.ts`. To leave out only what people type, take out the call of `person` in `src/reader.ts`.
 

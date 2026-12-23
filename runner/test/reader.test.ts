@@ -72,9 +72,15 @@ describe("the reader", () => {
     said("u6", "a task ended", { origin: { kind: "task-notification" } });
     said("u7", [{ type: "tool_result", tool_use_id: "t9", content: "x" }]);
     said("u8", [{ type: "image" }]);
+    said("u9", "<local-command-stdout>Compacted </local-command-stdout>");
+    // As Claude Code repeats a command.
+    said("u10", "<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args>keep the plan</command-args>");
+    said("u11", "<command-name>/context</command-name>\n            <command-message>context</command-message>\n            <command-args></command-args>");
     expect(t.events).toEqual([
       { kind: "human", payload: { text: "Look at a.md, [removed]" } },
       { kind: "human", payload: { text: "And\nthis" } },
+      { kind: "human", payload: { text: "/compact keep the plan" } },
+      { kind: "human", payload: { text: "/context" } },
     ]);
     // Only Claude's own words show that it took the task.
     expect(t.outbox.open).not.toHaveBeenCalled();

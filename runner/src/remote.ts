@@ -69,6 +69,8 @@ export function connectRemote(q: Query, job: Pick<RunJob, "name" | "remoteSessio
       const { bridge_session_id: sessionId, session_url: url } = answer ?? {};
       if (typeof sessionId !== "string" || typeof url !== "string" || !url.startsWith("https://claude.ai/")) throw new Error("no link");
       if (!current()) return;
+      // "connected" can come before this answer, and was then told with the link of the old session.
+      if (sessionId !== link?.sessionId || url !== link?.url) told = "";
       id = sessionId;
       link = { sessionId, url };
       connected();

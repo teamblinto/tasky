@@ -381,6 +381,12 @@ describe("a run in the Claude app", () => {
     expect(asked(r).map((a) => a.reattach_session_id)).toEqual([undefined, undefined, "cse_2"]);
   });
 
+  it("ends for good when a person stops it there, also while Claude was trying again", async () => {
+    const t = await setup();
+    const r = await t.run([["say", "Hello"], ["retry", null], ["failed", { terminal_reason: "aborted_streaming" }]]);
+    expect(r.body).toMatchObject({ outcome: "failed", code: "claude_error", message: "Claude was stopped in the Claude app.", retryable: false });
+  });
+
   it("isn't taken for alive because its connection comes and goes", async () => {
     const t = await setup({ times: { stalled: 300 } });
     const r = await t.run([["say", "Hello"], ...Array.from({ length: 20 }, (): Step[] => [["bridge", "connected"], ["sleep", 100]]).flat(), ["done"]]);

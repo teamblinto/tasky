@@ -89,6 +89,18 @@ describe("the connection to the Claude app", () => {
     expect(t.states.length).toBe(3);
   });
 
+  it("tells the new session's link, also when its connection is reported before the answer", async () => {
+    let answer: (link: unknown) => void = () => {};
+    const t = await setup([link(1), new Error("gone"), new Promise((done) => (answer = done))]);
+    t.remote.changed("failed");
+    await pass(MINUTE);
+    expect(t.reattached()).toEqual([undefined, "cse_1", undefined]);
+    t.remote.changed("connected");
+    answer(link(2));
+    await pass(0);
+    expect(t.states.at(-1)).toEqual(connected(2));
+  });
+
   it("makes no try if Claude Code reconnects by itself", async () => {
     const t = await setup([link(1)]);
     t.remote.changed("reconnecting");

@@ -42,8 +42,8 @@ export function queryOptions(job: RunJob, dir: string, deps: ClaudeDeps): Option
     env: { ...deps.env, ...(sessionId ? { MCP_CONNECTION_NONBLOCKING: "0" } : {}) },
     spawnClaudeCodeProcess: deps.spawnClaudeCodeProcess,
     stderr: deps.stderr,
-    // Claude Code runs as "default" instead while it scrubs the environment of what it starts. Then
-    // too, what isn't allowed is refused, since nothing here answers its questions.
+    // Claude Code runs as "default" instead while it scrubs the environment of what it starts. It may
+    // then ask someone in the Claude app for what isn't allowed. The guard refuses that all the same.
     permissionMode: "dontAsk",
     settingSources: [],
     strictMcpConfig: true,
