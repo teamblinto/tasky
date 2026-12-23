@@ -367,10 +367,18 @@ describe("cleaning", () => {
     expect(clean(text)).toBe(text);
   });
 
+  it("is quick on a long row of separators, and still finds what follows it", () => {
+    const at = Date.now();
+    clean(`fix${"_".repeat(60_000)}`);
+    expect(Date.now() - at).toBeLessThan(500);
+    expect(clean(`fixes${" ".repeat(50)}#12`)).not.toContain("#12");
+  });
+
   it("makes a title one short line", () => {
     expect(cleanTitle("  a\n\nb  ")).toBe("a b");
     expect(cleanTitle("x".repeat(400))).toHaveLength(200);
     expect(cleanTitle(`${"x".repeat(199)}\u{1f600}tail`)).toBe(`${"x".repeat(199)}\u{1f600}`);
     expect(cleanTitle("   ")).toBe("Change");
+    expect(cleanTitle("<!-- &#64;")).toBe("Change");
   });
 });
