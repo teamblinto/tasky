@@ -2,7 +2,7 @@
 
 A program that carries out Tasky's AI runs with Claude, on a server of its own. Tasky's image does not include it.
 
-It claims runs and carries them out, but it is not ready for a real server yet: it has had no complete trial on a server. Don't start it against a live Tasky before that.
+It claims runs from a live Tasky and carries them out. To set up its server, see "Server setup"; to stop it, `docs/deploy.md`, "AI runner".
 
 ## Requirements
 
@@ -270,6 +270,8 @@ The service starts again after 5 seconds. After 5 starts within 5 minutes system
 ## Backups
 
 Every night at 03:00 (the server's time) root copies `/home/tasky/projects` and `/home/tasky/.claude`, without the Claude login, to an S3 bucket with restic, and keeps 14 daily copies. Without a bucket, leave this out: everything else works.
+
+On our runner's server this is not turned on yet: nothing there is backed up off the server.
 
 ### Turn them on (as root)
 

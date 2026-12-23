@@ -83,7 +83,9 @@ A test stack runs at https://tasky.blinto.co on a single Docker host
 - **Each deploy:** pull the image, start db and MinIO, back the database up
   (below), migrate, add
   `CREATOR_EMAILS` to the creator allow-list, start the app and wait for its
-  health check, then check `https://<APP_HOST>/healthz`. Nothing is seeded;
+  health check, then check `https://<APP_HOST>/healthz`. A run for the same
+  commit with the same settings leaves the running app as it is: only a new
+  image or changed settings restart it. Nothing is seeded;
   data lives in the `tasky-test_db` and `tasky-test_files` volumes and
   survives deploys.
 - **Backups:** a `pg_dump` is taken before every migration, into
@@ -157,14 +159,28 @@ The first line is the token: it goes on the runner only. The second is its
 hash: set it as `RUNNER_TOKEN_HASH` (`gh secret set RUNNER_TOKEN_HASH --env
 test`), then deploy.
 
+The first time, in this order: finish the runner's server (the "Server
+checklist" in [the plan](ai-workflow-implementation-plan.md#server-checklist),
+[runner/README.md](../runner/README.md#server-setup)), set the secret, deploy,
+start the runner, then turn on a workflow in a project. A runner that was
+started earlier logs `claim failed` until the deploy.
+
 To change the token without a gap, set both hashes, separated by a comma, and
 deploy; give the runner the new token; then remove the old hash and deploy
 again.
 
 If a token leaked, replace the hash with the new one instead of adding it, and
-deploy: the old token works until then. To switch AI runs off, `gh secret delete
-RUNNER_TOKEN_HASH --env test`, then deploy. A value that isn't 64 hex
-characters is ignored without an error, so a mistyped hash also leaves them off.
+deploy: the old token works until then. A value that isn't 64 hex characters is
+ignored without an error, so a mistyped hash also leaves AI runs off.
+
+To stop runs for a while, stop the runner (on its server, as `tasky`):
+`systemctl --user stop tasky-runner`. Its running runs are paused and go back to
+the queue, and they go on when it starts again. A reboot or `update.sh` starts it
+again; `systemctl --user disable --now tasky-runner` keeps it off over a reboot.
+
+To stop everything, also `gh secret delete RUNNER_TOKEN_HASH --env test`, then
+deploy. Active runs are cancelled within a minute, AI stages act as manual ones,
+and no new run is created. A runner that still runs is refused and keeps asking.
 
 ### Backup bucket
 
