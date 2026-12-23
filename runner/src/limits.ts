@@ -59,13 +59,22 @@ export async function readUsage(q: Query, now = Date.now()): Promise<UsageWindow
   }
 }
 
+/** Why the login is unknown, in words of the runner's own that may be logged. */
+class NoAnswer extends Error {}
+
 /** What `claude auth status` prints, also when it ends with 1 because nobody is signed in. It holds the account's email: never log it. */
 export function authStatus(command?: string, timeout = 30_000): Promise<string> {
   // As a run gets it: without the runner's token.
   const env = claudeEnv(process.env, homedir());
   delete env.TMPDIR;
   // SIGKILL: the claims wait for this, so it must end.
-  return new Promise((done) => execFile(command ?? claudeProgram(), ["auth", "status"], { env, timeout, killSignal: "SIGKILL" }, (_error, stdout) => done(stdout)));
+  return new Promise((done, fail) =>
+    execFile(command ?? claudeProgram(), ["auth", "status"], { env, timeout, killSignal: "SIGKILL" }, (error, stdout) => {
+      // Signed out ends with 1 and prints the answer. Only the code: the error's words hold the output.
+      if (error && !stdout.trimStart().startsWith("{")) fail(new NoAnswer(`claude auth status failed (${error.signal ?? error.code})`));
+      else done(stdout);
+    }),
+  );
 }
 
 /** The Claude Code that the SDK brings, which runs use. */
@@ -92,7 +101,7 @@ export async function readLogin(run: () => Promise<string> = () => authStatus())
     answer = status.parse(JSON.parse(out));
   } catch {
     // Not the parser's words: they quote the answer.
-    throw new Error("no answer from claude auth status");
+    throw new NoAnswer("no answer from claude auth status");
   }
   const ends = Date.parse(answer.loginExpiresAt ?? "");
   return { ok: answer.loggedIn, endsAt: Number.isNaN(ends) ? null : new Date(ends).toISOString() };
@@ -161,7 +170,7 @@ export function createMeter(o: { log?: (line: string) => void; now?: () => numbe
         unread = false;
         due = began + (login.ok ? HOUR : MINUTE);
       } catch (error) {
-        if (!unread) log(`the login could not be checked (${(error as Error).name})`);
+        if (!unread) log(`the login could not be checked (${error instanceof NoAnswer ? error.message : (error as Error).name})`);
         unread = true;
         due = began + MINUTE;
       }

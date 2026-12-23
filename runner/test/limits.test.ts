@@ -148,11 +148,17 @@ describe.runIf(process.platform === "linux")("asking the real program", () => {
       expect(await readLogin(() => authStatus(claude))).toEqual({ ok: false, endsAt: null });
     }));
 
-  it("fails when it can't be run, or hangs and ignores SIGTERM", { timeout: 10_000 }, () =>
+  it("says how it failed, never what it printed, and logs that", { timeout: 10_000 }, () =>
     inFolder(async (dir) => {
-      await expect(readLogin(() => authStatus(path.join(dir, "gone")))).rejects.toThrow("no answer");
-      const stuck = program(dir, "trap '' TERM\nexec sleep 60");
-      await expect(readLogin(() => authStatus(stuck, 200))).rejects.toThrow("no answer");
+      const fails = (claude: string, timeout?: number) => readLogin(() => authStatus(claude, timeout));
+      await expect(fails(path.join(dir, "gone"))).rejects.toThrow(/^claude auth status failed \(ENOENT\)$/);
+      // Ignores SIGTERM.
+      await expect(fails(program(dir, "trap '' TERM\nexec sleep 60"), 200)).rejects.toThrow(/^claude auth status failed \(SIGKILL\)$/);
+      const broken = program(dir, "echo a@b.example; echo a@b.example >&2; exit 3");
+      await expect(fails(broken)).rejects.toThrow(/^claude auth status failed \(3\)$/);
+      const lines: string[] = [];
+      await createMeter({ readLogin: () => fails(broken), log: (line) => lines.push(line) }).login();
+      expect(lines).toEqual(["the login could not be checked (claude auth status failed (3))"]);
     }));
 });
 

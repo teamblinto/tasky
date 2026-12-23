@@ -196,7 +196,8 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
   };
   const isHalted = new Promise<void>((done) => halted.signal.addEventListener("abort", () => done()));
   /** The runner stops. Unlike `halted`, also once Claude is done. */
-  const isStopping = new Promise<void>((done) => (stop.aborted ? done() : stop.addEventListener("abort", () => done(), { once: true })));
+  let stopping = () => {};
+  const isStopping = new Promise<void>((done) => (stopping = done));
   /** What an error of a call to Tasky means for the whole run. */
   const heed = (error: unknown) => {
     if (error instanceof RunCanceled) halt("canceled");
@@ -219,6 +220,7 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
     // At once: the process may be ended before the run is.
     claim.stop();
     halt("paused");
+    stopping();
   };
   stop.addEventListener("abort", pause);
   if (stop.aborted) pause();
