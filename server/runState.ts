@@ -8,7 +8,7 @@
 // them. Whatever may start a run holds the workflow
 // first (`holdWorkflow`), and whatever takes a stage away locks it
 // (`lockWorkflows`), so neither misses what the other is about to commit.
-import { and, asc, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, sql, type SQL } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { createId } from "../lib/ids.ts";
@@ -56,6 +56,9 @@ export async function lockWorkflows(tx: Tx, workspaceId: string, projectIds: str
   await holdWorkspace(tx, workspaceId);
   await tx.select({ id: p.projectId }).from(p).where(inArray(p.projectId, projectIds)).orderBy(asc(p.projectId)).for("update");
 }
+
+/** Try again: a sprint change locks sprints before tasks, for one. */
+export const isDeadlock = (error: unknown) => (error as { cause?: { code?: string } })?.cause?.code === "40P01";
 
 /** A stage's name in its project's list: a project with a workflow has one of its own. */
 export const stageName = (statuses: unknown, id: string) => ((statuses ?? []) as { id: string; name: string }[]).find((x) => x.id === id)?.name ?? id;
@@ -155,7 +158,9 @@ export async function aiStage(tx: Tx, projectId: string, statusId: string): Prom
  * Call after a task's status, project or parent was written, with the task row
  * locked: cancels the run of the stage it left, then starts one when it just
  * entered an AI stage (`start` false: never). `by` is who the run is for, and
- * moved the task themselves unless `ai`. The caller emits the task's event.
+ * moved the task themselves unless `ai`. A person's move also ends a change's
+ * waiting for a review and starts its rounds again. The caller emits the
+ * task's event.
  */
 export async function runsAfterStatus(
   tx: Tx,
@@ -165,6 +170,11 @@ export async function runsAfterStatus(
 ): Promise<void> {
   if (before && before.status === after.status && before.projectId === after.projectId && before.parent === after.parent) return;
   if (before) await cancelRuns(tx, emit, eq(r.taskId, after.id));
+  if (!ai)
+    await tx
+      .update(t)
+      .set({ repo: sql`${t.repo} || '{"rounds":{"review":0,"failed":0}}'::jsonb || case when ${t.repo}->>'state' = 'waiting' then '{"state":"open"}'::jsonb else '{}'::jsonb end` })
+      .where(and(eq(t.id, after.id), isNotNull(t.repo)));
   // A subtask's work is covered by its parent's run.
   if (!start || after.parent || !runnerConfigured()) return;
   // Already held, unless the task changed project while this change waited for it.

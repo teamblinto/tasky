@@ -11,8 +11,9 @@ import type { Snapshot } from "../server/snapshot.ts";
 import { formatDuration, isIsoDate, MAX_PM_MINS } from "./estimates.ts";
 import { ID_PATTERN } from "./ids.ts";
 import { richTextToPlain } from "./richText.ts";
-import type { RunState } from "./runner.ts";
+import type { ChangeState, RiskReason, RunState } from "./runner.ts";
 import type { Mutation } from "./store.ts";
+import type { RunOutcome } from "./workflow.ts";
 
 /** Set on what an AI run made: it shows as AI_NAME. `startedBy` is "" when that account is gone. */
 export type DetailRun = { id: string; startedBy: string };
@@ -65,10 +66,14 @@ export type TaskDetail = {
   /** Per child task: whether it has a description or links (the subtask rows' small icons). */
   subFlags: Record<string, { desc: boolean; links: boolean }>;
   /** Its AI runs, newest first, at most MAX_TASK_RUNS. */
-  runs: { id: string; statusId: string; state: RunState; startedBy: string; createdAt: number }[];
+  runs: { id: string; statusId: string; state: RunState; startedBy: string; createdAt: number; outcome?: RunOutcome }[];
+  /** Its pull request in the project's repository. Not for guests. `reasons`: why it is risky, while it waits. */
+  repo?: DetailRepo;
   /** Who follows the task (task_followers, Phase 10), oldest first. */
   followers: string[];
 };
+
+export type DetailRepo = { state: ChangeState; number: number; url: string; reason: string; reasons: RiskReason[] };
 
 /** At most 200 history lines per task (history.js MAX_TASK_ACTIVITY). */
 export const MAX_TASK_ACTIVITY = 200;

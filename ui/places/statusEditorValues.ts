@@ -234,6 +234,7 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
     !!before &&
     (address(before[1].repoUrl) !== address(wf.project.repoUrl) ||
       (before[2].find((x) => x.statusId === statusId)?.repoStep ?? null) !== (address(wf.project.repoUrl) ? stageOf(wf.stages, statusId).repoStep : null));
+  const closes = !!before && savesWorkflow(at.wf) && !!address(before[1].repoUrl) && address(before[1].repoUrl) !== address(at.wf.project.repoUrl);
   const stops = (t: Snapshot["tasks"][string]) =>
     savesWorkflow(at.wf) && t.projectId === place.id && (!(at.wf.enabled && stageOf(at.wf.stages, t.status).mode === "ai") || changed(at.wf, t.status));
   const cancels = Object.values(s.tasks).some((t) => isActiveRun(t.run) && (after[t.id].status !== t.status || stops(t)));
@@ -456,6 +457,7 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
     movedNote: [
       moved ? `${moved} task${moved === 1 ? " is in a status" : "s are in statuses"} this list doesn't have, and will move to ${at.list.find((x) => x.id === "todo")?.name || "To Do"}.` : "",
       cancels ? "Claude's work in this stage will be cancelled." : "",
+      closes ? "The pull requests Claude opened for this project's tasks will be closed." : "",
     ]
       .filter(Boolean)
       .join(" "),
