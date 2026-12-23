@@ -55,7 +55,7 @@ On SIGTERM the runs are paused: Tasky starts them again with the same session. A
 
 Until Tasky has them, a run's events and its end are in a file in `~/runner/spool` (`src/spool.ts`), one for each time a run is claimed: `<run id>.<number>.jsonl`. It is for this user only and holds the run's lease, which is a secret, and texts without the secrets that `src/redact.ts` finds. Each event is in the file before it is sent, so a killed runner loses none. The file is synced to the disk every second, so a power loss costs no more than that. It is deleted when Tasky has taken the end.
 
-When the runner starts, it first ends every process of the runner before. Then it sends what is in the files, for 5 runs at once, and only then asks for new work:
+When the runner starts, it first ends every process of the runner before. Then it sends what is in the files, for 10 runs at once, and only then asks for new work:
 
 | What the file says | What Tasky gets |
 |---|---|
@@ -65,7 +65,7 @@ When the runner starts, it first ends every process of the runner before. Then i
 
 While Tasky hasn't answered for one of its runs for 30 seconds, the runner asks for no new one: it could get the same run again. Once Tasky answers other calls, that lasts 2 minutes at most.
 
-A file that passes 50 MB is written anew without what Tasky has. If that isn't enough, Claude's thoughts go first, then the details of tool calls, then the oldest messages, and a note in the run says what is missing. If a file can't be written, because the disk is full for example, the run goes on with up to 8 MB in memory, and the log says so. A file that is damaged or of another version is logged and left alone. That one, and an end that no attempt asked for, are deleted at the first start after a week.
+A file that passes 50 MB is written anew without what Tasky has. If that isn't enough, Claude's thoughts go first, then the details of tool calls, then the oldest messages, and a note in the run says what is missing. If a file can't be written, because the disk is full for example, the run goes on with up to 8 MB in memory, and the log says so. Events that can't be read for a minute are left out, with a note in the run. A file that is damaged or of another version is logged and left alone. That one, and an end that no attempt asked for, are deleted at the first start after a week.
 
 Stop the runner before you delete a file there. Its run then counts as lost.
 

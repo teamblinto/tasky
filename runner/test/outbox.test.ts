@@ -216,4 +216,21 @@ describe("the outbox", () => {
     expect(onLost).not.toHaveBeenCalled();
     box.abandon();
   });
+
+  it("waits a second between tries when the events can't be read, also at the end", async () => {
+    const { box, claim, sent } = setup((_, n) => {
+      if (n > 50) throw new Error("far too many calls");
+      return { cancel: false };
+    });
+    const batch = vi.spyOn(claim, "batch").mockReturnValue([]);
+    box.open();
+    box.add(say("a"));
+    const closed = box.close();
+    await pass(4500);
+    expect(sent.map((s) => s.at)).toEqual([0, 1000, 2000, 3000, 4000]);
+    batch.mockRestore();
+    await pass(1000);
+    await closed;
+    expect(sent.flatMap((s) => s.seqs)).toEqual([7]);
+  });
 });

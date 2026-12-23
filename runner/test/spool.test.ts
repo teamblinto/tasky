@@ -6,6 +6,25 @@ import type { RunEvent, RunJob } from "../../lib/runner.ts";
 import { createSpool, type Claim } from "../src/spool.ts";
 import type { NewEvent } from "../src/tasky.ts";
 
+/** Calls that fail for now, as on a full or failing disk. */
+const fails = vi.hoisted(() => ({ read: "", write: "", close: "", readAfterRename: "" }));
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  const fail = (code: string) => {
+    if (code) throw Object.assign(new Error(code), { code });
+  };
+  return {
+    ...fs,
+    readSync: (...args: Parameters<typeof fs.readSync>) => (fail(fails.read), fs.readSync(...args)),
+    writeSync: (...args: Parameters<typeof fs.writeSync>) => (fail(fails.write), fs.writeSync(...args)),
+    closeSync: (fd: number) => (fs.closeSync(fd), fail(fails.close)),
+    renameSync: (from: string, to: string) => {
+      fs.renameSync(from, to);
+      fails.read = fails.readAfterRename;
+    },
+  };
+});
+
 const ID = "run1234567";
 const USED = { turns: 2, seconds: 3 };
 let home: string;
@@ -17,6 +36,7 @@ beforeEach(() => {
   lines = [];
 });
 afterEach(() => {
+  Object.assign(fails, { read: "", write: "", close: "", readAfterRename: "" });
   vi.useRealTimers();
   chmodSync(home, 0o700);
   if (existsSync(dir)) chmodSync(dir, 0o700);
@@ -204,6 +224,71 @@ describe("a disk that takes nothing", () => {
   });
 });
 
+describe("a disk that fails", () => {
+  it("loses nothing when the events can't be read for a moment, and sends no later one before them", () => {
+    const claim = open().claim(job());
+    claim.add(say("a"), USED);
+    fails.write = "ENOSPC";
+    claim.add(say("b"), USED);
+    fails.read = "EMFILE";
+    expect([claim.batch(), claim.waiting()]).toEqual([[], 2]);
+    fails.read = fails.write = "";
+    expect(texts(drain(claim))).toEqual(["a", "b"]);
+    claim.release();
+  });
+
+  it("goes on without them after a minute, and says so in the run", () => {
+    vi.useFakeTimers();
+    const claim = open().claim(job());
+    claim.add(say("a"), USED);
+    claim.add(say("b"), USED);
+    fails.read = "EIO";
+    claim.batch();
+    vi.advanceTimersByTime(59_000);
+    expect([claim.batch(), claim.waiting()]).toEqual([[], 2]);
+    vi.advanceTimersByTime(2_000);
+    claim.batch();
+    fails.read = "";
+    claim.add(say("c"), USED);
+    expect(claim.waiting()).toBe(2);
+    const left = drain(claim);
+    expect([seqs(left), texts(left)]).toEqual([[7, 8], [expect.stringContaining("2 events"), "c"]]);
+    claim.release();
+  });
+
+  it("still knows what waits when memory gets full while the file can't be read", () => {
+    const claim = open({ memory: 20_000 }).claim(job());
+    for (let n = 0; n < 5; n++) claim.add(say(`${n}`), USED);
+    fails.read = fails.write = "EIO";
+    for (let n = 0; n < 60; n++) claim.add(say("x".repeat(1000)), USED);
+    fails.read = fails.write = "";
+    expect(claim.waiting()).toBe([...claim.unsent()].length);
+    expect(texts(drain(claim)).slice(0, 5)).toEqual(["0", "1", "2", "3", "4"]);
+    claim.release();
+  });
+
+  it("never throws at the one who adds, also right after the file was written anew", () => {
+    const claim = open({ limit: 50_000 }).claim(job());
+    fails.readAfterRename = "EIO";
+    let n = 0;
+    while (!fails.read && n < 200) claim.add(say(`${n++} ${"x".repeat(1000)}`), USED);
+    expect(fails.read).toBe("EIO");
+    fails.read = fails.readAfterRename = "";
+    expect(claim.waiting()).toBe([...claim.unsent()].length);
+    claim.release();
+  });
+
+  it("never throws when a file can't be closed", () => {
+    const claim = open().claim(job());
+    claim.add(say("a"), USED);
+    fails.close = "EIO";
+    claim.release();
+    expect(texts(claim.batch())).toEqual(["a"]);
+    claim.remove();
+    expect(readdirSync(dir)).toEqual([]);
+  });
+});
+
 describe("the size limit", () => {
   const limit = 200_000;
   const size = () => statSync(file()).size;
@@ -331,6 +416,24 @@ describe("an end that Tasky didn't take", () => {
     expect([left.state.begun, more, readdirSync(dir).length]).toEqual([undefined, [], 2]);
     left.remove();
     expect(again().end?.state.finish).toEqual(done);
+  });
+
+  it.each(["later", "never"])("stays until its copy for the next attempt is on the disk too: %s", (when) => {
+    kept();
+    const { claim } = again();
+    fails.write = "ENOSPC";
+    claim.end(done);
+    claim.replace();
+    expect(readdirSync(dir)).toEqual([`${ID}.1.jsonl`, `${ID}.2.jsonl`]);
+    fails.write = "";
+    if (when === "later") {
+      claim.release();
+      expect(readdirSync(dir)).toEqual([`${ID}.2.jsonl`]);
+      expect(open().left()[0].state).toMatchObject({ finish: done, begun: true });
+    }
+    // Tasky has it.
+    claim.remove();
+    expect(readdirSync(dir)).toEqual([]);
   });
 
   it("goes after a week", () => {

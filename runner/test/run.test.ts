@@ -730,6 +730,21 @@ describe("what an earlier runner left", () => {
     expect(t.files()).toEqual([]);
   });
 
+  it("still waits if the runner stops just when the run comes back, also at a limit", async () => {
+    const t = await setup({ answer: (call) => (String(call.headers["x-lease-token"]).startsWith("old-") ? { status: 409, json: { error: "lease_lost" } } : undefined) });
+    const job = left(t, (claim) => claim.end({ outcome: "completed", summary: "Done before", files: [] }), { used: { turns: 60, seconds: 0, usd: 0 } });
+    await t.restart().done;
+    const again = { ...job, lease: "new", attempt: 2, next };
+    const stopped = t.start([], again);
+    stopped.stop.abort();
+    await stopped.done;
+    expect(stopped.finishes().at(-1)!.body.outcome).toBe("paused");
+    const last = t.start([], again);
+    await last.done;
+    expect(last.finishes().at(-1)!.body).toMatchObject({ outcome: "completed", summary: "Done before" });
+    expect(t.files()).toEqual([]);
+  });
+
   it("is never sent for a new decision", async () => {
     const t = await setup({ answer: (call) => (String(call.headers["x-lease-token"]).startsWith("old-") ? { status: 409, json: { error: "lease_lost" } } : undefined) });
     const job = left(t, (claim) => claim.end({ outcome: "completed", summary: "Done before", files: [] }));
@@ -765,7 +780,7 @@ describe("what an earlier runner left", () => {
     expect(t.files().length).toBe(1);
   });
 
-  it("is sent for 5 runs at once at most, and those of one task one after another", async () => {
+  it("is sent for 10 runs at once at most, and those of one task one after another", async () => {
     const now = new Set<string>();
     let most = 0;
     const t = await setup({ answer: async (call) => {
@@ -778,7 +793,7 @@ describe("what an earlier runner left", () => {
     } });
     const jobs = Array.from({ length: 20 }, () => left(t, undefined, { taskId: createId() }));
     await t.restart().done;
-    expect(most).toBe(5);
+    expect(most).toBe(10);
     expect(jobs.map((job) => ends(t, job).length)).toEqual(jobs.map(() => 1));
 
     most = 0;

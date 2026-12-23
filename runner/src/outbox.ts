@@ -11,6 +11,8 @@ const GATHER = 1_000;
 export const SILENCE = 5_000;
 /** Between two calls with events, so that a backlog leaves other runs their share of Tasky's 600 calls a minute. */
 const PACE = 250;
+/** Between two tries to read events that wait. */
+const READ_AGAIN = 1_000;
 /** A refused token may be a mistake that someone is just correcting. */
 export const TOKEN_RETRY = 30_000;
 const TOKEN_PATIENCE = 600_000;
@@ -73,6 +75,7 @@ export function createOutbox(o: {
     const events = accepted ? claim.batch() : [];
     const sessionId = session;
     if (events.length) notBefore = performance.now() + pace;
+    else if (accepted && claim.waiting()) notBefore = performance.now() + READ_AGAIN;
     let tokenUntil = 0;
     for (;;) {
       try {

@@ -50,8 +50,8 @@ export const TIMES = {
   /** Without an answer to a run's calls for this long, its lease may be gone. */
   unheard: 30_000,
 };
-/** How many runs of an earlier runner are brought to their end at once. */
-const RECOVER_AT_ONCE = 5;
+/** How many runs of an earlier runner are brought to their end at once: the most that `MAX_RUNS` allows. The lease of one that waits could run out. */
+const RECOVER_AT_ONCE = 10;
 
 export type RunDeps = {
   redactor: Redactor;
@@ -421,6 +421,8 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
       }
       claim.begin();
     }
+    // Before the limits: an earlier end may still wait here, and a failure for good would replace it.
+    if (why) return ending();
 
     const left = { turns: job.config.limits.turns - job.used.turns, usd: job.config.limits.usd - job.used.usd };
     if (left.turns < 1) return fail("turn_limit", "Claude reached the turn limit of this stage.");
@@ -477,7 +479,6 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
   // Nobody cancelled it. If only the token was refused, the next start can still give it back.
   if (why === "lost" && outcome.outcome === "canceled") outcome = stoppedOutcome("paused");
   claim.end(fitFinish({ ...outcome, usage, sessionId, used: used() }));
-  // What it left is in this claim's own file now.
-  if (earlier) claim.begin();
+  if (earlier) claim.replace();
   await deliver({ claim, outbox, tasky, stop, times, told: () => (why === "canceled" || why === "lost" ? why : undefined), log: line });
 }

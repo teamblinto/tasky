@@ -27,6 +27,8 @@ const MAX_LINE = 4 * MiB;
 const KEEP = 7 * 86_400_000;
 const SYNC = 1_000;
 const TRY_AGAIN = 1_000;
+/** For how long events that can't be read hold up the ones after them. */
+const UNREADABLE = 60_000;
 
 // Copied from T3 Code (MIT License, Copyright (c) 2026 T3 Tools Inc.)
 // Adapted from its ProviderCommitBatch.ts, at 2d4fe89052.
@@ -198,12 +200,26 @@ function createClaim(file: string, n: number, head: Head, o: Options, found?: Fo
   /** The batch on its way: up to a place in the file, or so many lines of `tail`. */
   let flying: { end: number; lines: number; events: number; bytes: number; last: number } | undefined;
   let removed = false;
+  /** Since when the events in the file can't be read. */
+  let unreadable: number | undefined;
+  /** The earlier claims' files go once this one has everything. */
+  let replacing = false;
+  const dropReplaced = () => {
+    if (!replacing || tail.length) return;
+    replacing = false;
+    o.dropEarlier(claim);
+  };
 
   let timer: NodeJS.Timeout | undefined;
   let syncing = false;
   /** To be closed when the sync is over: the number may be another file's after that. */
   const toClose: number[] = [];
-  const shut = (one: number) => (syncing ? void toClose.push(one) : closeSync(one));
+  const close = (one: number) => {
+    try {
+      closeSync(one);
+    } catch {}
+  };
+  const shut = (one: number) => (syncing ? void toClose.push(one) : close(one));
   function syncSoon(): void {
     timer ??= setTimeout(() => {
       timer = undefined;
@@ -212,7 +228,7 @@ function createClaim(file: string, n: number, head: Head, o: Options, found?: Fo
       syncing = true;
       fdatasync(fd, () => {
         syncing = false;
-        for (const one of toClose.splice(0)) closeSync(one);
+        for (const one of toClose.splice(0)) close(one);
       });
     }, SYNC).unref();
   }
@@ -254,6 +270,7 @@ function createClaim(file: string, n: number, head: Head, o: Options, found?: Fo
       } catch {}
       return;
     }
+    dropReplaced();
     if (size > limit) compact();
   }
 
@@ -281,34 +298,29 @@ function createClaim(file: string, n: number, head: Head, o: Options, found?: Fo
     const text = missing(gone);
     if (text) add({ kind: "note", payload: { text } });
   }
-  const recount = (events: Iterable<RunEvent>) => {
-    unsent = bytes = 0;
-    for (const e of events) {
-      unsent++;
-      bytes += write({ event: e }).length;
-    }
-  };
 
   /** Writes the file anew, without what Tasky has, and with half of the limit at most. */
   function compact(): void {
     const part = `${file}.part`;
     let to: number | undefined;
     let gone: Parameters<typeof missing>[0];
+    // Counted here: the new file may not be readable just then.
+    let [events, length] = [flying?.events ?? 0, flying?.bytes ?? 0];
     try {
       const from = openFile();
       to = openSync(part, O_RDWR | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o600);
       let end = 0;
       let waiting: string[] = [];
-      let length = 0;
+      let held = 0;
       const out = (text: string, now = false) => {
         waiting.push(text);
-        length += text.length;
-        if (!now && length < 256 * 1024) return;
+        held += text.length;
+        if (!now && held < 256 * 1024) return;
         const data = Buffer.from(waiting.join(""));
         writeAll(to!, data, end);
         end += data.length;
         waiting = [];
-        length = 0;
+        held = 0;
       };
       out(top(), true);
       const start = end;
@@ -316,7 +328,12 @@ function createClaim(file: string, n: number, head: Head, o: Options, found?: Fo
       // As it is: `sent` counts on its length.
       for (const { text } of linesOf(from, at, at + onItsWay)) out(`${text}\n`);
       const rest = thin(() => eventsIn(at + onItsWay, size), o.limit / 2 - onItsWay);
-      for (const e of rest.keep) out(write({ event: e }));
+      for (const e of rest.keep) {
+        const text = write({ event: e });
+        events++;
+        length += text.length;
+        out(text);
+      }
       out("", true);
       gone = rest.gone;
       fsyncSync(to);
@@ -338,7 +355,8 @@ function createClaim(file: string, n: number, head: Head, o: Options, found?: Fo
       } catch {}
       return;
     }
-    recount(eventsIn(at, size));
+    unsent = events;
+    bytes = length;
     note(gone);
   }
 
@@ -348,8 +366,10 @@ function createClaim(file: string, n: number, head: Head, o: Options, found?: Fo
     const { keep, gone } = thin(() => eventsOf(rest), o.memory / 2);
     // The file needs the state too, if it takes something again.
     tail = [...kept, ...Array.from(keep, (e) => ({ text: write({ event: e }), event: true })), { text: write(state), event: false }];
+    const before = tailBytes;
     tailBytes = tail.reduce((sum, line) => sum + Buffer.byteLength(line.text), 0);
-    recount(all());
+    unsent -= gone.thoughts + gone.messages;
+    bytes = Math.max(0, bytes - Math.max(0, before - tailBytes));
     note(gone);
   }
 
@@ -387,7 +407,7 @@ function createClaim(file: string, n: number, head: Head, o: Options, found?: Fo
     bytes: () => bytes,
     /** Without secrets. `used`: what the run has used by now. */
     add: (e: NewEvent, now: UsedReport) => add(e, now),
-    /** The next events for one call: 64 or 1 MiB at most. Stays the same until `sent`. */
+    /** The next events for one call: 64 or 1 MiB at most. Stays the same until `sent`. None though some wait: they can't be read now, so ask again a little later. */
     batch(): RunEvent[] {
       flying = undefined;
       flush();
@@ -411,11 +431,22 @@ function createClaim(file: string, n: number, head: Head, o: Options, found?: Fo
             end = line.end;
           }
         }
+        unreadable = undefined;
       } catch (error) {
-        // They are lost, but the run isn't.
         complain(error);
-        end = size;
-        recount([...events, ...eventsOf(tail)]);
+        if (!events.length) {
+          unreadable ??= performance.now();
+          if (performance.now() - unreadable < UNREADABLE) return [];
+          // They are lost, but the run isn't.
+          unreadable = undefined;
+          at = size;
+          const rest = tail.filter((line) => line.event);
+          const lost = unsent - rest.length;
+          unsent = rest.length;
+          bytes = rest.reduce((sum, line) => sum + line.text.length, 0);
+          add({ kind: "note", payload: { text: `The runner could not read ${lost} events of this run from its disk, so they are missing here.` } });
+          return [];
+        }
       }
       if (events.length) return fly(end, 0);
       at = end;
@@ -453,6 +484,12 @@ function createClaim(file: string, n: number, head: Head, o: Options, found?: Fo
     begin(): void {
       set({ begun: true });
       o.dropEarlier(claim);
+    },
+    /** The same for an end that was taken over from an earlier claim: that file goes once this one has the end. */
+    replace(): void {
+      replacing = true;
+      set({ begun: true });
+      dropReplaced();
     },
     /** Tasky has given the run away. */
     lose: () => set({ lost: true }),
@@ -503,6 +540,7 @@ function createClaim(file: string, n: number, head: Head, o: Options, found?: Fo
       }
       if (fd !== undefined) shut(fd);
       fd = undefined;
+      dropReplaced();
       o.onRemove(claim);
     },
   };
