@@ -83,11 +83,30 @@ A test stack runs at https://tasky.blinto.co on a single Docker host
 - **Each deploy:** pull the image, start db and MinIO, back the database up
   (below), migrate, add
   `CREATOR_EMAILS` to the creator allow-list, start the app and wait for its
-  health check, then check `https://<APP_HOST>/healthz`. A run for the same
+  health check, then check `https://<APP_HOST>/healthz`. The host's part is
+  `deploy/start.sh`. A run for the same
   commit with the same settings usually leaves the running app as it is: only a
   new image or changed settings restart it. Nothing is seeded;
   data lives in the `tasky-test_db` and `tasky-test_files` volumes and
   survives deploys.
+- **A failed deploy:** the job fails either way. Its `::error::` line says what
+  happened on the host. The running version's `.env` and `docker-compose.yml`
+  stay as `*.old` until the new app is healthy.
+  - The pull, db or MinIO, the backup, a migration or the allow-list fails: the
+    old files go back and the app is not touched.
+  - The new app isn't healthy (within 5 minutes at most): the old files go back
+    and the previous image starts again. Migrations stay applied; they only add.
+  - "bringing the previous version back failed too": the site may be down. Read
+    the logs (below), fix the cause, then in `/srv/tasky`:
+    `docker compose up -d --wait app`.
+  - A first deploy has nothing to go back to.
+  - Only "Check the public URL" fails: nothing is rolled back. The app is
+    healthy on the host, so look at DNS, Cloudflare and Traefik (or it was a
+    network error: re-run the failed job). If the new version is the cause,
+    revert it on `main`.
+
+  A leftover `*.old` file means a deploy was cut off. The next deploy treats it
+  as the last healthy version.
 - **Backups:** a `pg_dump` is taken before every migration, into
   `/srv/tasky/backups` (the newest 10 stay). If it fails or can't be read, the
   deploy stops with nothing changed. The dumps are on the same disk as the
