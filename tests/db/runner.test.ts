@@ -1328,7 +1328,7 @@ describe.skipIf(!hasDb || !hasS3)("a run's task and files", () => {
       const { id, taskId } = await working();
       expect(await taskOf(id)).not.toHaveProperty("repo");
       // Another repository's change would be hidden.
-      await patchWorkflow({ repoUrl: "https://github.com/owner/name" });
+      await db().insert(schema.projectWorkflows).values({ projectId: WEBSITE, workspaceId: WS, enabled: true, repoUrl: "https://github.com/owner/name" });
       const change = { state: "open" as const, n: 1, number: 7, url: "https://github.com/owner/name/pull/7", commit: "a".repeat(40), ready: null, feedback: "Shorter" };
       const save = (repo: object) => db().update(schema.tasks).set({ repo }).where(eq(schema.tasks.id, taskId));
       await save({ ...change, at: new Date().toISOString(), runId: id, reasons: [], rounds: { review: 1, failed: 0 } });
