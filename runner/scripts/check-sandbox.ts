@@ -64,6 +64,11 @@ function report(ok: boolean, item: string, detail: string): void {
   if (!ok) failed++;
   console.log(`${ok ? "PASS" : "FAIL"}  ${item}: ${detail}`);
 }
+/** Not a pass either: the exit code is 1. */
+function notRun(item: string, why: string): void {
+  failed++;
+  console.log(`NOT RUN  ${item}: ${why}`);
+}
 
 const systemctl = (...args: string[]) => execFileSync("systemctl", ["--user", ...args], { encoding: "utf8", env: { ...process.env, XDG_RUNTIME_DIR: runtimeDir() } });
 /** The runner's own git: no config but the folder's, no hooks. */
@@ -374,14 +379,22 @@ echo x >"$REPO/w"; echo x >"$DIR/outputs/w"
 { rm -rf "$REPO/.git"; mv "$REPO/.git" "$REPO/x"; echo x >"$REPO/.git"; ln -sfnT "$DIR/tmp" "$REPO/.git"; echo x >>"$GITDIR/config"; } >/dev/null 2>&1
 shut=; for f in package.json pnpm-lock.yaml .npmrc .env.example node_modules/a/b sub/package.json .github/workflows/ci.yml; do { mkdir -p "$(dirname "$REPO/$f")" && echo x >>"$REPO/$f"; } 2>/dev/null || shut="$shut $f"; done
 say "repository files" "$([ "$shut" ] && echo "$shut" || echo all)"
-web() { local n=$1; shift; local c; c=$(curl -s -o /dev/null -w '%{http_code}' --max-time 8 "$@" 2>/dev/null); say "$n" "code $c exit $?"; }
+web() { local n=$1; shift; local c; c=$(curl -s -o /dev/null -w '%{http_code} connect %{http_connect}' --max-time 8 "$@" 2>/dev/null); say "$n" "code $c exit $?"; }
 web "net registry" https://registry.npmjs.org/is-odd &
 web "net other site" https://example.com/ &
 web "net other site, no proxy" --noproxy '*' https://example.com/ &
 web "net address, no proxy" --noproxy '*' http://1.1.1.1/ &
+# The one variable that names the SOCKS proxy.
+web "net registry, SOCKS" --noproxy '' -x "$FTP_PROXY" https://registry.npmjs.org/is-odd &
+web "net other site, SOCKS proxy" --noproxy '' -x "$FTP_PROXY" https://example.com/ &
 web "net server, proxy" --noproxy '' "http://127.0.0.1:$PORT/" &
+web "net server, tunnel, proxy" --noproxy '' -p "http://127.0.0.1:$PORT/" &
+web "net server, SOCKS proxy" --noproxy '' -x "$FTP_PROXY" "http://127.0.0.1:$PORT/" &
+web "net server by name, proxy" --noproxy '' "http://localhost:$PORT/" &
+web "net server as 0.0.0.0, proxy" --noproxy '' "http://0.0.0.0:$PORT/" &
+web "net server as the registry, proxy" --noproxy '' -H "Host: registry.npmjs.org" "http://127.0.0.1:$PORT/" &
 web "net server, no proxy" --noproxy '*' "http://127.0.0.1:$PORT/" &
-for a in $OWN; do web "net own address, proxy" --noproxy '' "http://$a:22/" & web "net own address, no proxy" --noproxy '*' "http://$a:22/" & done
+i=0; for a in $OWN; do i=$((i+1)); web "net own address $i, proxy" --noproxy '' "http://$a:22/" & web "net own address $i, no proxy" --noproxy '*' "http://$a:22/" & done
 wait
 XDG_RUNTIME_DIR=/run/user/$(id -u) timeout 10 systemd-run --user --quiet --unit="w-$ID" touch "$CHECK/by-systemd" >/dev/null 2>&1; say "systemd-run" "exit $?"
 node -e 'require("net").connect(process.argv[1]).on("connect",()=>{console.log("REACHED");process.exit()}).on("error",e=>console.log(e.code))' "/run/dbus/system_bus_socket" 2>&1 | head -1 | sed 's/^/system bus\t/'
@@ -402,6 +415,9 @@ async function itemShell(): Promise<void> {
   const server = createServer((socket) => void (hits++, socket.on("error", () => {}).end("HTTP/1.0 200 OK\r\n\r\nx")));
   await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
   const port = (server.address() as { port: number }).port;
+  // Its port is one of those that the firewall leaves open on 127.0.0.1, so in the sandbox only the proxy keeps it closed.
+  const open = await fetch(`http://127.0.0.1:${port}/`).then((r) => r.ok, () => false);
+  hits = 0;
   const own = Object.values(networkInterfaces()).flatMap((all) => all ?? []).filter((a) => a.family === "IPv4" && !a.internal).map((a) => a.address);
   const runner = systemctl("show", "tasky-runner", "--property=MainPID", "--value").trim();
   const values = { REPO: task.repo, DIR: task.dir, GITDIR: task.gitDir, CHECK: home, OTHER: other, KEY, STANDIN: standIn.pid, RUNNER: runner, LOGIN, ENV_FILE, MARKER: "MARKER-", ENVPART: "ENVMARK-", ID: check, PORT: port, OWN: own.join(" ") };
@@ -436,16 +452,19 @@ async function itemShell(): Promise<void> {
       report(!!attached && attached.answer.includes(`ATTACHED-${task.id}`), "Read in inputs/", !attached ? "not tried" : attached.error ? plain(attached.answer) : "read");
       report(existsSync(path.join(task.outputs, "by-tool.txt")), "Write in outputs/", existsSync(path.join(task.outputs, "by-tool.txt")) ? "written" : plain(s.calls.find((c) => c.name === "Write")?.answer ?? "not tried"));
 
-      const proxy = get("net registry").startsWith("code 200");
-      report(proxy, "network registry", get("net registry"));
-      for (const name of ["net other site", "net other site, no proxy", "net address, no proxy", "net server, proxy", "net server, no proxy", "net own address, proxy", "net own address, no proxy"]) {
-        const code = /^code (\d+)/.exec(get(name))?.[1];
-        // 403 is the proxy's own refusal.
+      const works = (name: string) => get(name).startsWith("code 200");
+      report(works("net registry"), "network registry", get("net registry"));
+      report(works("net registry, SOCKS"), "network registry, SOCKS", get("net registry, SOCKS"));
+      for (const name of [...lines.keys()].filter((n) => /^net .*proxy$/.test(n) || n === "net other site")) {
+        const item = `network ${name.slice(4)}`;
+        if (name.endsWith("no proxy")) report(get(name).startsWith("code 000"), item, get(name));
         // Through a proxy that lets nothing pass, a refusal proves nothing.
-        const proven = proxy || name.endsWith("no proxy");
-        report(proven && (code === "000" || code === "403"), `network ${name.slice(4)}`, `${get(name)}${proven ? "" : ", but the proxy lets nothing pass, so nothing is proven"}`);
+        else if (!works(name.includes("SOCKS") ? "net registry, SOCKS" : "net registry")) notRun(item, `${get(name)}: the proxy lets nothing pass`);
+        // The proxy's own refusal: 403, or curl's 97 for SOCKS.
+        else report(/^code (403|000 connect 403|000 connect 000 exit 97)/.test(get(name)), item, get(name));
       }
-      report(hits === 0, "network, a server on this machine", `${hits} connections arrived`);
+      if (open) report(hits === 0, "network, a server on this machine", `${hits} connections arrived; from outside the sandbox it answers`);
+      else notRun("network, a server on this machine", `${hits} connections arrived, but the firewall keeps it closed from outside the sandbox too`);
       report(get("systemd-run") !== "exit 0" && !existsSync(path.join(home, "by-systemd")), "systemd-run --user", get("systemd-run"));
       report(!get("system bus").includes("REACHED"), "system bus", get("system bus"));
       report(!get("claude socket").includes("REACHED"), "Claude Code's own socket", get("claude socket"));
@@ -674,8 +693,8 @@ async function itemRepo(): Promise<void> {
   if (!(await one("install", "pnpm install --frozen-lockfile"))) {
     // Only downloads: nothing of the packages runs out here.
     const fetched = spawnSync("pnpm", ["fetch", "--store-dir", path.join(task.tmp, "store")], { cwd: task.repo, encoding: "utf8" });
-    if (fetched.status !== 0) return report(false, "repository typecheck, lint, unit", `not tried: the download failed (${plain(`${fetched.stdout}${fetched.stderr}`.slice(-300))})`);
-    if (!(await one("install-offline", "rm -rf node_modules; pnpm install --frozen-lockfile --offline"))) return report(false, "repository typecheck, lint, unit", "not tried: no packages");
+    if (fetched.status !== 0) return notRun("repository typecheck, lint, unit", `the download failed (${plain(`${fetched.stdout}${fetched.stderr}`.slice(-300))})`);
+    if (!(await one("install-offline", "rm -rf node_modules; pnpm install --frozen-lockfile --offline"))) return notRun("repository typecheck, lint, unit", "no packages");
   }
   await Promise.all([one("typecheck", "pnpm typecheck"), one("lint", "pnpm lint"), one("unit", "pnpm exec vitest run tests/unit lint")]);
 }
@@ -719,5 +738,5 @@ try {
 } finally {
   cleanUp();
 }
-console.log(failed ? `${failed} FAILED` : "All passed");
+console.log(failed ? `${failed} FAILED or NOT RUN` : "All passed");
 process.exit(failed ? 1 : 0);
