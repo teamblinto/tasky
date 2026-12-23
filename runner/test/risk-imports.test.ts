@@ -19,10 +19,12 @@ function files(dir: string): string[] {
 function target(from: string, spec: string): string | undefined {
   const base = spec.startsWith("@/") ? spec.slice(2) : spec.startsWith(".") ? path.posix.join(path.posix.dirname(from), spec) : undefined;
   if (base === undefined) return undefined;
-  return ["", ".ts", ".tsx", "/index.ts", "/index.tsx"].map((end) => base + end).find((file) => {
+  const found = ["", ".ts", ".tsx", "/index.ts", "/index.tsx"].map((end) => base + end).find((file) => {
     const full = path.join(root, file);
     return existsSync(full) && statSync(full).isFile();
   });
+  if (!found) throw new Error(`${from} imports ${spec}, which names no file`);
+  return found;
 }
 
 /** Every file the roots load, with the way there. `import type` loads nothing. */
@@ -39,9 +41,20 @@ function reached(roots: string[], dynamic: boolean): Map<string, string> {
 }
 
 const ordinaryIn = (dir: string, seen: Map<string, string>) => [...seen].filter(([file]) => file.startsWith(`${dir}/`) && isOrdinary(file)).map(([, way]) => way);
-const server = () => [...["server", "db", "scripts", "runner"].flatMap(files), "server.ts", "proxy.ts"];
+// Every root but app/: server code, and what builds and checks it. Test files
+// ship nowhere and quote imports as text; lint/fixtures/ is wrong on purpose.
+const server = () => [...["server", "db", "scripts", "runner", "lint"].flatMap(files), ...readdirSync(root).filter((file) => /\.(?:ts|mjs)$/.test(file))].filter((file) => !file.endsWith(".test.ts") && !file.startsWith("lint/fixtures/"));
 
 describe("the import tests", () => {
+  it("fails on a local import that names no file", () => {
+    expect(() => target("lib/store.ts", "../lib/live.js")).toThrow("lib/store.ts");
+  });
+
+  it("starts from the root's files and lint/ too", () => {
+    expect(server()).toEqual(expect.arrayContaining(["server.ts", "proxy.ts", "next.config.ts", "eslint.config.mjs"]));
+    expect(server().some((file) => file.startsWith("lint/"))).toBe(true);
+  });
+
   it("no ordinary lib/ file is reached from server/, db/, scripts/, runner/ or app/", () => {
     expect(ordinaryIn("lib", reached(server(), true))).toEqual([]);
     expect(ordinaryIn("lib", reached(files("app"), false))).toEqual([]);

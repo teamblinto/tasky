@@ -72,7 +72,13 @@ describe("content rules", () => {
     ['"use server";', '"use server"'],
     ["'use server'", '"use server"'],
     ["const k = process.env.KEY;", "process.env"],
-    ["el.innerHTML = html;", "innerHTML"],
+    ["el.innerHTML = html;", "raw HTML"],
+    ["el.outerHTML = html;", "raw HTML"],
+    ['el.insertAdjacentHTML("beforeend", html);', "raw HTML"],
+    ["el.setHTMLUnsafe(html);", "raw HTML"],
+    ["<iframe srcDoc={html} />", "raw HTML"],
+    ['import x from "./a" with\n{ turbopackLoader: "l" };', "import attributes"],
+    ['import x from "./a" with /* c */ { type: "json" };', "import attributes"],
     ["<div dangerouslySetInnerHTML={{ __html: a }} />", "dangerouslySetInnerHTML"],
     ['import data from "./a.json" with { type: "json" };', "import attributes"],
     ['await import("./a.json", { with: { type: "json" } });', "import attributes"],
@@ -82,7 +88,7 @@ describe("content rules", () => {
 
   it("what was there may stay, and a changed line counts as new", () => {
     expect(changed("ui/a.ts", "el.innerHTML = a;\n", "el.innerHTML = a;\nconst b = 1;\n")).toEqual([]);
-    expect(changed("ui/a.ts", "el.innerHTML = a;\n", "el.innerHTML = b;\n")).toEqual(one("ui/a.ts", "new innerHTML"));
+    expect(changed("ui/a.ts", "el.innerHTML = a;\n", "el.innerHTML = b;\n")).toEqual(one("ui/a.ts", "new raw HTML"));
   });
 
   it.each([
@@ -91,6 +97,10 @@ describe("content rules", () => {
     'const a = await import("@/server/a");', 'const a = require("../server/a");', "const a = await import(name);", "await import(`../server/${n}`);",
     'import fs from "node:fs";', 'import cp from "child_process";', 'import a from "/etc/a";', 'import a from "data:text/javascript,1";',
     'import a from "#server";', 'import { type A } from "@/server/a";', '/* why */ import a from "@/server/a";',
+    'const o = { ...require("../server/a") };', 'const o = [...(await import("@/server/a"))];', 'const o = { ...import("@/server/a") };',
+    'import { "a" as b } from "@/server/a";', 'export { a as "b c" } from "@/server/a";', 'export * as "n" from "@/server/a";',
+    'import a from "@/ui/\\x2e\\x2e/server/a";', 'import a from "react/../../server/a";', 'import a from "react/./a";',
+    '// import a from "@/server/a";', 'const b = 1; /* import "*/ import a from "@/server/a";',
   ])("a new import of anything but packages, ui/ and lib/: %s", (line) => {
     expect(changed("ui/a.ts", "const a = 1;\n", `const a = 1;\n${line}\n`)).toEqual(one("ui/a.ts", "new import from outside ui/, lib/ and packages"));
   });
@@ -98,8 +108,31 @@ describe("content rules", () => {
   it.each([
     'import { useState } from "react";', 'import a from "@tiptap/core";', 'import a from "./b.ts";', 'import a from "../lib/dates.ts";',
     'import a from "@/ui/a";', 'import type { S } from "@/server/snapshot";', 'export type { S } from "../server/snapshot.ts";',
-    'const a = await import("@/lib/a");', '// import a from "@/server/a";',
+    'const a = await import("@/lib/a");', 'import { "a b" as c } from "react";',
   ])("allowed: %s", (line) => expect(changed("ui/a.ts", "const a = 1;\n", `const a = 1;\n${line}\n`)).toEqual([]));
+
+  it("a comment closed on a `//` line hides nothing", () => {
+    const after = '/* a */ /*\n// */ "use server";\nimport { Pool } from "pg";\nimport a from "@/server/a";\n';
+    expect(added("ui/a.ts", after).map((r) => r.reason)).toEqual(['new "use server"', "new import from outside ui/, lib/ and packages"]);
+    expect(changed("ui/a.ts", "const a = 1;\n", 'const t = `\n/*`;\nimport a from "@/server/a";\n// */\n')).toHaveLength(1);
+    expect(changed("tests/unit/a.test.ts", 'it("a", f);\n', '/* a */ /*\n// */ it.skip("a", f);\n')).toContainEqual({ file: "tests/unit/a.test.ts", reason: "a test is skipped or singled out" });
+  });
+
+  it("many comments inside an import are read fast", { timeout: 60_000 }, () => {
+    const source = `import ${"/*a*/".repeat(26)} x\n`;
+    const started = performance.now();
+    added("ui/a.ts", source);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
+  it("zeros stand only for the side that isn't there", () => {
+    const zero = "0".repeat(40);
+    const one_ = "1".repeat(40);
+    for (const [status, from, to] of [["M", one_, zero], ["M", zero, one_], ["A", one_, one_], ["A", zero, zero], ["D", one_, one_], ["D", zero, zero], ["T", one_, zero]]) {
+      const raw = `:100644 100644 ${from} ${to} ${status}\0ui/a.ts\0`;
+      expect(riskyReasons(raw, () => Buffer.from("x"))).toEqual(one("ui/a.ts", "the diff can't be read"));
+    }
+  });
 
   it("a type import turned into a real one is new", () => {
     expect(changed("lib/selectors/a.ts", 'import type { S } from "../../server/a.ts";\n', 'import { S } from "../../server/a.ts";\n')).toHaveLength(1);
@@ -133,7 +166,7 @@ describe("content rules", () => {
       expect(riskyReasons(raw, () => Buffer.from(""))).toEqual(unread);
     }
     expect(riskyReasons(`:000000 100644 ${zero} ${"1".repeat(40)} A\0ui/a.ts\0`, () => undefined)).toEqual([{ file: "ui/a.ts", reason: "the diff can't be read" }]);
-    expect(riskyReasons("", () => undefined)).toEqual([]);
+    expect(riskyReasons("", () => undefined)).toEqual(unread);
   });
 
   it("reads what git really prints", () => {

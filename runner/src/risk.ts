@@ -24,30 +24,39 @@ const ORDINARY = [
 export const isOrdinary = (file: string): boolean => ORDINARY.some((pattern) => pattern.test(file));
 
 // Comments may stand anywhere inside an import.
-const GAP = String.raw`(?:\s|/\*[\s\S]*?\*/|//[^\n]*\n)*`;
-const CLAUSE = String.raw`(?:/\*[\s\S]*?\*/|//[^\n]*\n|[^;'"\x60()=/])*?`;
+// A block comment ends at its first `*/`; a lazy `*?` here backtracks exponentially.
+const BLOCK = String.raw`/\*(?:(?!\*/)[\s\S])*\*/`;
+const GAP = String.raw`(?:\s|${BLOCK}|//[^\n]*\n)*`;
+// Also a quoted export name: `"a b" as c`, `as "a b"`.
+const QUOTED = String.raw`(?:"[^"\n]*"|'[^'\n]*')(?=${GAP}(?:(?:as|from)(?![\w$])|[,}]))`;
+const CLAUSE = String.raw`(?:${BLOCK}|//[^\n]*\n|${QUOTED}|[^;'"\x60()=/])*?`;
+/** `import` or `require`, also spread. */
+const CALLEE = String.raw`(?:(?<![\w$.])|(?<=\.\.\.))`;
+// Each pattern looks ahead, so a match that begins in a comment can't swallow a real one.
 const STATIC = new RegExp(
-  String.raw`(?<![\w$.])(?:import|export)(?!${GAP}type(?:\s*[{*]|\s+(?!from\b)[\w$]))(?:${CLAUSE}(?<![\w$])from(?![\w$]))?${GAP}(["'])([^"'\n]*)\1`,
+  String.raw`${CALLEE}(?=(?:import|export)(?!${GAP}type(?:\s*[{*]|\s+(?!from\b)[\w$]))(?:${CLAUSE}(?<![\w$])from(?![\w$]))?${GAP}(["'])([^"'\n]*)\1)`,
   "g",
 );
-const CALL = new RegExp(String.raw`(?<![\w$.])(?:import|require)${GAP}\(${GAP}(?:(["'])([^"'\n]*)\1(?=${GAP}[),]))?`, "g");
+const CALL = new RegExp(String.raw`${CALLEE}(?=(?:import|require)${GAP}\(${GAP}(?:(["'])([^"'\n]*)\1(?=${GAP}[),]))?)`, "g");
+const ATTRIBUTES = new RegExp(String.raw`(?<![\w$])with(?![\w$])${GAP}(?::${GAP})?\{[^}]*\}?`, "g");
 
-/** Lines that are only a comment. */
+/** Without the lines that are only a comment. For counting tests; the other rules read everything. */
 const code = (source: string) => source.replace(/^[ \t]*\/\/.*$|^[ \t]*\/\*[\s\S]*?\*\//gm, "");
 
 /** What a source loads; `import type` loads nothing. No `spec`: a call that doesn't name it as plain text. */
 export function imports(source: string): { spec: string | undefined; dynamic: boolean; line: string }[] {
-  const text = code(source);
   const found = (pattern: RegExp, dynamic: boolean) =>
-    [...text.matchAll(pattern)].map((match) => ({ spec: match[2], dynamic, line: text.slice(match.index).split("\n", 1)[0]!.trim() }));
+    [...source.matchAll(pattern)].map((match) => ({ spec: match[2], dynamic, line: source.slice(match.index).split("\n", 1)[0]!.trim() }));
   return [...found(STATIC, false), ...found(CALL, true)];
 }
 
 /** A package, ui/ or lib/. Node's own modules are none of these. */
 function allowed(file: string, spec: string): boolean {
   const local = spec.startsWith("@/") ? spec.slice(2) : spec.startsWith(".") ? path.posix.join(path.posix.dirname(file), spec) : undefined;
+  // An escape can spell `..`; so can a path inside a package.
+  if (spec.includes("\\")) return false;
   if (local !== undefined) return /^(?:ui|lib)\//.test(path.posix.normalize(local));
-  return !/^[/#]|:/.test(spec) && !isBuiltin(spec);
+  return !/^[/#]|:|(?:^|\/)\.\.?(?:\/|$)/.test(spec) && !isBuiltin(spec);
 }
 
 /** What `after` has more often than `before`. */
@@ -61,15 +70,14 @@ function more(before: string[], after: string[]): boolean {
   });
 }
 
-const lines = (source: string, pattern: RegExp) => code(source).split("\n").map((line) => line.trim()).filter((line) => pattern.test(line));
+const lines = (source: string, pattern: RegExp) => source.split("\n").map((line) => line.trim()).filter((line) => pattern.test(line));
 const tests = (source: string) => code(source).match(/(?<![\w$.])(?:it|test)(?:\.(?:each|for|only|skip|concurrent|sequential|serial|fails))?\s*[(`]/g)?.length ?? 0;
 
 const NEW_IN_CODE: [RegExp, string][] = [
   [/["']use server["']/, '"use server"'],
   [/\bprocess\.env\b/, "process.env"],
-  [/\binnerHTML\b/, "innerHTML"],
+  [/\b(?:innerHTML|outerHTML|insertAdjacentHTML|setHTMLUnsafe|srcDoc)\b/, "raw HTML"],
   [/\bdangerouslySetInnerHTML\b/, "dangerouslySetInnerHTML"],
-  [/\bwith\s*:?\s*\{/, "import attributes"],
 ];
 
 function content(file: string, before: string, after: string): string[] {
@@ -81,6 +89,8 @@ function content(file: string, before: string, after: string): string[] {
   }
   if (/^(?:ui|lib)\//.test(file)) {
     for (const [pattern, what] of NEW_IN_CODE) if (more(lines(before, pattern), lines(after, pattern))) reasons.push(`new ${what}`);
+    const attributes = (source: string) => source.match(ATTRIBUTES) ?? [];
+    if (more(attributes(before), attributes(after))) reasons.push("new import attributes");
     const outside = (source: string) => imports(source).filter((i) => i.spec === undefined || !allowed(file, i.spec)).map((i) => i.spec ?? i.line);
     if (more(outside(before), outside(after))) reasons.push("new import from outside ui/, lib/ and packages");
   }
@@ -92,9 +102,11 @@ const UNREADABLE = "the diff can't be read";
 const ENTRY = /:(\d{6}) (\d{6}) ([0-9a-f]{40}) ([0-9a-f]{40}) ([AMDT])\0([^\0]+)\0/y;
 const utf8 = new TextDecoder("utf-8", { fatal: true });
 
+const zero = (sha: string) => /^0+$/.test(sha);
+
 /** A blob's text, or why there is none. */
 function text(sha: string, read: (sha: string) => Buffer | undefined): { text: string } | { reason: string } {
-  if (/^0+$/.test(sha)) return { text: "" };
+  if (zero(sha)) return { text: "" };
   try {
     const blob = read(sha);
     if (!blob) return { reason: UNREADABLE };
@@ -109,9 +121,10 @@ function text(sha: string, read: (sha: string) => Buffer | undefined): { text: s
  * Why a change needs a person, by file; empty when it may merge by itself.
  * `raw` is the output of `git diff --raw -z --no-renames --no-abbrev <base>...<head>`,
  * `read` gives a blob's bytes (`git cat-file blob <sha>`). The caller checks
- * that git succeeded: empty output means an empty diff.
+ * that git succeeded. Empty output is refused: an empty change has nothing to merge.
  */
 export function riskyReasons(raw: string, read: (sha: string) => Buffer | undefined): Risk[] {
+  if (!raw) return [{ file: "", reason: UNREADABLE }];
   const risks: Risk[] = [];
   ENTRY.lastIndex = 0;
   const entries: RegExpExecArray[] = [];
@@ -123,7 +136,9 @@ export function riskyReasons(raw: string, read: (sha: string) => Buffer | undefi
   for (const entry of entries) {
     const [, from, to, oldSha, newSha, status, file] = entry as unknown as [string, string, string, string, string, string, string];
     const risk = (reason: string) => risks.push({ file, reason });
-    if (!isOrdinary(file)) risk("not on the list of ordinary files");
+    // Zeros stand for the side that isn't there, and only for it.
+    if (zero(oldSha) !== (status === "A") || zero(newSha) !== (status === "D")) risk(UNREADABLE);
+    else if (!isOrdinary(file)) risk("not on the list of ordinary files");
     else if ((status !== "A" && from !== "100644") || (status !== "D" && to !== "100644")) risk("a symlink, a submodule or a changed file mode");
     else if (status === "D") {
       if (file.startsWith("tests/")) risk("a test is removed or renamed");
