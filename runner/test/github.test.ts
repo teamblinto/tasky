@@ -304,6 +304,7 @@ describe("the calls", () => {
   it.each([
     ["pulls of a branch", (g: GitHub) => g.pulls(REPO, "tasky/a-1"), "GET", `/pulls?head=acme%3Atasky%2Fa-1&base=main&state=all&per_page=100`],
     ["review comments", (g: GitHub) => g.reviewComments(REPO, 3), "GET", "/pulls/3/comments?per_page=100"],
+    ["comments", (g: GitHub) => g.comments(REPO, 3), "GET", "/issues/3/comments?per_page=100"],
     ["workflow runs of a commit", (g: GitHub) => g.workflowRuns(REPO, { head_sha: "abc" }), "GET", "/actions/runs?head_sha=abc&per_page=100"],
     ["jobs", (g: GitHub) => g.jobs(REPO, 4), "GET", "/actions/runs/4/jobs?filter=latest&per_page=100"],
     ["failed jobs again", (g: GitHub) => g.rerunFailedJobs(REPO, 4), "POST", "/actions/runs/4/rerun-failed-jobs"],

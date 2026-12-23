@@ -338,6 +338,22 @@ export function taskFolders({ home = homedir(), log = () => {} }: { home?: strin
     .map(({ id }) => id);
 }
 
+/**
+ * Deletes the packages in a task's repo/ and the store they came from: a gigabyte
+ * that the next install makes again. Only while no run of the task is at work.
+ */
+export async function removePackages(taskId: string, { home = homedir(), log = () => {} }: { home?: string; log?: Log } = {}): Promise<void> {
+  if (!isValidId(taskId)) return;
+  const real = realpathSync(home);
+  for (const steps of taskParents(real)) {
+    await within(log, real, [...steps, taskId, "tmp"], (tmp) => rm(tmp.at("store"), { recursive: true, force: true }));
+    await within(log, real, [...steps, taskId, REPO_FOLDER], async (repo) => {
+      // find follows no link, and rm deletes a link, never what it leads to.
+      await exec("find", [`/proc/${process.pid}/fd/${repo.fd}/`, "-name", "node_modules", "-prune", "-exec", "rm", "-rf", "{}", "+"]);
+    });
+  }
+}
+
 /** Moves a folder out of the way, in the one it is in. False if there is none by that name. */
 function setAside(folder: Folder, name: string): boolean {
   if (!lstatSync(folder.at(name), { throwIfNoEntry: false })?.isDirectory()) return false;

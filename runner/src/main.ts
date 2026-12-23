@@ -10,6 +10,7 @@ import { createMeter, type Meter, type readLogin } from "./limits.ts";
 import { createRedactor } from "./redact.ts";
 import { createRuns, type RunDeps } from "./run.ts";
 import { checkSystemd, RUNS_SLICE, stopLeftovers, withoutScope } from "./scope.ts";
+import { createShips } from "./ship.ts";
 import { createSpool } from "./spool.ts";
 import { BadToken, createTasky, sleep, TaskyError, type Tasky } from "./tasky.ts";
 import { removeFolders, taskFolders } from "./workspace.ts";
@@ -143,10 +144,13 @@ export async function start(config: Config, o: { stop: AbortSignal; log: (line: 
 
   const meter = createMeter({ log, readLogin: o.readLogin });
   const redactor = createRedactor({ token: config.token, secrets: config.github && [config.github.keyPem], log });
+  const github = config.github && createGitHub({ settings: config.github, redactor });
+  // Beside the spool: a trial has its own.
+  const ships = github && createShips({ dir: path.dirname(spool), home, github, tasky, redactor, isRunning: (taskId) => runs.isRunning(taskId), log });
   const runs = createRuns({
     meter,
     redactor,
-    repository: config.github && { github: createGitHub({ settings: config.github, redactor }), repos: config.github.repos },
+    repository: config.github && github && { github, repos: config.github.repos },
     webDomains: config.webDomains,
     limits: { memoryMax: config.runMemoryMax, slice },
     spool: createSpool({ dir: spool, log }),
@@ -157,18 +161,19 @@ export async function start(config: Config, o: { stop: AbortSignal; log: (line: 
   log(`runner ${pkg.version} started, up to ${config.maxRuns} runs`);
   // Before the first claim, which could bring one of these runs again.
   const recovered = runs.recover(tasky, stop);
+  const following = ships?.follow(stop);
   await serve({
     tasky: { ...tasky, claim: (body, signal) => tasky.claim(body, signal).then(answered) },
     maxRuns: config.maxRuns,
     repos: config.github?.repos,
-    execute: runs.execute,
-    folders: { list: () => taskFolders({ home, log }), remove: (ids) => removeFolders(ids, { home, isRunning: runs.isRunning, log }) },
+    execute: (job, ...rest) => runs.execute(job, ...rest).finally(() => ships?.over(job)),
+    folders: { list: () => taskFolders({ home, log }), remove: (ids) => removeFolders(ids, { home, isRunning: (id) => runs.isRunning(id) || ships?.any()?.taskId === id, log }) },
     unheard: runs.unheard,
     meter,
     stop,
     log,
   });
-  await recovered;
+  await Promise.all([recovered, following]);
 }
 
 async function main(): Promise<void> {

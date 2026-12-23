@@ -7,7 +7,6 @@
 // - remove secrets from a text before it gets here, and from a log that comes back;
 // - know that a write (create, merge, comment, rerun) which failed as `passing`
 //   with status 0, 2xx or 5xx may have happened. Look before doing it again;
-//   there is no call to list comments, so save that one was sent;
 // - after a merge refused with 405 or 409, start over: `main` or the head moved.
 import { createPrivateKey, sign } from "node:crypto";
 import type { GitHubSettings } from "./config.ts";
@@ -91,6 +90,8 @@ export type Pull = {
   /** Not in lists; `merged_at` is. */
   merged?: boolean;
   merged_at: string | null;
+  /** Not in lists. */
+  merged_by?: User | null;
   merge_commit_sha: string | null;
 };
 export type Review = { id: number; user: User | null; state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | "PENDING"; body: string; commit_id: string; submitted_at?: string };
@@ -110,7 +111,7 @@ export type WorkflowRun = {
   created_at: string;
   run_started_at: string;
 };
-export type Job = { id: number; name: string; status: string; conclusion: string | null; started_at: string | null; completed_at: string | null };
+export type Job = { id: number; name: string; status: string; conclusion: string | null; started_at: string | null; completed_at: string | null; /** Empty for a job that never began. */ steps?: unknown[] };
 export type Rule = { type: string; parameters?: Record<string, unknown> };
 export type Environment = { deployment_branch_policy: { protected_branches: boolean; custom_branch_policies: boolean } | null };
 export type BranchPolicy = { name: string; type?: "branch" | "tag" };
@@ -300,6 +301,8 @@ export function createGitHub(o: {
         method: "POST",
         body: { body: `${to.approvers ? `${settings.approvers.map((a) => `@${a.login}`).join(" ")}\n\n` : ""}${cleanText(text)}` },
       }),
+    /** Not those on lines or in reviews. */
+    comments: (repo: string, number: number) => list<{ id: number; user: User | null; body: string }>(repo, "comments", `/issues/${number}/comments`),
     reviews: (repo: string, number: number) => list<Review>(repo, "reviews", `/pulls/${number}/reviews`),
     /** The comments on lines. */
     reviewComments: (repo: string, number: number) => list<ReviewComment>(repo, "review comments", `/pulls/${number}/comments`),
