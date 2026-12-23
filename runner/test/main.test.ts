@@ -231,7 +231,8 @@ describe("the program", { timeout: 30_000 }, () => {
   // Never the home of whoever runs the tests: the runner reads its login there and deletes folders.
   let home: string;
   beforeEach(() => void (home = mkdtempSync(path.join(tmpdir(), "tasky-main-"))));
-  afterEach(() => rmSync(home, { recursive: true, force: true }));
+  // Tried again: what the program started may write there for a moment after its end.
+  afterEach(() => rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 
   function program(env: Record<string, string>, args: string[] = []) {
     const child = spawn(process.execPath, [...args, path.join(import.meta.dirname, "../src/main.ts")], { env: { PATH: process.env.PATH, HOME: home, XDG_RUNTIME_DIR: "/no/such/folder", RUNNER_ALLOW_NO_SCOPE: "1", ...env } });
