@@ -6,11 +6,14 @@
 // values. Places are keyed by id (R4); names are for display only.
 import type { MouseEvent, KeyboardEvent, ChangeEvent } from "react";
 import { createId } from "@/lib/ids";
-import { nameTaken, placeMutation, type PlaceArgs, type PlaceMutationName } from "@/lib/places";
+import { nameTaken, PLACE_APPLY, placeMutation, type PlaceArgs, type PlaceMutationName } from "@/lib/places";
 import type { ShellRoute } from "@/lib/routes";
 import type { Mutation } from "@/lib/store";
 import { projectView, workflowAccess } from "@/lib/selectors/tasks";
+import { statusPlaces } from "@/lib/taskMutations";
+import { projectStatuses } from "@/lib/tasks";
 import type { Snapshot } from "@/server/snapshot";
+import { isActiveRun } from "@/ui/runs/runValues";
 import type { ViewId } from "@/ui/tasks/ViewSwitch";
 import type { UiState } from "@/ui/shell/viewModel";
 import { loadWorkflow, openStatusEditor, statusEditorValues } from "./statusEditorValues";
@@ -35,6 +38,8 @@ export type PlaceActs = {
   anchor: HTMLElement | null;
   setAnchor: (el: HTMLElement) => void;
   workspaceSlug: string;
+  /** Asks before `go`, a move that cancels Claude's work (ui/runs/MoveConfirm.tsx). */
+  confirmMove: (go: () => void) => void;
 };
 
 type Ev = { stopPropagation?: () => void; preventDefault?: () => void } | undefined;
@@ -82,6 +87,15 @@ export function placeValues(s: Snapshot, ui: UiState, act: PlaceActs) {
   const ren = ui.spRen; // Fc
   const closed = ui.closed;
   const favKey = (type: "folder" | "project", id: string) => s.favorites.some((f) => f.targetType === type && f.targetId === id);
+
+  const fits = (x: Snapshot, t: Snapshot["tasks"][string]) =>
+    x.projects.some((p) => p.id === t.projectId) && projectStatuses(statusPlaces(x), t.projectId).some((o) => o.id === t.status);
+  /**
+   * Whether `next`, the snapshot after a move or delete, drops or resets a task
+   * Claude is working on (server/places.ts). One that doesn't fit `s` either is
+   * left from an earlier change, which already cancelled its run.
+   */
+  const cancelsWork = (next: Snapshot) => Object.values(s.tasks).some((t) => isActiveRun(t.run) && fits(s, t) && !fits(next, t));
 
   // ---- Inline rename (xN / iz, TMB:10749-10816) ------------------------
   const saveRename = () => {
@@ -318,13 +332,18 @@ export function placeValues(s: Snapshot, ui: UiState, act: PlaceActs) {
         e?.stopPropagation?.();
         close();
         if (on || limited) return;
-        if (isFd) {
-          run("folder.move", { id: wt.pn!, spaceId: sid });
-          act.setUi({ closed: { ...act.getUi().closed, [sid]: false } });
-        } else if (pj) {
-          run("project.move", { id: pj.id, spaceId: sid, folderId: fid });
-          act.setUi({ closed: { ...act.getUi().closed, [sid]: false, ...(fid ? { [fid]: false } : {}) } });
-        }
+        const move = () => {
+          if (isFd) {
+            run("folder.move", { id: wt.pn!, spaceId: sid });
+            act.setUi({ closed: { ...act.getUi().closed, [sid]: false } });
+          } else if (pj) {
+            run("project.move", { id: pj.id, spaceId: sid, folderId: fid });
+            act.setUi({ closed: { ...act.getUi().closed, [sid]: false, ...(fid ? { [fid]: false } : {}) } });
+          }
+        };
+        const next = isFd ? PLACE_APPLY["folder.move"](s, { id: wt.pn!, spaceId: sid }) : PLACE_APPLY["project.move"](s, { id: pj?.id ?? "", spaceId: sid, folderId: fid });
+        if (cancelsWork(next)) act.confirmMove(move);
+        else move();
       },
     });
     let delNote = isFd
@@ -343,6 +362,11 @@ export function placeValues(s: Snapshot, ui: UiState, act: PlaceActs) {
       const count = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
       const parts = [...(isSp ? [count(inPlace.length, "project")] : []), ...(tasks ? [count(tasks, "task")] : []), count(notes, "note")];
       delNote = `${parts.slice(0, -1).join(", ")}${parts.length > 1 ? " and " : ""}${parts.at(-1)}${isSp ? "" : " in this project"} will be deleted too.`;
+    }
+    if (wt.confirm) {
+      const id = wt.pn ?? "";
+      const next = isSp ? PLACE_APPLY["space.delete"](s, { id: wt.sid }) : isFd ? PLACE_APPLY["folder.delete"](s, { id }) : PLACE_APPLY["project.delete"](s, { id });
+      if (cancelsWork(next)) delNote += " Claude is working on tasks here. That work will be cancelled.";
     }
     return {
       ...base,

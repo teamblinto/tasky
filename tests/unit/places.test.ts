@@ -1,9 +1,12 @@
 // lib/places.ts: each place mutation's schema refuses bad input, and each
 // optimistic apply matches what the server does (tests/db/places.test.ts
 // checks the server side against Postgres).
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { PLACE_APPLY, PLACE_SCHEMAS, nameTaken, reorderIds } from "@/lib/places";
+import { DEFAULT_STATUSES } from "@/lib/tasks";
 import type { Snapshot } from "@/server/snapshot";
+import { placeValues, type SpMenu } from "@/ui/places/placeValues";
+import type { UiState } from "@/ui/shell/viewModel";
 
 const base = {
   people: [
@@ -91,5 +94,89 @@ describe("optimistic applies", () => {
   it("nameTaken is case-insensitive and skips the row being renamed", () => {
     expect(nameTaken(base.projects, " a ")).toBe(true);
     expect(nameTaken(base.projects, "a", "p1")).toBe(false);
+  });
+});
+
+describe("place menu: Claude's work", () => {
+  const SAID = "Claude is working on tasks here. That work will be cancelled.";
+  const extra = { id: "x", name: "Extra", color: "#9CA3AF", group: "active" };
+  // p1 is in folder f1, which has its own list with "x" (or space s1 has it); p2 is beside it.
+  function menu(m: Omit<SpMenu, "type">, { projectId = "p1", status = "x", state = "running", onSpace = false } = {}) {
+    const s = {
+      ...base,
+      me: { id: "o" },
+      membership: { role: "owner" },
+      workspace: { statuses: null },
+      spaces: base.spaces.map((x) => ({ ...x, statuses: onSpace && x.id === "s1" ? [...DEFAULT_STATUSES, extra] : null })),
+      folders: [{ ...base.folders[0], statuses: onSpace ? null : [...DEFAULT_STATUSES, extra] }],
+      projects: base.projects.map((p) => ({ ...p, statuses: null, workflow: null })),
+      tasks: { t: { id: "t", projectId, status, run: { state } } },
+      wsSettings: { statusTemplates: [] },
+    } as unknown as Snapshot;
+    const ui = { menu: { type: "spmenu", ...m }, closed: {}, projectTabs: {}, mtView: {}, sed: null } as unknown as UiState;
+    const mutate = vi.fn();
+    const confirmMove = vi.fn();
+    const act = { getUi: () => ui, setUi: () => {}, mutate, confirmMove, open: () => {}, anchor: null, setAnchor: () => {}, workspaceSlug: "w" };
+    const spm = placeValues(s, ui, act).spm as { delNote: string; moveGroups: { id: string; projects: { name: string; pick: () => void }[] }[] };
+    return { spm, mutate, confirmMove };
+  }
+  const sp = { k: "sp", sid: "s1", pn: null, confirm: true } as const;
+  const fd = { k: "fd", sid: "s1", pn: "f1", confirm: true } as const;
+  const pj = { k: "pj", sid: "s1", pn: "p1", confirm: true } as const;
+
+  it("the delete confirm says so only when the delete cancels an active run", () => {
+    for (const m of [sp, fd, pj]) expect(menu(m).spm.delNote.endsWith(` ${SAID}`)).toBe(true);
+    expect(menu(pj, { state: "awaiting_approval" }).spm.delNote).toContain(SAID);
+    for (const m of [sp, fd, pj]) expect(menu(m, { state: "succeeded" }).spm.delNote).not.toContain("Claude");
+    // Another space's or project's run; a deleted folder keeps a status the space has too.
+    expect(menu(sp, { projectId: "p4", status: "progress" }).spm.delNote).not.toContain("Claude");
+    expect(menu(pj, { projectId: "p2", status: "progress" }).spm.delNote).not.toContain("Claude");
+    expect(menu(fd, { status: "progress" }).spm.delNote).not.toContain("Claude");
+  });
+
+  it("a move that resets a status with an active run asks first", () => {
+    const cases = [
+      [{ k: "pj", sid: "s1", pn: "p1" }, "s2"],
+      [{ k: "fd", sid: "s1", pn: "f1" }, "spaces"],
+    ] as const;
+    for (const [m, group] of cases) {
+      // A folder keeps its list wherever it goes, so only a project leaving it loses "x".
+      const asks = m.k === "pj";
+      const { spm, mutate, confirmMove } = menu(m);
+      const rows = spm.moveGroups.find((g) => g.id === group)!.projects;
+      rows.find((r) => r.name === (asks ? "No folder" : "Two"))!.pick();
+      expect(confirmMove.mock.calls.length).toBe(asks ? 1 : 0);
+      expect(mutate.mock.calls.length).toBe(asks ? 0 : 1);
+      if (asks) {
+        confirmMove.mock.calls[0][0]();
+        expect(mutate.mock.calls[0][0].name).toBe("project.move");
+      }
+    }
+  });
+
+  it("a folder move away from the space whose list it uses asks first", () => {
+    const { spm, mutate, confirmMove } = menu({ k: "fd", sid: "s1", pn: "f1" }, { onSpace: true });
+    spm.moveGroups.find((g) => g.id === "spaces")!.projects.find((r) => r.name === "Two")!.pick();
+    expect(mutate).not.toHaveBeenCalled();
+    confirmMove.mock.calls[0][0]();
+    expect(mutate.mock.calls[0][0].name).toBe("folder.move");
+  });
+
+  // Our own earlier delete or move leaves such a task in the client.
+  it.each([{ projectId: "gone" }, { status: "gone" }])("a task that fitted nowhere before (%o) doesn't count", (opts) => {
+    for (const m of [sp, fd, pj]) expect(menu(m, opts).spm.delNote).not.toContain("Claude");
+    const { spm, mutate, confirmMove } = menu({ k: "pj", sid: "s1", pn: "p1" }, opts);
+    spm.moveGroups.find((g) => g.id === "s2")!.projects[0].pick();
+    expect(confirmMove).not.toHaveBeenCalled();
+    expect(mutate).toHaveBeenCalledOnce();
+  });
+
+  it("a move that keeps the status, or without an active run, just moves", () => {
+    for (const opts of [{ status: "progress" }, { state: "canceled" }]) {
+      const { spm, mutate, confirmMove } = menu({ k: "pj", sid: "s1", pn: "p1" }, opts);
+      spm.moveGroups.find((g) => g.id === "s2")!.projects[0].pick();
+      expect(confirmMove).not.toHaveBeenCalled();
+      expect(mutate).toHaveBeenCalledOnce();
+    }
   });
 });
