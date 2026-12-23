@@ -7,8 +7,10 @@ import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { pmDaysOf } from "../lib/estimates.ts";
 import type { RunState } from "../lib/runner.ts";
+import type { RunOutcome, TaskRepo } from "../lib/workflow.ts";
 import { MAX_TASK_ACTIVITY, MAX_TASK_RUNS, type DetailFile, type DetailRun, type TaskDetail } from "../lib/taskDetail.ts";
 import { canTask, loadAccessData, type MemberCtx } from "./policy.ts";
+import { isOf } from "./repo.ts";
 
 type Db = Pick<ReturnType<typeof getDb>, "select">;
 
@@ -42,6 +44,7 @@ export async function loadTaskDetail(db: Db = getDb(), ctx: MemberCtx, taskId: s
       pmEstimateDays: schema.tasks.pmEstimateDays,
       createdBy: schema.tasks.createdBy,
       createdAt: schema.tasks.createdAt,
+      repo: schema.tasks.repo,
     })
     .from(schema.tasks)
     .where(and(eq(schema.tasks.id, taskId), eq(schema.tasks.workspaceId, ctx.workspaceId), isNull(schema.tasks.deletedAt)));
@@ -92,11 +95,17 @@ export async function loadTaskDetail(db: Db = getDb(), ctx: MemberCtx, taskId: s
     .orderBy(asc(schema.taskFollowers.createdAt));
 
   const runs = await db
-    .select({ id: schema.aiRuns.id, statusId: schema.aiRuns.statusId, state: schema.aiRuns.state, startedBy: schema.aiRuns.startedBy, createdAt: schema.aiRuns.createdAt })
+    .select({ id: schema.aiRuns.id, statusId: schema.aiRuns.statusId, state: schema.aiRuns.state, startedBy: schema.aiRuns.startedBy, createdAt: schema.aiRuns.createdAt, outcome: sql<RunOutcome | null>`${schema.aiRuns.result}->>'outcome'` })
     .from(schema.aiRuns)
     .where(eq(schema.aiRuns.taskId, t.id))
     .orderBy(desc(schema.aiRuns.createdAt))
     .limit(MAX_TASK_RUNS);
+  // A link only of the project's repository: the task or the address may have changed since.
+  const change = ctx.role === "guest" ? null : (t.repo as TaskRepo | null);
+  const [workflow] = change?.url ? await db.select({ repoUrl: schema.projectWorkflows.repoUrl }).from(schema.projectWorkflows).where(eq(schema.projectWorkflows.projectId, t.projectId)) : [];
+  const repo = change && isOf(change.url, workflow?.repoUrl ?? null)
+    ? { state: change.state, number: change.number!, url: change.url!, reason: change.reason ?? "", reasons: change.state === "waiting" ? (change.reasons ?? []) : [] }
+    : null;
 
   return {
     id: t.id,
@@ -123,6 +132,7 @@ export async function loadTaskDetail(db: Db = getDb(), ctx: MemberCtx, taskId: s
     activity: activity.map((a) => ({ id: a.id, actor: a.actorId ?? "", type: a.type, from: a.from, to: a.to, sub: a.subId ?? "", at: ms(a.at), ...runOf(a) })),
     subFlags: Object.fromEntries(kids.map((k) => [k.id, { desc: !!k.desc, links: !!k.links }])),
     followers: followers.map((f) => f.userId),
-    runs: runs.map((r) => ({ id: r.id, statusId: r.statusId, state: r.state as RunState, startedBy: r.startedBy ?? "", createdAt: ms(r.createdAt) })),
+    runs: runs.map((r) => ({ id: r.id, statusId: r.statusId, state: r.state as RunState, startedBy: r.startedBy ?? "", createdAt: ms(r.createdAt), ...(r.outcome && { outcome: r.outcome }) })),
+    ...(repo && { repo }),
   };
 }
