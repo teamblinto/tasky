@@ -2,7 +2,10 @@
 // ignores).
 import { ESLint } from "eslint";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// The first test loads ESLint, which can take more than the usual 5 s.
+vi.setConfig({ testTimeout: 20_000 });
 
 const root = path.resolve(import.meta.dirname, "..");
 const eslint = new ESLint({ cwd: root, ignore: false });
