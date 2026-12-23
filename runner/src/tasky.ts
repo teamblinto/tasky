@@ -65,6 +65,10 @@ export class TaskyError extends Error {
   }
 }
 
+type Unnumbered<E> = E extends RunEvent ? Omit<E, "seq"> : never;
+/** Without secrets: they are removed before `fitEvent` cuts a text. */
+export type NewEvent = Unnumbered<RunEvent>;
+
 export type Tasky = ReturnType<typeof createTasky>;
 
 type Call = {
@@ -305,7 +309,9 @@ const fitUsage = (usage: UsageReport | undefined) => (usage && isWord(usage.sess
 
 const fitUsed = ({ turns, seconds }: UsedReport): UsedReport => ({ turns: Math.round(turns), seconds: Math.round(seconds) });
 
-function fitEvent(event: RunEvent): RunEvent {
+/** Also for an event that has no number yet. */
+export function fitEvent<E extends NewEvent>(event: E): E;
+export function fitEvent(event: NewEvent): NewEvent {
   if (event.kind === "tool") {
     const { toolId, label, detail, state } = event.payload;
     const id = toolId.replace(/[^\x20-\x7e]/g, "?").slice(0, 200) || "?";
@@ -350,7 +356,8 @@ function batches({ events, ...rest }: EventsBody): EventsBody[] {
   return all;
 }
 
-function fitFinish(body: FinishBody): FinishBody {
+/** Also for the file: only what fits is worth keeping. */
+export function fitFinish(body: FinishBody): FinishBody {
   const ending = { usage: fitUsage(body.usage), sessionId: isWord(body.sessionId, 200) ? body.sessionId : undefined, used: body.used && fitUsed(body.used) };
   switch (body.outcome) {
     case "completed":

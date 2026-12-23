@@ -1,11 +1,14 @@
 // The AI runner: `node src/main.ts`. It checks its settings, tells Tasky how it
 // is and claims runs while it has a place free (src/run.ts carries them out).
+import { homedir } from "node:os";
+import path from "node:path";
 import type { ClaimBody, RunJob } from "../../lib/runner.ts";
 import pkg from "../package.json" with { type: "json" };
 import { loadConfig, type Config } from "./config.ts";
 import { createRedactor } from "./redact.ts";
-import { createRuns } from "./run.ts";
+import { createRuns, type RunDeps } from "./run.ts";
 import { checkSystemd, RUNS_SLICE, stopLeftovers, withoutScope } from "./scope.ts";
+import { createSpool } from "./spool.ts";
 import { BadToken, createTasky, sleep, TaskyError, type Tasky } from "./tasky.ts";
 import { removeFolders, taskFolders } from "./workspace.ts";
 
@@ -21,13 +24,18 @@ export type Folders = { list: () => string[]; remove: (ids: string[]) => Promise
 const BETWEEN_CLAIMS = 2_000;
 const BETWEEN_REPORTS = 10_000;
 const BETWEEN_FOLDERS = 3_600_000;
+/** For so long at most runs that Tasky can't be reached for keep others from being claimed, once it answers again. */
+const MAX_HOLD = 120_000;
 /** The service must be down within 50 s of SIGTERM. */
 const HARD_STOP = 45_000;
 
-export async function serve(o: { tasky: Tasky; maxRuns: number; execute: Execute; folders: Folders; stop: AbortSignal; log: (line: string) => void }): Promise<void> {
-  const { tasky, maxRuns, execute, folders, stop, log } = o;
+/** `unheard`: no new run while it is true (`createRuns`). */
+export async function serve(o: { tasky: Tasky; maxRuns: number; execute: Execute; folders: Folders; unheard?: () => boolean; stop: AbortSignal; log: (line: string) => void }): Promise<void> {
+  const { tasky, maxRuns, execute, folders, unheard = () => false, stop, log } = o;
   const running = new Set<Promise<void>>();
-  const places = () => maxRuns - running.size;
+  /** Since when Tasky answers claims though a run is still unheard. */
+  let heldSince: number | undefined;
+  const places = () => (unheard() && !(heldSince !== undefined && performance.now() - heldSince >= MAX_HOLD) ? 0 : maxRuns - running.size);
   // Only the name of an unknown error: its message may quote what Claude or a task said.
   const why = (error: unknown) => (error instanceof BadToken || error instanceof TaskyError ? error.message : ((error as Error)?.name ?? "Error"));
   let trouble = "";
@@ -35,10 +43,18 @@ export async function serve(o: { tasky: Tasky; maxRuns: number; execute: Execute
 
   while (!stop.aborted) {
     const body: ClaimBody = { version: pkg.version, want: places(), login: { ok: true, endsAt: null }, usage: null };
+    // A claim is tried until it works, and what it asks for may be out of date by then.
+    const quit = new AbortController();
+    const watch = setInterval(() => {
+      if (body.want > 0 && places() === 0) quit.abort();
+    }, 1_000);
+    const onStop = () => quit.abort();
+    stop.addEventListener("abort", onStop);
     const tellsFolders = performance.now() - foldersAt >= BETWEEN_FOLDERS;
     try {
       if (tellsFolders) body.folders = folders.list();
-      const { run, remove } = await tasky.claim(body, stop);
+      const { run, remove } = await tasky.claim(body, quit.signal);
+      heldSince = unheard() ? (heldSince ?? performance.now()) : undefined;
       if (tellsFolders) foldersAt = performance.now();
       if (trouble) log("claim works again");
       trouble = "";
@@ -52,7 +68,11 @@ export async function serve(o: { tasky: Tasky; maxRuns: number; execute: Execute
       // After that: the run that has just come may need its folder. Nothing waits for this.
       if (remove.length) folders.remove(remove).catch((error) => log(`folders were not removed: ${why(error)}`));
     } catch (error) {
-      if (!stop.aborted && why(error) !== trouble) log(`claim failed: ${(trouble = why(error))}`);
+      heldSince = undefined;
+      if (!quit.signal.aborted && why(error) !== trouble) log(`claim failed: ${(trouble = why(error))}`);
+    } finally {
+      clearInterval(watch);
+      stop.removeEventListener("abort", onStop);
     }
     // 2 s while a place is free, else 10 s, and sooner when a place gets free.
     let waited = 0;
@@ -87,11 +107,12 @@ function crashed(error: unknown): void {
 
 /**
  * Runs until `stop`. `home` is where the folders are, `slice` where the runs'
- * processes go: a trial beside a real runner needs its own, since every process
- * in the slice is ended first.
+ * processes go, `spool` where events wait for Tasky: a trial beside a real
+ * runner needs its own of all three, since every process in the slice is ended
+ * first, and every file sent. `deps` is for tests.
  */
-export async function start(config: Config, o: { stop: AbortSignal; log: (line: string) => void; home?: string; slice?: string }): Promise<void> {
-  const { stop, log, home, slice = RUNS_SLICE } = o;
+export async function start(config: Config, o: { stop: AbortSignal; log: (line: string) => void; home?: string; slice?: string; spool?: string; deps?: Partial<RunDeps> }): Promise<void> {
+  const { stop, log, home, slice = RUNS_SLICE, spool = path.join(home ?? homedir(), "runner", "spool") } = o;
   try {
     await stopLeftovers(slice);
   } catch (error) {
@@ -119,18 +140,24 @@ export async function start(config: Config, o: { stop: AbortSignal; log: (line: 
     redactor: createRedactor({ token: config.token, log }),
     webDomains: config.webDomains,
     limits: { memoryMax: config.runMemoryMax, slice },
+    spool: createSpool({ dir: spool, log }),
     home,
     log,
+    ...o.deps,
   });
   log(`runner ${pkg.version} started, up to ${config.maxRuns} runs`);
+  // Before the first claim, which could bring one of these runs again.
+  const recovered = runs.recover(tasky, stop);
   await serve({
     tasky: { ...tasky, claim: (body, signal) => tasky.claim(body, signal).then(answered) },
     maxRuns: config.maxRuns,
     execute: runs.execute,
     folders: { list: () => taskFolders({ home, log }), remove: (ids) => removeFolders(ids, { home, isRunning: runs.isRunning, log }) },
+    unheard: runs.unheard,
     stop,
     log,
   });
+  await recovered;
 }
 
 async function main(): Promise<void> {

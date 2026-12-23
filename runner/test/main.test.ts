@@ -128,6 +128,55 @@ describe("serve", () => {
   });
 });
 
+describe("serve, while Tasky hasn't answered for a run", () => {
+  const go = (tasky: Tasky, unheard: () => boolean) => {
+    const stop = new AbortController();
+    const done = serve({ tasky, maxRuns: 2, execute: async () => {}, folders: none, unheard, stop: stop.signal, log: () => {} });
+    return { stop, done };
+  };
+
+  it("only reports its health, until it has", async () => {
+    vi.useFakeTimers({ now: 0 });
+    let unheard = true;
+    const f = fake();
+    const s = go(f.tasky, () => unheard);
+    await vi.advanceTimersByTimeAsync(11_000);
+    unheard = false;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(f.claims.map((c) => [c.at / 1000, c.want])).toEqual([[0, 0], [10, 0], [12, 2]]);
+    s.stop.abort();
+    await s.done;
+  });
+
+  it("claims all the same after 2 minutes in which claims were answered", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const f = fake();
+    const s = go(f.tasky, () => true);
+    await vi.advanceTimersByTimeAsync(125_000);
+    expect(f.claims.find((c) => c.want)!.at).toBe(120_000);
+    s.stop.abort();
+    await s.done;
+  });
+
+  it("takes back a claim that is still being tried", async () => {
+    vi.useFakeTimers({ now: 0 });
+    let unheard = false;
+    const wants: number[] = [];
+    const claim = (body: ClaimBody, signal?: AbortSignal) => {
+      wants.push(body.want);
+      return new Promise<ClaimReply>((_, fail) => signal!.addEventListener("abort", () => fail(signal!.reason)));
+    };
+    const s = go({ claim } as unknown as Tasky, () => unheard);
+    await vi.advanceTimersByTimeAsync(30_000);
+    unheard = true;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(wants).toEqual([2, 0]);
+    s.stop.abort();
+    await s.done;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
 describe("stopOnSignals", () => {
   const setup = () => {
     vi.useFakeTimers();

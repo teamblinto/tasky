@@ -4,7 +4,6 @@ A program that carries out Tasky's AI runs with Claude, on a server of its own. 
 
 It claims runs and carries them out, but it is not ready for a real server yet. Don't start it against a live Tasky before it has these:
 
-- Events wait in memory only, without a limit: a slow Tasky doesn't slow Claude down. If the runner is killed, the ones not sent are lost, and Tasky starts the run again after its lease has run out. A file for them, and going on after a restart, are missing.
 - It always reports the login as fine and no usage, so Tasky neither warns before the login ends nor waits when the usage limit is near.
 - Runs can't be opened in the Claude app (Remote Control).
 - There is no service file, firewall or setup for the server, and no complete trial there.
@@ -46,11 +45,29 @@ Each run is a systemd scope of its own, `tasky-run-<run id>-<attempt>.scope` in 
 
 ## How a run ends
 
-`src/run.ts` carries out a run: folder, Claude, files, finish. However it ends, its scope is stopped first, then all events are sent in order (`src/outbox.ts`), then one finish. While Tasky doesn't take the finish, empty calls keep the lease, for 10 minutes at most. If Tasky says that the run isn't this runner's any more, nothing is sent. If this runner is then given the same run again because the lease ran out, and nobody has answered or asked for changes since, it sends the end it kept instead of doing the work twice. It keeps that in memory only. A run of the same task waits until no process of the one before is left.
+`src/run.ts` carries out a run: folder, Claude, files, finish. However it ends, its scope is stopped first, then all events are sent in order (`src/outbox.ts`), then one finish (`src/deliver.ts`). While Tasky doesn't take these, empty calls keep the lease. If Tasky answers those but not the others for 10 minutes, the runner gives up. If Tasky answers nothing at all, it waits. If Tasky says that the run isn't this runner's any more, nothing is sent. If this runner is then given the same run again because the lease ran out, and nobody has answered or asked for changes since, it sends the end it kept instead of doing the work twice. A run of the same task waits until no process of the one before is left.
 
 `src/result.ts` decides what an ending means. A run ends early when Claude reaches the stage's turns, dollars or minutes, sends nothing for 10 minutes while no tool runs, sends no first message within 5 minutes, or has no Tasky tools after 90 seconds. The limits hold for all attempts together, until a person answers or asks for changes. After a usage limit the run waits until it resets, or 15 minutes if nobody said when.
 
-On SIGTERM the runs are paused: Tasky starts them again with the same session. A result that has come already is still delivered, if that takes no more than 20 seconds.
+On SIGTERM the runs are paused: Tasky starts them again with the same session. A result that has come already is still delivered, if saving its files takes no more than 20 seconds. What Tasky hasn't taken 5 seconds after a run has ended waits for the next start.
+
+## Restarts
+
+Until Tasky has them, a run's events and its end are in a file in `~/runner/spool` (`src/spool.ts`), one for each time a run is claimed: `<run id>.<number>.jsonl`. It is for this user only and holds the run's lease, which is a secret, and texts without the secrets that `src/redact.ts` finds. Each event is in the file before it is sent, so a killed runner loses none. The file is synced to the disk every second, so a power loss costs no more than that. It is deleted when Tasky has taken the end.
+
+When the runner starts, it first ends every process of the runner before. Then it sends what is in the files, for 10 runs at once, and only then asks for new work:
+
+| What the file says | What Tasky gets |
+|---|---|
+| How the run ended | That end |
+| The runner was asked to stop, or the run was still waiting for its turn | `paused`. It costs no attempt, and the run goes on in its session |
+| None of these: the runner was killed | `failed` with `runner_lost`. Tasky tries again, and the third failed attempt ends the run |
+
+While Tasky hasn't answered for one of its runs for 30 seconds, the runner asks for no new one: it could get the same run again. Once Tasky answers other calls, that lasts 2 minutes at most.
+
+A file that passes 50 MB is written anew without what Tasky has. If that isn't enough, Claude's thoughts go first, then the details of tool calls, then the oldest messages, and a note in the run says what is missing. If a file can't be written, because the disk is full for example, the run goes on with up to 8 MB in memory, and the log says so. Events that can't be read for a minute are left out, with a note in the run. A file that is damaged or of another version is logged and left alone. That one, and an end that no attempt asked for, are deleted at the first start after a week.
+
+Stop the runner before you delete a file there. Its run then counts as lost.
 
 People see what a run does, guests of the workspace too. So no event or finish holds a path of the server, the words of an internal error or the time a usage limit resets. The log has ids, codes and names of errors only.
 

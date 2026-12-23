@@ -1,6 +1,6 @@
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it, vi } from "vitest";
-import type { NewEvent } from "../src/outbox.ts";
+import type { NewEvent } from "../src/tasky.ts";
 import { cleaner, createReader } from "../src/reader.ts";
 
 const DIR = "/home/u/projects/project123/tasks/task123456";

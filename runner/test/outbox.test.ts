@@ -1,10 +1,23 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { EventsBody, EventsReply } from "../../lib/runner.ts";
-import { createOutbox, type NewEvent } from "../src/outbox.ts";
-import { BadToken, LeaseLost, TaskyError } from "../src/tasky.ts";
+import type { EventsBody, EventsReply, RunJob } from "../../lib/runner.ts";
+import { createOutbox } from "../src/outbox.ts";
+import { createSpool, type Claim } from "../src/spool.ts";
+import { BadToken, LeaseLost, TaskyError, type NewEvent } from "../src/tasky.ts";
 
-beforeEach(() => void vi.useFakeTimers({ now: 0 }));
-afterEach(() => void vi.useRealTimers());
+let dir: string;
+const claims: Claim[] = [];
+beforeEach(() => {
+  dir = mkdtempSync(path.join(tmpdir(), "tasky-outbox-"));
+  vi.useFakeTimers({ now: 0 });
+});
+afterEach(() => {
+  for (const claim of claims.splice(0)) claim.release();
+  vi.useRealTimers();
+  rmSync(dir, { recursive: true, force: true });
+});
 
 const say = (text: string): NewEvent => ({ kind: "message", payload: { text } });
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
@@ -27,8 +40,10 @@ function setup(answer: (body: EventsBody, n: number) => EventsReply | Promise<Ev
       going--;
     }
   });
-  const box = createOutbox({ job: { id: "run1234567", lease: "lease", nextSeq: 7 }, tasky: { sendEvents }, used: () => ({ turns: 3, seconds: 4 }), onCancel, onLost, log: (line) => log.push(line) });
-  return { box, sent, log, onCancel, onLost };
+  const claim = createSpool({ dir, log: (line) => log.push(line) }).claim({ id: "run1234567", taskId: "task123456", lease: "lease", attempt: 1, nextSeq: 7, next: { kind: "start", text: "" } } as RunJob);
+  claims.push(claim);
+  const box = createOutbox({ claim, tasky: { sendEvents }, used: () => ({ turns: 3, seconds: 4 }), onCancel, onLost, log: (line) => log.push(line) });
+  return { box, claim, sent, log, onCancel, onLost };
 }
 
 describe("the outbox", () => {
@@ -54,9 +69,11 @@ describe("the outbox", () => {
     expect(sent.map((s) => s.seqs.length)).toEqual([64]);
     await pass(1000);
     expect(sent.map((s) => s.seqs.length)).toEqual([64, 6]);
-    box.add(say("x".repeat(1024 * 1024)));
-    await pass(0);
-    expect(sent.length).toBe(3);
+    // A text is cut at 20,000 characters.
+    for (let n = 0; n < 55; n++) box.add(say("x".repeat(30_000)));
+    await pass(250);
+    expect(sent.slice(2).map((s) => s.seqs.length)).toEqual([52]);
+    expect(sent[2].body.events[0].payload).toEqual({ text: "x".repeat(20_000) });
     box.abandon();
   });
 
@@ -114,33 +131,40 @@ describe("the outbox", () => {
     expect(sent.length).toBe(3);
   });
 
-  it("says when there is room again", async () => {
-    let answer: (reply: EventsReply) => void = () => {};
-    const { box } = setup(() => new Promise((done) => (answer = done)));
+  it("sends a backlog bit by bit, so that other runs can still call", async () => {
+    const { box, sent } = setup();
     box.open();
-    for (let n = 0; n < 255; n++) box.add(say("a"));
-    await box.room();
-    box.add(say("a"));
-    let room = false;
-    void box.room().then(() => (room = true));
-    await pass(60_000);
-    expect([room, box.full()]).toEqual([false, true]);
-    answer({ cancel: false });
-    await pass(0);
-    expect([room, box.full()]).toEqual([true, false]);
-    box.abandon();
+    for (let n = 0; n < 200; n++) box.add(say("a"));
+    void box.close();
+    await pass(1000);
+    expect(sent.map((s) => [s.at, s.seqs.length])).toEqual([[0, 64], [250, 64], [500, 64], [750, 8]]);
   });
 
-  it("lets nobody wait for room any more once it is over", async () => {
-    const { box } = setup(() => new Promise(() => {}));
+  it("has every event in the file before it is sent, and Tasky's answer too", async () => {
+    const answers: ((reply: EventsReply) => void)[] = [];
+    const { box, claim } = setup(() => new Promise((done) => answers.push(done)));
+    const onDisk = () => createSpool({ dir, log: () => {} }).left().map((c) => [...c.unsent()].map((e) => e.seq))[0];
     box.open();
-    for (let n = 0; n < 300; n++) box.add(say("a"));
-    const room = box.room();
+    box.add(say("a"));
+    expect(onDisk()).toEqual([7]);
+    await pass(1000);
+    box.add(say("b"));
+    answers[0]({ cancel: false });
+    await pass(0);
+    expect(onDisk()).toEqual([8]);
+    // The next call never gets an answer.
     await pass(1000);
     box.abandon();
-    await room;
     await box.close();
-    expect(vi.getTimerCount()).toBe(0);
+    expect([claim.waiting(), onDisk()]).toEqual([1, [8]]);
+  });
+
+  it("tells when Tasky last answered", async () => {
+    const { box } = setup((_, n) => (n === 1 ? { cancel: false } : new Promise(() => {})));
+    expect(box.answeredAt()).toBe(-Infinity);
+    await pass(60_000);
+    expect(box.answeredAt()).toBe(5000);
+    box.abandon();
   });
 
   it("tells of a cancel, and keeps the lease until the finish", async () => {
@@ -153,9 +177,10 @@ describe("the outbox", () => {
   });
 
   it.each([new LeaseLost(), new TaskyError(404, "not_found")])("sends nothing more after %s", async (error) => {
-    const { box, sent, onLost } = setup(() => Promise.reject(error));
+    const { box, claim, sent, onLost } = setup(() => Promise.reject(error));
     await pass(60_000);
     expect(onLost).toHaveBeenCalledOnce();
+    expect(claim.state.lost).toBe(true);
     await box.close();
     expect(sent.length).toBe(1);
   });
@@ -172,6 +197,9 @@ describe("the outbox", () => {
     const never = setup(() => Promise.reject(new BadToken()));
     await pass(620_000);
     expect(never.onLost).toHaveBeenCalledOnce();
+    // The run is still this runner's: the next start may have a better token.
+    expect(never.claim.state.lost).toBeUndefined();
+    never.claim.release();
     expect(vi.getTimerCount()).toBe(0);
   });
 
@@ -187,5 +215,22 @@ describe("the outbox", () => {
     expect(log.join()).not.toContain("secret");
     expect(onLost).not.toHaveBeenCalled();
     box.abandon();
+  });
+
+  it("waits a second between tries when the events can't be read, also at the end", async () => {
+    const { box, claim, sent } = setup((_, n) => {
+      if (n > 50) throw new Error("far too many calls");
+      return { cancel: false };
+    });
+    const batch = vi.spyOn(claim, "batch").mockReturnValue([]);
+    box.open();
+    box.add(say("a"));
+    const closed = box.close();
+    await pass(4500);
+    expect(sent.map((s) => s.at)).toEqual([0, 1000, 2000, 3000, 4000]);
+    batch.mockRestore();
+    await pass(1000);
+    await closed;
+    expect(sent.flatMap((s) => s.seqs)).toEqual([7]);
   });
 });

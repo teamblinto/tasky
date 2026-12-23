@@ -1,19 +1,22 @@
 // Carries out a claimed run, from its folder to its finish. Every ending goes
 // the same way: Claude's scope is stopped, all events are sent, and then exactly
 // one finish, or none if the run isn't ours any more. Tasky may start the next
-// stage in the same folder right after that finish.
+// stage in the same folder right after that finish. What an earlier runner
+// didn't get to send is sent by `recover`.
 import { homedir } from "node:os";
 import { query, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import type { FinishBody, RunEvent, RunJob, TaskForRun, UsageReport, UsedReport } from "../../lib/runner.ts";
+import type { RunJob, TaskForRun, UsageReport, UsedReport } from "../../lib/runner.ts";
 import { queryOptions } from "./claude.ts";
+import { deliver } from "./deliver.ts";
 import { claudeEnv, launchClaude, type ScopeLimits } from "./launch.ts";
-import { createOutbox, SILENCE, TOKEN_RETRY, type NewEvent } from "./outbox.ts";
+import { createOutbox } from "./outbox.ts";
 import { nextMessage } from "./prompt.ts";
 import { cleaner, createReader } from "./reader.ts";
 import type { Redactor } from "./redact.ts";
 import { classify, fail, isSessionGone, stoppedOutcome, usageReport, type Ended, type Outcome, type Stopped } from "./result.ts";
 import { scopeName, stopScope, wasKilledForMemory } from "./scope.ts";
-import { BadToken, LeaseLost, RunCanceled, sleep, TaskyError, type Tasky } from "./tasky.ts";
+import type { Claim, Spool } from "./spool.ts";
+import { BadToken, fitFinish, LeaseLost, RunCanceled, sleep, TaskyError, type NewEvent, type Tasky } from "./tasky.ts";
 import { taskyTools } from "./tools.ts";
 import { missingInputs, prepareFolder } from "./workspace.ts";
 
@@ -33,8 +36,10 @@ export const TIMES = {
   /** Between two tries to stop a scope, and for how long. */
   stopAgain: 5_000,
   stopFor: 5 * 60_000,
-  /** For Tasky to take the last events and the finish. */
+  /** For Tasky to take the next of the last events, or the finish, while it answers other calls. */
   deliver: 10 * 60_000,
+  /** The same once the runner stops. The rest waits in the file for the next start. */
+  deliverInStop: 5_000,
   /** For an earlier run of the same task to be gone. */
   earlier: 5 * 60_000,
   memoryAgain: 1_000,
@@ -42,27 +47,30 @@ export const TIMES = {
   save: 15 * 60_000,
   /** The same once the runner stops: the process ends 45 s after the signal. */
   saveInStop: 20_000,
+  /** Without an answer to a run's calls for this long, its lease may be gone. */
+  unheard: 30_000,
 };
+/** How many runs of an earlier runner are brought to their end at once: the most that `MAX_RUNS` allows. The lease of one that waits could run out. */
+const RECOVER_AT_ONCE = 10;
 
 export type RunDeps = {
   redactor: Redactor;
   /** `WEB_ALLOWED_DOMAINS`. */
   webDomains: string[];
   limits: ScopeLimits;
+  /** Where events and ends wait until Tasky has them. */
+  spool: Spool;
   /** Ids, codes and names of errors only. */
   log: (line: string) => void;
   /** Where projects/ is. */
   home?: string;
   /** The rest is for tests. */
-  times?: Partial<typeof TIMES> & { gather?: number; silence?: number };
+  times?: Partial<typeof TIMES> & { gather?: number; silence?: number; pace?: number };
   scope?: (job: RunJob) => string;
   launch?: typeof launchClaude;
   stopScope?: typeof stopScope;
   wasKilledForMemory?: typeof wasKilledForMemory;
 };
-
-/** A run that is done, but whose end Tasky never took from this attempt, and the events before it. */
-type Undelivered = { runId: string; attempt: number; body: FinishBody; events: RunEvent[] };
 
 /** The place of a run among the runs of its task. */
 type Turn = {
@@ -70,10 +78,6 @@ type Turn = {
   before: Promise<void>;
   /** Keeps the task until this ends. */
   hold: (until: Promise<void>) => void;
-  /** For when this runner is given the run again. */
-  keep: (end: Undelivered) => void;
-  /** What an earlier attempt of the run kept. Ask once, after `before`. */
-  kept: () => Undelivered | undefined;
 };
 
 const nameOf = (error: unknown) => (error instanceof TaskyError || error instanceof BadToken ? error.message : ((error as Error | null)?.name ?? "Error"));
@@ -89,52 +93,84 @@ async function within(ms: number, ...these: Promise<unknown>[]): Promise<boolean
 
 /** Runs of different tasks go on side by side, those of one task one after another. */
 export function createRuns(deps: RunDeps) {
+  const { spool, log } = deps;
+  const times: typeof TIMES & RunDeps["times"] = { ...TIMES, ...deps.times };
   const busy = new Map<string, Promise<void>>();
-  // ponytail: one per task whose finish failed, until its next run or the runner's end.
-  const undelivered = new Map<string, Undelivered>();
+  /** Of each claim that isn't over: when Tasky last answered a call for it. */
+  const open = new Map<Claim, () => number>();
+
+  /** Never rejects. */
+  async function inTurn(claim: Claim, work: (turn: Turn) => Promise<void>): Promise<void> {
+    const { taskId } = claim;
+    const before = busy.get(taskId) ?? Promise.resolve();
+    const holds: Promise<void>[] = [];
+    let done = () => {};
+    const mine = new Promise<void>((resolve) => (done = resolve));
+    const all = before.then(() => mine);
+    busy.set(taskId, all);
+    void all.then(() => {
+      if (busy.get(taskId) === all) busy.delete(taskId);
+    });
+    try {
+      await work({ before, hold: (until) => void holds.push(until) });
+    } catch (error) {
+      log(`run ${claim.id} failed: ${nameOf(error)}`);
+    } finally {
+      open.delete(claim);
+      void Promise.allSettled(holds).then(done);
+    }
+  }
+
+  /** Brings a run of an earlier runner to its end: nothing of it runs any more. */
+  async function resend(claim: Claim, tasky: Tasky, stop: AbortSignal, { before }: Turn): Promise<void> {
+    await before;
+    if (stop.aborted) return claim.release();
+    const line = (text: string) => log(`run ${claim.id}: ${text}`);
+    const { state } = claim;
+    line(`${claim.waiting()} events ${state.finish ? "and its end " : ""}left by the runner before`);
+    if (!state.finish) {
+      // A stop is nobody's fault, and one that hadn't begun can't have caused a crash. Neither costs an attempt.
+      const outcome = state.stopping || !state.begun ? stoppedOutcome("paused") : fail("runner_lost", "The AI runner stopped while it worked on this.", true);
+      claim.end(fitFinish({ ...outcome, sessionId: state.session, used: state.used }));
+    }
+    let told: "canceled" | "lost" | undefined;
+    const outbox = createOutbox({ claim, tasky, used: () => state.used ?? { turns: 0, seconds: 0 }, onCancel: () => void (told ??= "canceled"), onLost: () => void (told = "lost"), log, ...times });
+    open.set(claim, outbox.answeredAt);
+    await deliver({ claim, outbox, tasky, stop, times, told: () => told, log: line });
+  }
+
   return {
     /** From the claim until no process of the run is left. */
     isRunning: (taskId: string) => busy.has(taskId),
+    /**
+     * Whether Tasky hasn't answered a run's calls for a while. Its lease may
+     * have run out, so a claim now could bring the same run once more, before
+     * this one has sent what it did.
+     */
+    unheard: () => [...open.values()].some((answeredAt) => performance.now() - answeredAt() > times.unheard),
     /** Never rejects. */
     async execute(job: RunJob, tasky: Tasky, stop: AbortSignal): Promise<void> {
-      const before = busy.get(job.taskId) ?? Promise.resolve();
-      const holds: Promise<void>[] = [];
-      let done = () => {};
-      const mine = new Promise<void>((resolve) => (done = resolve));
-      const all = before.then(() => mine);
-      busy.set(job.taskId, all);
-      void all.then(() => {
-        if (busy.get(job.taskId) === all) busy.delete(job.taskId);
-      });
-      try {
-        await executeRun(job, tasky, stop, deps, {
-          before,
-          hold: (until) => void holds.push(until),
-          keep: (end) => void undelivered.set(job.taskId, end),
-          kept: () => {
-            const end = undelivered.get(job.taskId);
-            undelivered.delete(job.taskId);
-            // It must belong to this very piece of work. Had Tasky taken it, the run could only come back
-            // after a person's decision, with its attempts counted from 0 again. One attempt later can
-            // still be after a decision, if the first claim since then got lost. Then `next` still has
-            // the decision, since Claude never heard it. It may read like the one before, so nothing is
-            // compared: the work is done again, and never is an old result taken for the new one.
-            const decided = job.next.kind === "answer" || job.next.kind === "changes";
-            return end?.runId === job.id && end.attempt + 1 === job.attempt && !decided ? end : undefined;
-          },
-        });
-      } catch (error) {
-        deps.log(`run ${job.id} failed: ${nameOf(error)}`);
-      } finally {
-        void Promise.allSettled(holds).then(done);
-      }
+      const claim = spool.claim(job);
+      const began = performance.now();
+      open.set(claim, () => began);
+      await inTurn(claim, (turn) => executeRun(job, claim, tasky, stop, { ...deps, times }, turn, (answeredAt) => open.set(claim, () => Math.max(began, answeredAt()))));
+    },
+    /** Sends what an earlier runner left. Call it before the first claim: `unheard` is true from then on until Tasky has answered for each run. Never rejects. */
+    async recover(tasky: Tasky, stop: AbortSignal): Promise<void> {
+      const left = spool.left();
+      for (const claim of left) open.set(claim, () => -Infinity);
+      const next = left.values();
+      await Promise.all(
+        Array.from({ length: RECOVER_AT_ONCE }, async () => {
+          for (const claim of next) await inTurn(claim, (turn) => resend(claim, tasky, stop, turn));
+        }),
+      );
     },
   };
 }
 
-export async function executeRun(job: RunJob, tasky: Tasky, stop: AbortSignal, deps: RunDeps, turn: Turn): Promise<void> {
-  const { redactor, log } = deps;
-  const times: typeof TIMES & RunDeps["times"] = { ...TIMES, ...deps.times };
+async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSignal, deps: RunDeps & { times: typeof TIMES & RunDeps["times"] }, turn: Turn, onOutbox: (answeredAt: () => number) => void): Promise<void> {
+  const { redactor, log, spool, times } = deps;
   const line = (text: string) => log(`run ${job.id}: ${text}`);
   let clean = (text: string) => redactor.redact(text);
 
@@ -164,13 +200,18 @@ export async function executeRun(job: RunJob, tasky: Tasky, stop: AbortSignal, d
   let worked = 0;
   let live = { turns: () => 0, ms: () => 0 };
   /** Set when only the end of an earlier attempt is to be delivered. */
-  let earlier: Undelivered | undefined;
-  const used = (): UsedReport => earlier?.body.used ?? ({ turns: job.used.turns + turns + live.turns(), seconds: job.used.seconds + (worked + live.ms()) / 1000 });
+  let earlier: Claim | undefined;
+  const used = (): UsedReport => earlier?.state.finish?.used ?? ({ turns: job.used.turns + turns + live.turns(), seconds: job.used.seconds + (worked + live.ms()) / 1000 });
   let usage: UsageReport | undefined;
   let sessionId: string | undefined;
 
-  const outbox = createOutbox({ job, tasky, used, onCancel: () => halt("canceled"), onLost: () => halt("lost"), log, gather: times.gather, silence: times.silence });
-  const pause = () => halt("paused");
+  const outbox = createOutbox({ claim, tasky, used, onCancel: () => halt("canceled"), onLost: () => halt("lost"), log, ...times });
+  onOutbox(outbox.answeredAt);
+  const pause = () => {
+    // At once: the process may be ended before the run is.
+    claim.stop();
+    halt("paused");
+  };
   stop.addEventListener("abort", pause);
   if (stop.aborted) pause();
 
@@ -240,7 +281,6 @@ export async function executeRun(job: RunJob, tasky: Tasky, stop: AbortSignal, d
 
     let q: Query | undefined;
     let cannotStart = false;
-    let waiting = false;
     let asking = false;
     const began = performance.now();
     live = { turns: () => state.turns, ms: () => performance.now() - began };
@@ -252,7 +292,7 @@ export async function executeRun(job: RunJob, tasky: Tasky, stop: AbortSignal, d
       else if (state.began === undefined) {
         if (time - began >= times.start) halt("no_start");
       } else if (state.initialised !== undefined && !state.tools && time - state.initialised >= times.tools) halt("no_tools");
-      else if (!waiting && !state.open.size && time - state.last >= times.stalled) halt("stalled");
+      else if (!state.open.size && time - state.last >= times.stalled) halt("stalled");
 
       if (q && state.initialised !== undefined && !state.tools && !asking && !halted.signal.aborted) {
         asking = true;
@@ -283,17 +323,13 @@ export async function executeRun(job: RunJob, tasky: Tasky, stop: AbortSignal, d
       // Never rejects: `query` throws at the end of a session that failed or was interrupted.
       const reading = (async () => {
         try {
+          // Each one at once, however slow Tasky is: the SDK would only keep them in memory.
           for await (const message of claude) {
             reader.read(message);
             if (state.result) {
               // A session that is gone answers with an error. That is no end of the run: a stop still counts.
               answered = !(now.sessionId && isSessionGone(state));
               resultIn();
-            } else if (outbox.full() && !halted.signal.aborted) {
-              waiting = true;
-              await Promise.race([outbox.room(), isHalted]);
-              waiting = false;
-              state.last = performance.now();
             }
           }
         } catch (error) {
@@ -372,14 +408,21 @@ export async function executeRun(job: RunJob, tasky: Tasky, stop: AbortSignal, d
   async function carryOut(): Promise<Outcome> {
     const ending = () => stoppedOutcome(why === "lost" || !why ? "canceled" : why);
     const free = await within(times.earlier, turn.before, isHalted);
-    if (free && (earlier = turn.kept())) {
-      line("its end was not delivered, so that is all there is to do");
-      usage = earlier.body.usage;
-      sessionId = earlier.body.sessionId;
-      outbox.open();
-      for (const event of earlier.events) if (event.seq >= job.nextSeq) outbox.add(event);
-      return earlier.body;
+    if (free && !why) {
+      earlier = spool.earlier(claim);
+      if (earlier) {
+        const { sessionId: session, usage: cost, ...end } = earlier.state.finish!;
+        line("its end was not delivered, so that is all there is to do");
+        usage = cost;
+        sessionId = session;
+        if (earlier.state.accepted) for (const { seq, ...event } of earlier.unsent()) if (seq >= job.nextSeq) outbox.add(event);
+        outbox.open();
+        return end;
+      }
+      claim.begin();
     }
+    // Before the limits: an earlier end may still wait here, and a failure for good would replace it.
+    if (why) return ending();
 
     const left = { turns: job.config.limits.turns - job.used.turns, usd: job.config.limits.usd - job.used.usd };
     if (left.turns < 1) return fail("turn_limit", "Claude reached the turn limit of this stage.");
@@ -432,64 +475,10 @@ export async function executeRun(job: RunJob, tasky: Tasky, stop: AbortSignal, d
   // Nothing may come after the finish: an upload that still goes on ends here.
   work.abort();
   stop.removeEventListener("abort", pause);
-  // Tasky may never take one of the calls. Then its lease must run out and the place here get free:
-  // Tasky gives the run to the next attempt, or ends it after the third.
-  const late = new AbortController();
-  const deadline = setTimeout(() => {
-    late.abort();
-    outbox.abandon();
-  }, times.deliver);
-  await outbox.close();
   if (why === "canceled") outcome = stoppedOutcome("canceled");
-  const body: FinishBody = { ...outcome, usage, sessionId, used: used() };
-  // It may have been cancelled only while the last events were sent, so this comes after them.
-  if (why === "lost" || late.signal.aborted) {
-    clearTimeout(deadline);
-    keep(outbox.unsent());
-    return line(why === "lost" ? "lost its lease" : "its last events were not taken");
-  }
-  // The outbox is closed. While Tasky doesn't take the finish, these keep the run from being given
-  // away. They hold nothing, so it doesn't matter which call arrives first.
-  let beating = false;
-  const heart = setInterval(() => {
-    if (beating) return;
-    beating = true;
-    void tasky
-      .sendEvents(job.id, job.lease, { events: [] }, late.signal)
-      .catch(() => {})
-      .finally(() => (beating = false));
-  }, times.silence ?? SILENCE);
-  try {
-    await finish();
-  } finally {
-    clearTimeout(deadline);
-    clearInterval(heart);
-    late.abort();
-  }
-
-  /**
-   * Work that is done must not be done twice: if the lease ran out and this
-   * runner is given the run again, only this is sent. Not an end after which
-   * the run is tried again anyway: Tasky may have taken that one, and lost its answer.
-   */
-  function keep(events: RunEvent[]): void {
-    if (body.outcome === "completed" || body.outcome === "needs_input" || (body.outcome === "failed" && !body.retryable)) {
-      turn.keep({ runId: job.id, attempt: job.attempt, body, events });
-    }
-  }
-
-  async function finish(): Promise<void> {
-    for (;;) {
-      try {
-        const { state } = await tasky.finish(job.id, job.lease, body, late.signal);
-        return line(`${body.outcome}${body.outcome === "failed" ? ` (${body.code})` : ""}, now ${state}`);
-      } catch (error) {
-        if (!(error instanceof BadToken) || late.signal.aborted) {
-          keep([]);
-          return line(`its finish was not taken (${nameOf(error)})`);
-        }
-        await sleep(TOKEN_RETRY, late.signal);
-      }
-    }
-  }
+  // Nobody cancelled it. If only the token was refused, the next start can still give it back.
+  if (why === "lost" && outcome.outcome === "canceled") outcome = stoppedOutcome("paused");
+  claim.end(fitFinish({ ...outcome, usage, sessionId, used: used() }));
+  if (earlier) claim.replace();
+  await deliver({ claim, outbox, tasky, stop, times, told: () => (why === "canceled" || why === "lost" ? why : undefined), log: line });
 }
