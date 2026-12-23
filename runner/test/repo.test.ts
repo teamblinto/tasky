@@ -239,6 +239,22 @@ describe("merging main, pushing, hashes and reverts", () => {
     expect((await repo.git("diff", "--name-status", squash + "^", after!)).toString()).toBe("M\tsrc/b.txt\n");
   });
 
+  it("knows whether a later commit took one back whole", async () => {
+    const squash = onMain({ "a.txt": "ONE\ntwo\nthree\n", "new.txt": "new\n" }, "squash");
+    const other = onMain({ "a.txt": "ONE\ntwo\nTHREE\n" });
+    const part = onMain({ "a.txt": "one\ntwo\nTHREE\n" });
+    const whole = onMain({ "a.txt": "one\ntwo\nTHREE\n", "new.txt": null });
+    const rewritten = onMain({ "a.txt": "1\ntwo\nTHREE\n" });
+    const repo = await ready();
+    expect(await Promise.all([squash, other, part, whole, rewritten].map((head) => repo.undone(squash, head)))).toEqual([false, false, false, true, false]);
+    // Nothing in it that could be taken back.
+    git(seed, "commit", "--quiet", "--allow-empty", "-m", "empty");
+    git(seed, "push", "--quiet", "origin", "HEAD:refs/heads/main");
+    const empty = git(seed, "rev-parse", "HEAD");
+    await repo.fetch(TOKEN);
+    expect(await repo.undone(empty, empty)).toBe(false);
+  });
+
   it("refuses a branch that isn't the runner's", async () => {
     const repo = await ready();
     const main = inRemote("rev-parse", "main");

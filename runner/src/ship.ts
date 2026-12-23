@@ -112,6 +112,10 @@ type Following = {
   refused: number;
   told: boolean;
   tellings: number;
+  /** Since when GitHub limits the comment, and until when. */
+  limit?: { since: number; until: number };
+  /** What became of the revert, while the comment waits. */
+  end?: End;
 };
 
 export function createShips(o: {
@@ -154,6 +158,13 @@ export function createShips(o: {
       return SAVED.parse(JSON.parse(text));
     } catch {
       throw new Error("ship.json can't be read, so nothing merges. See on GitHub whether its change is live, then delete the file.");
+    }
+  }
+  function readOr(ship: Saved): Saved {
+    try {
+      return read() ?? ship;
+    } catch {
+      return ship;
     }
   }
   function syncFolder(): void {
@@ -254,28 +265,45 @@ export function createShips(o: {
   }
   const holds = async (repo: Repo, head: string, commit: string) => !(await repo.git("rev-list", "--max-count=1", commit, "--not", head, "--")).length;
 
+  const deployJob = async (run: WorkflowRun, f: Following) => (await github.jobs(f.name, run.id)).find((job) => /^Deploy \(/.test(job.name));
+  /** By a push, or by "Run workflow", which may be for another environment. */
+  async function isHere(run: WorkflowRun, f: Following): Promise<boolean> {
+    if (run.event !== "workflow_dispatch") return run.event === "push";
+    const name = (await deployJob(run, f))?.name ?? "";
+    // A job that hasn't begun may be missing, or have its name as it is in the file.
+    return /^Deploy \(test\)$/i.test(name) || (run.status !== "completed" && !/^Deploy \([^$]/.test(name));
+  }
+
   /** What became of the Deploy runs that hold this commit of `main`. */
   async function deployOf(merge: string, mergedAt: string, f: Following): Promise<Deploy> {
     const isCommit = (sha: string) => /^[0-9a-f]{40}$/.test(sha);
     const from = Date.parse(mergedAt);
-    const all = await github.workflowRuns(f.name, { branch: "main", event: "push", created: `>=${new Date(from - 60_000).toISOString().slice(0, 19)}Z` });
+    const all = await github.workflowRuns(f.name, { branch: "main", created: `>=${new Date(from - 60_000).toISOString().slice(0, 19)}Z` });
     const deploys = all.filter((r) => isOf(r, DEPLOY)).sort((a, b) => b.id - a.id);
     // They are given to git.
     if (![merge, ...deploys.map((r) => r.head_sha)].every(isCommit)) throw new GitHubError(0, true, "GitHub gave something that is not a commit");
     const runs: WorkflowRun[] = [];
     for (const run of deploys) {
-      if (run.head_sha === merge || (await holds(await cloneWith(f, run.head_sha, merge), run.head_sha, merge))) runs.push(run);
+      if ((run.head_sha === merge || (await holds(await cloneWith(f, run.head_sha, merge), run.head_sha, merge))) && (await isHere(run, f))) runs.push(run);
     }
-    const deployJob = async (run: WorkflowRun) => (await github.jobs(f.name, run.id)).find((job) => /^Deploy \(/.test(job.name));
     const [newest] = runs;
     // A runner that was off for long looks for a while too: one empty list proves nothing.
     f.noRun = newest ? undefined : (f.noRun ?? now());
     if (!newest) return now() - from < times.deploy || now() - f.noRun! < times.rerun ? { state: "wait" } : { state: "nowhere", reason: "GitHub started no deploy for it within 90 minutes." };
-    for (const run of runs) if (run.status === "completed" && (await deployJob(run))?.conclusion === "success") return { state: "live" };
+    let undone = false;
+    for (const run of runs) {
+      if (run.status !== "completed" || (await deployJob(run, f))?.conclusion !== "success") continue;
+      undone = run.head_sha !== merge && (await (await cloneWith(f, run.head_sha, merge)).undone(merge, run.head_sha));
+      if (!undone) return { state: "live" };
+      break;
+    }
+    // Any of them can still bring the change, also an older one that a person runs again.
+    if (runs.some((run) => run.status !== "completed" && now() - Date.parse(run.run_started_at) < times.deploy)) return { state: "wait" };
+    if (undone) return { state: "nowhere", reason: "A later push took it back." };
     // An older one is followed no further: run again, it would take the newer version off the site.
-    if (newest.status !== "completed") return now() - Date.parse(newest.run_started_at) < times.deploy ? { state: "wait" } : { state: "nowhere", reason: "Its deploy had no result after 90 minutes, so it isn't known whether it is live." };
+    if (newest.status !== "completed") return { state: "nowhere", reason: "Its deploy had no result after 90 minutes, so it isn't known whether it is live." };
 
-    const job = await deployJob(newest);
+    const job = await deployJob(newest, f);
     // GitHub lists no steps for a job that never began.
     const began = job && job.conclusion !== "skipped" && job.steps?.length !== 0;
     // A lost runner is a failure too, but one without a step that failed: the deploy may have worked.
@@ -303,19 +331,20 @@ export function createShips(o: {
     return (await github.workflowRuns(f.name, { head_sha: sha, branch: "main", event: "push" })).some((run) => isOf(run, DEPLOY) && run.conclusion === "success");
   }
 
-  /** One comment for the approvers, since Tasky may be down too. False: not sent yet, and worth another try. */
+  /** One comment for the approvers, since Tasky may be down too. False: not sent yet, and worth another try. Never throws. */
   async function tell(ship: Ship, f: Following, text: string): Promise<boolean> {
     if (f.told) return true;
+    if (f.limit && now() < f.limit.until) return false;
     try {
       const bot = await github.botLogin();
       const there = await github.comments(f.name, ship.number);
       if (!there.some((c) => c.user?.login === bot && c.body.includes(NOTE))) await github.comment(f.name, ship.number, redactor.redact(`${NOTE} ${text}`), { approvers: true });
       f.told = true;
     } catch (error) {
-      // GitHub said how long to wait.
-      if (error instanceof GitHubError && error.retryAfter) throw error;
       log(`the comment on the pull request was not sent: ${nameOf(error)}`);
-      f.told = !(error instanceof GitHubError && error.passing) || ++f.tellings >= TELLINGS;
+      const wait = error instanceof GitHubError && error.retryAfter;
+      if (wait) f.limit = { since: f.limit?.since ?? now(), until: now() + wait };
+      f.told = !(error instanceof GitHubError && error.passing) || ++f.tellings >= TELLINGS || (!!f.limit && now() - f.limit.since >= times.deploy);
     }
     return f.told;
   }
@@ -350,8 +379,10 @@ export function createShips(o: {
       stop.throwIfAborted();
       write((ship = { ...ship, revert: true }));
     }
-    await tell(ship, f, "The runner takes it back now, in a pull request of its own. If that doesn't work either, the task in Tasky says so.");
-    return revert(ship, pull, merge, f, stop);
+    // The revert doesn't wait for the comment. A comment that is late says how it ended.
+    if (!f.end) await tell(ship, f, "The runner takes it back now, in a pull request of its own. If that doesn't work either, the task in Tasky says so.");
+    const end = (f.end ??= await revert(ship, pull, merge, f, stop));
+    return !end || !("reason" in end) || (await tell(ship, f, end.reason ?? "")) ? end : undefined;
   }
 
   const touchesDb = async (merge: string, f: Following) =>
@@ -370,13 +401,14 @@ export function createShips(o: {
     if (last?.merged_at) return {};
     if (last?.state === "open" && last.user.login === (await github.botLogin())) {
       try {
-        await github.updatePull(f.name, last.number, { state: "closed" });
+        if ((await github.updatePull(f.name, last.number, { state: "closed" })).merged_at) return {};
       } catch (error) {
         if (!(error instanceof GitHubError) || error.passing) throw error;
         log(`the pull request of the revert was not closed: ${error.message}`);
+        if ((await github.pull(f.name, last.number)).merged_at) return {};
       }
     }
-    return { end: deploy.state === "live" ? { state: "live" } : stopped(`Its deploy failed. Newer commits came to main meanwhile, so it was not taken back, and they aren't known to be live either. ${deploy.reason}`) };
+    return { end: deploy.state === "live" ? { state: "live" } : stopped(`Its deploy failed. There was another deploy meanwhile, so the runner did not take it back. ${deploy.state === "failed" ? "That one failed too." : deploy.reason}`) };
   }
 
   /** Takes the change back, with a gate of its own. It asks Tasky nothing. */
@@ -580,7 +612,9 @@ export function createShips(o: {
           say(error instanceof Error && error.message.startsWith("ship.json") ? error.message : `a change on its way can't be followed: ${nameOf(error)}`);
           wait = Math.max(wait, (error as GitHubError | null)?.retryAfter ?? 0);
           if (ship && f && now() - f.okAt >= times.deploy) {
-            await finish(ship, stopped("The runner could not find out for 90 minutes what became of this change."), stop).catch(() => {});
+            const unknown = f.end ?? stopped("The runner could not find out for 90 minutes what became of this change.");
+            // An end may have been saved since. A file that broke meanwhile is replaced.
+            await finish(readOr(ship), unknown, stop).catch(() => {});
           }
         }
         await sleep(wait, stop);

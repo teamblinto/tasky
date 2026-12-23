@@ -385,6 +385,16 @@ export function openRepoAt(url: string, { home = homedir(), dir, taskId }: Task)
     },
 
     /**
+     * Whether `head`, which holds `commit` in its history, has none of its change any more.
+     * shortcut: false if the same lines were changed again after that, since that is also how a fix looks.
+     */
+    async undone(commit: string, head: string): Promise<boolean> {
+      const [before, after, now] = await Promise.all([`${commit}^`, commit, head].map((of) => rev(`${of}^{tree}`)));
+      const { tree, conflicts } = await mergeTree(head, `${commit}^`, commit);
+      return before !== after && !conflicts.length && tree === now;
+    },
+
+    /**
      * A commit on main that takes exactly `squash` back, the same one each time
      * for the same main. Null where that conflicts or changes nothing.
      */

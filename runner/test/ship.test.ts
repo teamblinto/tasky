@@ -80,7 +80,7 @@ afterEach(() => {
 });
 
 /** What a Deploy run, or CI, comes to. */
-type Result = "ok" | "ci" | "deploy" | "lost runner" | "waiting" | "cancelled early" | "cancelled late" | "timed out";
+type Result = "ok" | "ci" | "deploy" | "lost runner" | "waiting" | "cancelled early" | "cancelled late" | "cancelled after a fault" | "timed out";
 const DONE: Record<Exclude<Result, "waiting">, [string, Partial<Job>]> = {
   ok: ["success", { conclusion: "success", steps: [{ conclusion: "success" }] }],
   ci: ["failure", { conclusion: "skipped", steps: [] }],
@@ -88,6 +88,7 @@ const DONE: Record<Exclude<Result, "waiting">, [string, Partial<Job>]> = {
   "lost runner": ["failure", { conclusion: "failure", steps: [{ conclusion: "success" }, { conclusion: null }] }],
   "cancelled early": ["cancelled", { conclusion: "cancelled", steps: [] }],
   "cancelled late": ["cancelled", { conclusion: "cancelled", steps: [{ conclusion: "cancelled" }] }],
+  "cancelled after a fault": ["cancelled", { conclusion: "cancelled", steps: [{ conclusion: "failure" }] }],
   "timed out": ["failure", { conclusion: "timed_out", steps: [{ conclusion: "cancelled" }] }],
 };
 const DEPLOY = ".github/workflows/deploy.yml";
@@ -127,6 +128,12 @@ function world() {
     const run = { id: ++id, name: "Deploy", path: DEPLOY, head_sha: sha, head_branch: "main", event: "push", status: "", conclusion: null, run_attempt: 1, created_at: iso, run_started_at: iso } as WorkflowRun;
     w.runs.push(run);
     end(run, result);
+    return run;
+  };
+  /** Started with "Run workflow", on main as it is. */
+  const dispatch = (result: Result, to = "test") => {
+    const run = Object.assign(deploy(at("main"), result), { event: "workflow_dispatch" });
+    w.jobs.get(run.id)![2].name = `Deploy (${to})`;
     return run;
   };
   const checks = new Map<string, CheckRun[]>();
@@ -213,7 +220,7 @@ function world() {
       return answer;
     },
   };
-  return Object.assign(w, { github, taskyApi: tasky, open, merge, deploy, end, find });
+  return Object.assign(w, { github, taskyApi: tasky, open, merge, deploy, dispatch, end, find });
 }
 type World = ReturnType<typeof world>;
 
@@ -354,6 +361,26 @@ describe.skipIf(windows)("ship.json", () => {
     expect(ends(w)).toMatchObject([{ state: "stopped", reason: expect.stringContaining("90 minutes") }]);
   });
 
+  it("keeps an end that was saved, however long its report took", async () => {
+    const w = world();
+    const r = runner(w);
+    let first = true;
+    const mine = change(w);
+    await r.ships.begin(mine);
+    r.ships.handOver(mine);
+    w.tasky = async () => {
+      if (!first) return { answer: "taken" };
+      first = false;
+      w.t += 91 * MIN;
+      throw new Error("not Tasky's");
+    };
+    r.go();
+    await later();
+    w.t += 3 * MIN;
+    await until(() => ends(w).length);
+    expect(ends(w)).toMatchObject([{ state: "open" }]);
+  });
+
   it("keeps its lock after a stop while a run still decides", async () => {
     const w = world();
     const a = runner(w);
@@ -473,6 +500,7 @@ describe.skipIf(windows)("the deploy", () => {
     ["CI failed twice", ["ci", "ci"], "Nothing was deployed", ["rerun deploy", "comment"]],
     ["it was cut off", ["cancelled late"], "isn't known", ["comment"]],
     ["its runner was lost", ["lost runner"], "isn't known", ["comment"]],
+    ["it was cut off after a step failed", ["cancelled after a fault"], "isn't known", ["comment"]],
     ["it ran out of time", ["timed out"], "isn't known", ["comment"]],
   ])("is stopped without a revert when %s", async (_, deploys, reason, acts) => {
     const w = world();
@@ -672,6 +700,66 @@ describe.skipIf(windows)("the deploy", () => {
     expect(tries).toBe(1);
   });
 
+  it("is taken back while GitHub limits comments, and told once it doesn't", async () => {
+    const w = world();
+    w.deploys = ["deploy"];
+    const { comment } = w.github;
+    const from = w.t;
+    let tries = 0;
+    w.github.comment = async (...a) => {
+      tries++;
+      if (w.t === from) throw new GitHubError(403, true, "GitHub answered 403 to comment: rate limit", MIN);
+      return comment(...a);
+    };
+    const { end } = await ship(w, {
+      before: async () => {
+        await until(() => w.acts.includes("merge"));
+        await later();
+        expect(tries).toBe(1);
+        w.t += MIN;
+      },
+    });
+    expect(end.state).toBe("reverted");
+    expect(tries).toBe(2);
+    expect(w.acts).toEqual(["create", "merge", "comment"]);
+    expect(w.comments[0].body).toContain("so it was taken back with pull request #2");
+  });
+
+  it("still ends as reverted when GitHub is out of reach before the comment could be sent", async () => {
+    const w = world();
+    w.deploys = ["deploy"];
+    w.github.comment = async () => {
+      throw new GitHubError(403, true, "GitHub answered 403 to comment: rate limit", MIN);
+    };
+    const { end } = await ship(w, {
+      before: async () => {
+        await until(() => w.acts.includes("merge"));
+        await later();
+        await later();
+        w.github.pull = async () => {
+          throw new GitHubError(0, true, "GitHub gave no answer");
+        };
+        w.t += 91 * MIN;
+      },
+    });
+    expect(end.state).toBe("reverted");
+  });
+
+  it("ends without the comment when GitHub limits it for 90 minutes", async () => {
+    const w = world();
+    w.deploys = ["deploy"];
+    let tries = 0;
+    w.github.comment = async () => {
+      tries++;
+      w.t += 31 * MIN;
+      throw new GitHubError(403, true, "GitHub answered 403 to comment: rate limit", 1);
+    };
+    const { end } = await ship(w, { now: () => w.t++ });
+    expect(end.state).toBe("reverted");
+    expect(w.comments).toEqual([]);
+    expect(tries).toBe(4);
+  });
+
   it("takes nothing from GitHub for a commit that isn't one", async () => {
     const w = world();
     const opened = vi.fn();
@@ -814,18 +902,15 @@ describe.skipIf(windows)("the revert", () => {
     expect(w.acts).toEqual(["comment", "create", "merge"]);
   });
 
-  it("is made again when main moves, 5 times at most", async () => {
-    for (const [moves, state] of [[5, "reverted"], [99, "stopped"]] as const) {
-      const w = world();
-      w.deploys = ["deploy"];
-      git(remote, "for-each-ref", "--format=%(refname)", "refs/heads/tasky").split("\n").filter(Boolean).forEach((ref) => git(remote, "update-ref", "-d", ref));
-      let moved = 0;
-      w.onMerge = () => moved < moves && !!push("main", { [`${state}.txt`]: `${++moved}\n` });
-      const { end } = await ship(w, { files: { "a.txt": `one\n${state}\n` }, times: { look: 2, rerun: 0 } });
-      expect(end.state).toBe(state);
-      if (state === "reverted") expect([show("main:a.txt"), show("main:reverted.txt")]).toEqual(["one\ntwo", "5"]);
-      else expect(moved).toBeLessThanOrEqual(6);
-    }
+  it.each([[5, "reverted"], [99, "stopped"]] as const)("is made again when main moves %i times, 5 times at most", { timeout: 20_000 }, async (moves, state) => {
+    const w = world();
+    w.deploys = ["deploy"];
+    let moved = 0;
+    w.onMerge = () => moved < moves && !!push("main", { "b.txt": `${++moved}\n` });
+    const { end } = await ship(w, { times: { look: 2, rerun: 0 } });
+    expect(end.state).toBe(state);
+    if (state === "reverted") expect([show("main:a.txt"), show("main:b.txt")]).toEqual(["one\ntwo", "5"]);
+    else expect(moved).toBeLessThanOrEqual(6);
   });
 
   it("is stopped when it conflicts with what came after", async () => {
@@ -935,6 +1020,38 @@ describe.skipIf(windows)("the revert", () => {
       expect(w.pulls[1].state).toBe("open");
     });
 
+    it.each([["GitHub answers that it", false], ["GitHub refuses that since it", true]])("isn't closed when %s was merged", async (_, refused) => {
+      const w = world();
+      await waiting(w);
+      w.github.updatePull = async () => {
+        if (!w.pulls[1].merged_at) w.merge(w.pulls[1], "alice");
+        if (refused) throw new GitHubError(422, false, "GitHub answered 422");
+        return w.find(2);
+      };
+      w.end(w.runs[1], "ok");
+      await until(() => !existsSync(file()));
+      expect(ends(w)).toMatchObject([{ state: "reverted" }]);
+    });
+
+    it("ends also when GitHub refuses to close it", async () => {
+      const w = world();
+      await waiting(w);
+      w.github.updatePull = async () => {
+        throw new GitHubError(403, false, "GitHub answered 403");
+      };
+      w.end(w.runs[1], "ok");
+      await until(() => !existsSync(file()));
+      expect(ends(w)).toMatchObject([{ state: "live" }]);
+    });
+
+    it("doesn't speak of newer commits when a person ran the same deploy again", async () => {
+      const w = world();
+      await waiting(w);
+      w.end(w.runs[1], "cancelled late");
+      await until(() => !existsSync(file()));
+      expect(ends(w)).toMatchObject([{ state: "stopped", reason: expect.not.stringMatching(/newer/i) }]);
+    });
+
     it("isn't mixed up with the deploy of the revert, merged in that moment", async () => {
       const w = world();
       w.deploys = ["deploy"];
@@ -952,6 +1069,148 @@ describe.skipIf(windows)("the revert", () => {
       const { end } = await ship(w);
       expect(end.state).toBe("reverted");
       expect(w.acts).not.toContain("close");
+    });
+  });
+
+  describe("a newer push that took the change back", () => {
+    const back = { "a.txt": "one\ntwo\n" };
+
+    it.each<[string, () => string]>([
+      ["by hand", () => push("main", back)],
+      ["after another push to the same file", () => (push("main", { "a.txt": "zero\none\nTWO\n" }), push("main", { "a.txt": "zero\none\ntwo\n" }))],
+    ])("ends it as stopped before the first look, %s", async (_, act) => {
+      const w = world();
+      w.deploys = ["deploy"];
+      const s = change(w, { "a.txt": "one\nTWO\n" });
+      const r = runner(w);
+      await r.ships.begin(s);
+      w.merge(w.pulls[0]);
+      w.deploy(act(), "ok");
+      r.ships.handOver(s);
+      r.go();
+      await until(() => !existsSync(file()));
+      expect(ends(w)).toMatchObject([{ state: "stopped", reason: expect.stringContaining("took it back") }]);
+      expect(w.acts).toEqual(["comment"]);
+    });
+
+    it.each(["while the revert waits for CI", "right before its merge"])("ends it as stopped %s", async (when) => {
+      const w = world();
+      w.deploys = ["deploy"];
+      const waits = when.includes("waits");
+      if (waits) w.ci = ["waiting"];
+      let done = false;
+      const act = () => done || (done = !!w.deploy(push("main", back), "ok"));
+      if (!waits) w.github = after(w, "checkRuns", act);
+      const { end } = await ship(w, { before: async () => waits && (await until(() => w.runs.some((r) => r.path === CI)), act()) });
+      expect(end).toMatchObject({ state: "stopped", reason: expect.stringContaining("took it back") });
+      expect(end.reason).not.toContain("known");
+      expect(w.acts).toEqual(["comment", "create", "close"]);
+      expect(w.asked).toEqual([]);
+    });
+
+    it("isn't the last word while a newer one that brings it again is being deployed", async () => {
+      const w = world();
+      w.deploys = ["deploy"];
+      const s = change(w);
+      const r = runner(w);
+      await r.ships.begin(s);
+      w.merge(w.pulls[0]);
+      w.deploy(push("main", back), "ok");
+      const again = w.deploy(push("main", { "a.txt": "one\nTWO\n" }), "waiting");
+      r.ships.handOver(s);
+      r.go();
+      await until(() => w.reports.length);
+      await later();
+      expect(ends(w)).toEqual([]);
+      w.end(again, "ok");
+      await until(() => !existsSync(file()));
+      expect(ends(w)).toMatchObject([{ state: "live" }]);
+    });
+
+    it("counts for the revert too: one that is undone is no revert", async () => {
+      const w = world();
+      w.deploys = ["deploy", "waiting"];
+      const { end } = await ship(w, {
+        before: async () => {
+          await until(() => w.acts.includes("merge"));
+          w.end(w.runs.filter((r) => r.path === DEPLOY).at(-1)!, "cancelled late");
+          w.deploy(push("main", { "a.txt": "one\nTWO\n" }), "ok");
+        },
+      });
+      expect(end.state).toBe("stopped");
+    });
+  });
+
+  describe("a deploy started with Run workflow", () => {
+    it.each(["before the revert", "while the revert waits for CI", "right before its merge"])("makes the change live %s", async (when) => {
+      const w = world();
+      w.deploys = ["deploy"];
+      if (when.includes("waits")) w.ci = ["waiting"];
+      if (when.includes("right")) w.github = after(w, "checkRuns", () => w.runs.some((r) => r.event === "workflow_dispatch") || w.dispatch("ok"));
+      const s = change(w);
+      const r = runner(w);
+      await r.ships.begin(s);
+      w.merge(w.pulls[0]);
+      if (when.startsWith("before")) w.dispatch("ok");
+      r.ships.handOver(s);
+      r.go();
+      if (when.includes("waits")) {
+        await until(() => w.runs.some((run) => run.path === CI));
+        w.dispatch("ok");
+      }
+      await until(() => !existsSync(file()));
+      expect(ends(w)).toMatchObject([{ state: "live" }]);
+      expect(w.asked).toEqual([]);
+      expect(w.acts).toEqual(when.startsWith("before") ? [] : ["comment", "create", "close"]);
+    });
+
+    it("makes the revert live too", async () => {
+      const w = world();
+      w.deploys = ["deploy", "waiting"];
+      const { end } = await ship(w, {
+        before: async () => {
+          await until(() => w.acts.includes("merge"));
+          const own = w.runs.filter((r) => r.path === DEPLOY).at(-1)!;
+          const second = w.dispatch("waiting");
+          w.end(own, "deploy");
+          await later();
+          expect(ends(w)).toEqual([]);
+          w.end(second, "ok");
+        },
+      });
+      expect(end.state).toBe("reverted");
+    });
+
+    it.each<Result>(["ok", "waiting"])("doesn't count for another environment: %s", async (result) => {
+      const w = world();
+      w.deploys = ["deploy"];
+      const s = change(w);
+      const r = runner(w);
+      await r.ships.begin(s);
+      w.merge(w.pulls[0]);
+      w.dispatch(result, "production");
+      r.ships.handOver(s);
+      r.go();
+      await until(() => !existsSync(file()));
+      expect(ends(w)).toMatchObject([{ state: "reverted" }]);
+    });
+
+    it("that failed waits for an older one that a person runs again", async () => {
+      const w = world();
+      w.deploys = ["waiting"];
+      const s = change(w);
+      const r = runner(w);
+      await r.ships.begin(s);
+      const own = w.merge(w.pulls[0]);
+      w.dispatch("deploy");
+      r.ships.handOver(s);
+      r.go();
+      await until(() => w.reports.length);
+      await later();
+      expect(w.acts).toEqual([]);
+      w.end(own, "ok");
+      await until(() => !existsSync(file()));
+      expect(ends(w)).toMatchObject([{ state: "live" }]);
     });
   });
 
