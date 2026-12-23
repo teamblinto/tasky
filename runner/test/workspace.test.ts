@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { open } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RunJob, TaskForRun } from "../../lib/runner.ts";
-import { LeaseLost, TaskyError, type Tasky } from "../src/tasky.ts";
-import { fetchInput, prepareFolder, readOutput, Refused, removeFolders, taskFolders } from "../src/workspace.ts";
+import { LeaseLost, TaskyError, Unreachable, type Tasky } from "../src/tasky.ts";
+import { fetchInput, missingInputs, prepareFolder, readOutput, Refused, removeFolders, taskFolders } from "../src/workspace.ts";
 
 const PROJECT = "proj123456";
 const TASK = "task123456";
@@ -89,6 +90,31 @@ describe("prepareFolder", () => {
     await expect(prepareFolder(JOB, failing(new LeaseLost()), { home })).rejects.toBeInstanceOf(LeaseLost);
   });
 
+  it("downloads at most 1 GB for a task, and tells which files are missing", async () => {
+    const MiB = 1024 * 1024;
+    const big = (id: string, size: number) => ({ ...file(id, "a.bin"), size: size * MiB });
+    const dir = await prepare();
+    writeFileSync(path.join(dir, "inputs/there"), "");
+    truncateSync(path.join(dir, "inputs/there"), 1000 * MiB);
+    const files = [big("aaaaaaaaaa", 20), big("bbbbbbbbbb", 25), big("cccccccccc", 4)];
+    const { tasky, getFile } = fake(files);
+    await prepareFolder(JOB, tasky, { home });
+    expect(getFile.mock.calls.map((c) => c[2])).toEqual(["aaaaaaaaaa", "cccccccccc"]);
+    expect([...missingInputs(dir, files)]).toEqual(["bbbbbbbbbb"]);
+    await expect(fetchInput(dir, files[1], async () => Buffer.from("x"))).rejects.toThrow("1 GB");
+  });
+
+  it("goes on without the files when Tasky can't give one, and doesn't wait for each", async () => {
+    const files = [file("aaaaaaaaaa", "a"), file("bbbbbbbbbb", "b"), file("cccccccccc", "c")];
+    const { tasky, getFile } = fake(files, (id) => {
+      if (id === "bbbbbbbbbb") throw new Unreachable();
+      return Buffer.from(id);
+    });
+    const dir = await prepareFolder(JOB, tasky, { home });
+    expect(getFile).toHaveBeenCalledTimes(2);
+    expect([...missingInputs(dir, files)]).toEqual(["bbbbbbbbbb", "cccccccccc"]);
+  });
+
   it.each(["projects", `projects/${PROJECT}`, `projects/${PROJECT}/tasks`, `projects/${PROJECT}/tasks/${TASK}`, `projects/${PROJECT}/tasks/${TASK}/inputs`, `projects/${PROJECT}/tasks/${TASK}/outputs`])(
     "does not work through a link at %s, and names no path",
     async (at) => {
@@ -170,6 +196,26 @@ describe("readOutput", () => {
     symlinkSync("real.txt", path.join(dir, "outputs/c"));
     linkSync(path.join(outside, "secret.txt"), path.join(dir, "outputs/d"));
     for (const given of ["outputs/a", "outputs/b/secret.txt", "outputs/c", "outputs/d"]) await refused(given);
+  });
+
+  it.each(["removed", "replaced", "moved out"])("refuses a second name of an outside file that is %s once it is open", async (how) => {
+    const name = path.join(dir, "outputs/a.txt");
+    linkSync(path.join(outside, "secret.txt"), name);
+    const probe = await open(path.join(outside, "secret.txt"));
+    const proto = Object.getPrototypeOf(probe) as { stat: (...args: unknown[]) => unknown };
+    await probe.close();
+    const real = proto.stat;
+    const spy = vi.spyOn(proto, "stat").mockImplementationOnce(function (this: unknown, ...args: unknown[]) {
+      if (how === "moved out") {
+        rmSync(path.join(outside, "secret.txt"));
+        renameSync(name, path.join(outside, "secret.txt"));
+      } else rmSync(name);
+      if (how === "replaced") writeFileSync(name, "theirs");
+      return real.apply(this, args);
+    });
+    await refused("outputs/a.txt");
+    expect(spy).toHaveBeenCalled();
+    spy.mockRestore();
   });
 
   it("refuses when outputs/ is a link itself", async () => {
@@ -286,6 +332,44 @@ describe("removeFolders", () => {
     writeFileSync(path.join(dir, "outputs/new.txt"), "new");
     await removing;
     expect(readdirSync(path.join(dir, "outputs"))).toEqual(["new.txt"]);
+  });
+
+  it("logs a folder that can't be deleted, without its path, and deletes the others", async () => {
+    const locked = path.join(folder(TASK), "outputs/locked");
+    mkdirSync(locked);
+    writeFileSync(path.join(locked, "a"), "");
+    chmodSync(locked, 0o500);
+    const log: string[] = [];
+    try {
+      await expect(removeFolders([TASK, OTHER], { home, isRunning: idle, log: (line) => log.push(line) })).resolves.toEqual([TASK, OTHER]);
+      expect([existsSync(folder(TASK)), existsSync(folder(OTHER)), existsSync(session(OTHER))]).toEqual([false, false, false]);
+      expect(log).toEqual([expect.stringContaining("EACCES")]);
+      expect(log[0]).not.toContain(root);
+    } finally {
+      for (const left of readdirSync(path.dirname(folder(TASK)))) chmodSync(path.join(path.dirname(folder(TASK)), left, "outputs/locked"), 0o700);
+    }
+  });
+
+  it("goes on past a project that can't be opened", async () => {
+    const closed = path.join(home, "projects/aaaa000000/tasks");
+    mkdirSync(closed, { recursive: true });
+    chmodSync(closed, 0);
+    const log: string[] = [];
+    const o = { home, log: (line: string) => log.push(line) };
+    try {
+      expect(taskFolders(o).sort()).toEqual([TASK, OTHER].sort());
+      await expect(removeFolders([TASK], { ...o, isRunning: idle })).resolves.toEqual([TASK]);
+      expect(log.length).toBeGreaterThan(0);
+      expect(log.join()).not.toContain(root);
+    } finally {
+      chmodSync(closed, 0o700);
+    }
+  });
+
+  it("offers the tasks in another order each time, since only 1,000 fit in a claim", () => {
+    for (let n = 0; n < 40; n++) mkdirSync(path.join(path.dirname(folder(TASK)), `many0000${String(n).padStart(2, "0")}`));
+    expect(taskFolders({ home })).not.toEqual(taskFolders({ home }));
+    expect(new Set(taskFolders({ home })).size).toBe(42);
   });
 
   it("finishes what an earlier removal left", async () => {

@@ -5,7 +5,8 @@
 // and cut a text after that: half a token is not recognised.
 //
 // Not found: a secret in parts, inside an image, a PDF or an archive that
-// packs its contents, encoded twice, or in base64 with line breaks.
+// packs its contents, encoded twice, with a line break in it, or with HTML
+// entities or \u escapes for ordinary characters.
 import { closeSync, fstatSync, openSync, readSync, statSync, type BigIntStats } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -13,15 +14,22 @@ import path from "node:path";
 const REDACTED = "[redacted]";
 /** Of the login file's texts, those with fewer characters are no secrets but words such as "max". */
 const MIN_SECRET = 16;
+/** These fields of the login file hold no secret: what the login may do, and the plan. */
+const NOT_SECRET = new Set(["scopes", "subscriptionType", "rateLimitTier"]);
 const MAX_LOGIN_FILE = 1024 * 1024;
 /** Each new sign-in brings a few. The old ones stay valid for a while. */
 const MAX_KNOWN = 200;
 
 // Each pattern must stay fast on a long text made to slow it down: no match may
 // start at many places of a run that it then reads to its end.
-const TOKEN_PREFIX = /\b(?:sk-|sk_live_|pk_live_|rk_live_|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|xapp-|npm_|hf_|AIza|AKIA|ASIA|tskr_)[A-Za-z0-9_-]{8,}/gu;
+const TOKEN_PREFIX = /(?<![A-Za-z0-9])(?:sk-|sk_live_|pk_live_|rk_live_|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|xapp-|npm_|hf_|AIza|AKIA|ASIA|tskr_)[A-Za-z0-9_-]{8,}/gu;
 /** Such as npm_config_registry. */
 const PLAIN_NAME = /^(?:npm|hf)(?:_[a-z]+)+$/u;
+/** Ordinary names begin like that too, such as sk-learn or npm_package. */
+const COMMON_PREFIX = /^(?:sk-(?!ant-)|npm_|hf_)/u;
+/** In the base64 of a picture anything turns up. Keys have a form of their own that is longer. */
+const CLOUD_KEY = /^(?:(?:AKIA|ASIA)[A-Z0-9]{16}$|AIza[A-Za-z0-9_-]{35})/u;
+const LONG_BASE64 = /(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{200,}/gu;
 /** What may hold a JWT: three parts with dots between them, the first starting with eyJ. */
 const DOTTED = /[A-Za-z0-9_.-]{16,}/gu;
 const JWT_START = /\beyJ[A-Za-z0-9_-]/u;
@@ -67,8 +75,8 @@ function redactAll(text: string, found: Span[]): string {
 const spanOf = (match: RegExpExecArray): Span => [match.index, match.index + match[0].length];
 
 /** What has the form of a secret, whoever's it is. */
-function* shaped(text: string): Generator<Span> {
-  for (const match of text.matchAll(TOKEN_PREFIX)) if (!PLAIN_NAME.test(match[0])) yield spanOf(match);
+function* shaped(text: string, isToken = (value: string) => !PLAIN_NAME.test(value)): Generator<Span> {
+  for (const match of text.matchAll(TOKEN_PREFIX)) if (isToken(match[0])) yield spanOf(match);
   for (const match of text.matchAll(DOTTED)) {
     const parts = match[0].split(".");
     let at = match.index;
@@ -79,6 +87,15 @@ function* shaped(text: string): Generator<Span> {
     }
   }
   for (const match of text.matchAll(CREDENTIAL_URL)) yield spanOf(match);
+}
+
+/**
+ * For a file, which can't be delivered if this is wrong. In a text a word too
+ * many is replaced rather than a token missed.
+ */
+function surelyToken(value: string): boolean {
+  if (COMMON_PREFIX.test(value)) return value.split(/[-_]/).some((part) => part.length >= 16 && /\d/.test(part) && /[A-Za-z]/.test(part));
+  return !/^A[KSI]/.test(value) || CLOUD_KEY.test(value);
 }
 
 /** Those, and long random runs. */
@@ -117,7 +134,11 @@ const wellFormed = (text: string) => text.replace(/\p{Surrogate}/gu, "\ufffd");
 
 const allForms = (secrets: Iterable<string>) => new Set([...secrets].filter((s) => s.trim().length >= MIN_SECRET).flatMap(formsOf));
 
-const redactWith = (text: string, forms: Iterable<string>) => redactAll(text, [...copies(text, forms), ...suspicious(text)]);
+function redactWith(raw: string, forms: Iterable<string>): string {
+  // Tasky drops these from every text (lib/runner.ts), and would make the parts around them one again.
+  const text = raw.replace(/[^\P{Cc}\t\n]|\p{Surrogate}/gu, "");
+  return redactAll(text, [...copies(text, forms), ...suspicious(text)]);
+}
 
 /** Replaces these secrets, and all that looks like one. A secret of fewer than 16 characters is left out. */
 export function redactor(secrets: string[]): (text: string) => string {
@@ -188,7 +209,8 @@ export function createRedactor({ token, home = homedir(), log = () => {} }: { to
       for (let from = 0; ; from += WINDOW) {
         const text = oneByteEach(bytes.subarray(from, from + WINDOW + shared));
         if (!copies(text, needles).next().done) return true;
-        for (const [start] of shaped(text)) if (start || !from) return true;
+        const rest = text.replace(LONG_BASE64, (run) => (/[+/]/.test(run) ? " " : run));
+        for (const [start] of shaped(rest, surelyToken)) if (start || !from) return true;
         if (from + WINDOW + shared >= bytes.length) return false;
         await new Promise((done) => setImmediate(done));
       }
@@ -232,7 +254,7 @@ function readLogin(file: string): { version: string; values: string[]; whole: bo
 
 function textsIn(value: unknown): string[] {
   if (typeof value === "string") return [value];
-  return value && typeof value === "object" ? Object.values(value).flatMap(textsIn) : [];
+  return value && typeof value === "object" ? Object.entries(value).flatMap(([name, inside]) => (NOT_SECRET.has(name) ? [] : textsIn(inside))) : [];
 }
 
 /**
@@ -241,7 +263,8 @@ function textsIn(value: unknown): string[] {
  * what keeps this fast: an open quote is read through only once.
  */
 function quotedIn(text: string): string[] {
-  return Array.from(text.matchAll(/"((?:[^"\\]+|\\.)*)(?:"|\\?$)(\s{0,20}:)?/gsu)).flatMap(([, value, field]) => {
+  const other = text.replace(/"(?:scopes|subscriptionType|rateLimitTier)"\s{0,20}:\s{0,20}(?:"[^"]*(?:"|$)|\[(?:\s{0,20}"[^"]*(?:"|$)\s{0,20},?){0,50})/gu, "");
+  return Array.from(other.matchAll(/"((?:[^"\\]+|\\.)*)(?:"|\\?$)(\s{0,20}:)?/gsu)).flatMap(([, value, field]) => {
     if (field) return [];
     try {
       return [JSON.parse(`"${value}"`) as string];

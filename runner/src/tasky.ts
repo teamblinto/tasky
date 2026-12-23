@@ -1,7 +1,7 @@
 // Calls to Tasky's runner API (docs/ai-workflow-implementation-plan.md §6.2).
 // Network errors, 408, 429, 5xx and a 4xx that isn't Tasky's (a proxy's) are
 // tried again until the caller's signal aborts or the run's lease turns out to
-// be lost. Nothing here writes a log, and no
+// be lost. A file is given up after a while. Nothing here writes a log, and no
 // error holds the address, the token or anything that was sent.
 //
 // What the callers must do themselves: remove secrets from a text before it
@@ -11,6 +11,9 @@ import type { ClaimBody, ClaimReply, EventsBody, EventsReply, FinishBody, Finish
 const TIMEOUT = 30_000;
 /** For a file's bytes: 25 MiB, Tasky's limit, takes 210 s at 1 Mbit/s. */
 const FILE_TIMEOUT = 300_000;
+/** For how long a file is tried again. Longer for an upload: a deploy of Tasky must not cost a result. */
+const DOWNLOAD_PATIENCE = 120_000;
+const UPLOAD_PATIENCE = 600_000;
 const MAX_WAIT = 30_000;
 /** A `retry-after` is obeyed up to this. */
 const MAX_RETRY_AFTER = 300_000;
@@ -23,6 +26,23 @@ class BadAnswer extends Error {}
 export class LeaseLost extends Error {
   constructor() {
     super("The run's lease is lost");
+  }
+}
+/**
+ * The run was cancelled, or given up, and its lease still holds: Tasky gives
+ * and takes nothing for it any more, but still waits for a finish with
+ * `canceled`. Only the calls for the task and its files throw this;
+ * `sendEvents` answers `cancel` instead.
+ */
+export class RunCanceled extends Error {
+  constructor() {
+    super("The run is cancelled");
+  }
+}
+/** A file was tried for long enough. */
+export class Unreachable extends Error {
+  constructor() {
+    super("Tasky could not give or take the file");
   }
 }
 export class BadToken extends Error {
@@ -56,6 +76,8 @@ type Call = {
   stop?: AbortSignal;
   /** `lease_lost` doesn't mean here that the run is gone (`held`). */
   maybe?: boolean;
+  /** No further try that would begin later than this. Without it, tries never end. */
+  patience?: number;
 };
 
 export function createTasky(o: { url: string; token: string; fetch?: typeof fetch; onRetry?: (call: string, why: string) => void }) {
@@ -70,6 +92,7 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
     // composite for as long as its source lives, and `stop` lives as long as the process.
     const either = c.signal ?? c.stop ?? new AbortController().signal;
 
+    const began = performance.now();
     for (let tries = 0; ; tries++) {
       if (c.lease && lost.has(c.lease)) throw new LeaseLost();
       c.signal?.throwIfAborted();
@@ -112,6 +135,7 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
         c.signal?.removeEventListener("abort", abort);
       }
       either.throwIfAborted();
+      if (c.patience !== undefined && performance.now() - began + wait > c.patience) throw new Unreachable();
       o.onRetry?.(name, why);
       await sleep(wait, either);
       either.throwIfAborted();
@@ -123,23 +147,33 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
 
   const runPath = (run: string, what: string) => `runs/${encodeURIComponent(run)}/${what}`;
 
-  const events = (run: string, lease: string, body: unknown, signal?: AbortSignal) =>
-    post<EventsReply>("events", runPath(run, "events"), body, (a) => typeof a.cancel === "boolean", { lease, signal });
+  const events = (run: string, lease: string, body: unknown, c: Pick<Call, "signal" | "patience">) =>
+    post<EventsReply>("events", runPath(run, "events"), body, (a) => typeof a.cancel === "boolean", { ...c, lease });
 
   /**
    * For the task and its files. Tasky refuses them for a run it has requeued,
    * until events take the run back, and for a cancelled one, which can still be
-   * finished. So only the answer to events says whether the lease is lost.
+   * finished. Only the answer to events tells these apart from a lost lease.
    */
   async function held<T>(run: string, lease: string, c: Call, go: (c: Call) => Promise<T>): Promise<T> {
     const own = { ...c, lease, maybe: true };
+    // Throws LeaseLost if it is lost.
+    const ask = async (refused: unknown) => {
+      if (!(refused instanceof LeaseLost) || lost.has(lease)) throw refused;
+      if ((await events(run, lease, { events: [] }, { signal: c.signal, patience: c.patience })).cancel) throw new RunCanceled();
+    };
     try {
       return await go(own);
     } catch (error) {
-      if (!(error instanceof LeaseLost) || lost.has(lease)) throw error;
+      await ask(error);
     }
-    await events(run, lease, { events: [] }, c.signal);
-    return go(own);
+    try {
+      return await go(own);
+    } catch (error) {
+      // Cancelled just now, maybe.
+      await ask(error);
+      throw error;
+    }
   }
 
   return {
@@ -148,7 +182,7 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
 
     /** Sent in as many calls as their number and size need. An empty list renews the lease. */
     async sendEvents(run: string, lease: string, body: EventsBody, signal?: AbortSignal): Promise<EventsReply> {
-      const send = (b: unknown) => events(run, lease, b, signal);
+      const send = (b: unknown) => events(run, lease, b, { signal });
       let cancel = false;
       for (const batch of batches(fitEvents(body))) {
         const sent = JSON.stringify(batch);
@@ -195,12 +229,12 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
       held(run, lease, { signal }, (c) => call("task", runPath(run, "task"), c, answer<TaskForRun>((a) => typeof a.name === "string"))),
 
     getFile: (run: string, lease: string, id: string, signal?: AbortSignal) =>
-      held(run, lease, { signal, timeout: FILE_TIMEOUT }, (c) => call("file", runPath(run, `files?${new URLSearchParams({ id })}`), c, async (res) => new Uint8Array(await res.arrayBuffer()))),
+      held(run, lease, { signal, timeout: FILE_TIMEOUT, patience: DOWNLOAD_PATIENCE }, (c) => call("file", runPath(run, `files?${new URLSearchParams({ id })}`), c, async (res) => new Uint8Array(await res.arrayBuffer()))),
 
     async putFile(run: string, lease: string, file: { id: string; name: string; data: Uint8Array<ArrayBuffer> }, signal?: AbortSignal): Promise<void> {
       const path = runPath(run, `files?${new URLSearchParams({ id: file.id, name: file.name })}`);
       try {
-        const c: Call = { method: "POST", signal, type: "application/octet-stream", body: file.data, timeout: FILE_TIMEOUT };
+        const c: Call = { method: "POST", signal, type: "application/octet-stream", body: file.data, timeout: FILE_TIMEOUT, patience: UPLOAD_PATIENCE };
         await held(run, lease, c, (own) => call("upload", path, own, answer<{ id: string }>((a) => typeof a.id === "string")));
       } catch (error) {
         // The runner chose the id, so this file is already there.

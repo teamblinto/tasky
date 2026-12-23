@@ -11,12 +11,14 @@ import { ATTACHMENT_LIMIT } from "../../lib/files.ts";
 import { isValidId } from "../../lib/ids.ts";
 import type { RunJob, TaskForRun } from "../../lib/runner.ts";
 import { inputName } from "./prompt.ts";
-import { TaskyError, type Tasky } from "./tasky.ts";
+import { TaskyError, Unreachable, type Tasky } from "./tasky.ts";
 
 /** For Claude. It names no path. */
 export class Refused extends Error {}
 
 const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK } = constants;
+/** Of all files in inputs/ together. */
+const MAX_INPUTS = 1024 ** 3;
 const PART = ".tasky-part-";
 const REMOVING = ".tasky-removing-";
 /** Claude Code shortens the name of a session folder in some places above this. */
@@ -75,7 +77,8 @@ const sessionName = (dir: string) => dir.replace(/[^a-zA-Z0-9]/g, "-");
 /**
  * Makes the task's folder, or completes it, and downloads the files that aren't
  * there yet. `task` saves a call when the caller has it already. The answer is
- * the folder's real path, which is Claude's working folder.
+ * the folder's real path, which is Claude's working folder. A file that is too
+ * much or that Tasky can't give is left out: see `missingInputs`.
  */
 export async function prepareFolder(job: RunJob, tasky: Tasky, o: { home?: string; task?: TaskForRun; signal?: AbortSignal } = {}): Promise<string> {
   if (!isValidId(job.projectId) || !isValidId(job.taskId)) throw new Error("The task or its project has no valid id");
@@ -99,8 +102,10 @@ export async function prepareFolder(job: RunJob, tasky: Tasky, o: { home?: strin
       try {
         await fetchInput(dir, file, () => tasky.getFile(job.id, job.lease, file.id, o.signal));
       } catch (error) {
-        // Deleted since the task was read.
-        if (!(error instanceof TaskyError && error.status === 404)) throw error;
+        // Then the next ones would wait as long for nothing.
+        if (error instanceof Unreachable) break;
+        // Too much, or deleted since the task was read.
+        if (!(error instanceof Refused) && !(error instanceof TaskyError && error.status === 404)) throw error;
       }
     }
     return dir;
@@ -111,13 +116,29 @@ export async function prepareFolder(job: RunJob, tasky: Tasky, o: { home?: strin
   }
 }
 
+const isInput = (inputs: Folder, name: string) => {
+  const there = lstatSync(inputs.at(name), { throwIfNoEntry: false });
+  return there !== undefined && there.isFile() && there.nlink === 1;
+};
+
+/** The ids of the files that aren't in inputs/, to tell Claude. */
+export function missingInputs(dir: string, files: { id: string; name: string }[]): Set<string> {
+  const inputs = openFolder(dir, "inputs");
+  try {
+    return new Set(files.filter((file) => !isInput(inputs, inputName(file))).map((file) => file.id));
+  } finally {
+    inputs.close();
+  }
+}
+
 /** Puts a file into inputs/ unless it is there, and gives its name there. */
-export async function fetchInput(dir: string, file: { id: string; name: string }, get: () => Promise<Uint8Array>): Promise<string> {
+export async function fetchInput(dir: string, file: { id: string; name: string; size: number }, get: () => Promise<Uint8Array>): Promise<string> {
   const name = inputName(file);
   const inputs = openFolder(dir, "inputs");
   try {
-    const there = lstatSync(inputs.at(name), { throwIfNoEntry: false });
-    if (there?.isFile() && there.nlink === 1) return name;
+    if (isInput(inputs, name)) return name;
+    const used = readdirSync(inputs.at(".")).reduce((sum, n) => sum + (lstatSync(inputs.at(n), { throwIfNoEntry: false })?.size ?? 0), 0);
+    if (used + file.size > MAX_INPUTS) throw new Refused("This file was not downloaded: the files in inputs/ may take 1 GB together. Say in your summary that you did not see it.");
     const data = await get();
     // Whole or not at all. The rename replaces a link instead of following it.
     const part = inputs.at(PART + randomBytes(8).toString("hex"));
@@ -147,16 +168,15 @@ function outputSteps(dir: string, given: unknown): string[] {
 /** Reads a file in outputs/ whole. Throws `Refused` for anything but an ordinary file of 1 byte to 25 MiB. */
 export async function readOutput(dir: string, given: string): Promise<{ path: string; data: Buffer }> {
   const steps = outputSteps(dir, given);
+  const name = steps[steps.length - 1];
+  let folder: Folder | undefined;
   let file: FileHandle;
   try {
-    const folder = openFolder(dir, ...steps.slice(0, -1));
-    try {
-      // O_NONBLOCK: opening a pipe would wait for its other end.
-      file = await open(folder.at(steps[steps.length - 1]), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
-    } finally {
-      folder.close();
-    }
+    folder = openFolder(dir, ...steps.slice(0, -1));
+    // O_NONBLOCK: opening a pipe would wait for its other end.
+    file = await open(folder.at(name), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   } catch (error) {
+    folder?.close();
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT") throw new Refused("There is no such file in outputs/.");
     if (code === "ELOOP" || code === "ENOTDIR") throw new Refused("This path is or goes through a link or a file. Only ordinary files can be saved.");
@@ -176,11 +196,32 @@ export async function readOutput(dir: string, given: string): Promise<{ path: st
     if (BigInt(size) !== before.size || after.size !== before.size || after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs) {
       throw new Refused("This file changed while it was read. Try again when it is finished.");
     }
+    // Only now is it sure that this is no second name of a file elsewhere: its one name is the one in outputs/.
+    const there = lstatSync(folder.at(name), { bigint: true, throwIfNoEntry: false });
+    if (!there || there.dev !== after.dev || there.ino !== after.ino || there.nlink !== 1n) {
+      throw new Refused("This file was replaced or removed while it was read. Try again when it is finished.");
+    }
     return { path: steps.join("/"), data: data.subarray(0, size) };
   } finally {
+    folder.close();
     await file.close();
   }
 }
+
+/** Whether outputs/ itself has something by this name. */
+export function isOutput(dir: string, name: string): boolean {
+  if (!name || name.includes("/") || name.includes("\0") || Buffer.byteLength(name) > 255) return false;
+  const outputs = folderIfThere(dir, "outputs");
+  if (!outputs) return false;
+  try {
+    return lstatSync(outputs.at(name), { throwIfNoEntry: false }) !== undefined;
+  } finally {
+    outputs.close();
+  }
+}
+
+type Log = (line: string) => void;
+const codeOf = (error: unknown) => (error as NodeJS.ErrnoException).code ?? "Error";
 
 /** Every folder with tasks, as its steps below `home`. */
 function taskParents(home: string): string[][] {
@@ -195,20 +236,42 @@ function taskParents(home: string): string[][] {
   }
 }
 
-/** The tasks that have a folder here, for the claim's `folders`. */
-export function taskFolders({ home = homedir() }: { home?: string } = {}): string[] {
+/** The folder for `work`, if it is there. One that can't be opened or used is logged, and the caller goes on. */
+async function within(log: Log, base: string, steps: string[], work: (folder: Folder) => void | Promise<void>): Promise<void> {
+  let folder: Folder | null = null;
+  try {
+    folder = folderIfThere(base, ...steps);
+    if (folder) await work(folder);
+  } catch (error) {
+    log(`a folder with tasks or sessions can't be used (${codeOf(error)})`);
+  } finally {
+    folder?.close();
+  }
+}
+
+/**
+ * The tasks that have a folder here, for the claim's `folders`. In another order
+ * each time: a claim holds 1,000, and the others must get their turn.
+ */
+export function taskFolders({ home = homedir(), log = () => {} }: { home?: string; log?: Log } = {}): string[] {
   const found = new Set<string>();
   const real = realpathSync(home);
   for (const steps of taskParents(real)) {
-    const tasks = folderIfThere(real, ...steps);
-    if (!tasks) continue;
+    let tasks: Folder | null = null;
     try {
+      tasks = folderIfThere(real, ...steps);
+      if (!tasks) continue;
       for (const entry of readdirSync(tasks.at("."), { withFileTypes: true })) if (entry.isDirectory() && isValidId(entry.name)) found.add(entry.name);
+    } catch (error) {
+      log(`the folders of a project can't be listed (${codeOf(error)})`);
     } finally {
-      tasks.close();
+      tasks?.close();
     }
   }
-  return [...found];
+  return [...found]
+    .map((id) => ({ id, at: Math.random() }))
+    .sort((a, b) => a.at - b.at)
+    .map(({ id }) => id);
 }
 
 /** Moves a folder out of the way, in the one it is in. False if there is none by that name. */
@@ -222,42 +285,41 @@ function setAside(folder: Folder, name: string): boolean {
  * Deletes the folders of these tasks and Claude's sessions in them, and gives
  * the ids that had one. Skipped: what isn't an id, and a task whose run still
  * goes on (`isRunning`). From the question to the renaming nothing else runs
- * here, so a run that starts later gets a new folder.
+ * here, so a run that starts later gets a new folder. What can't be deleted is
+ * logged and tried again the next time.
  */
-export async function removeFolders(ids: string[], { home = homedir(), isRunning }: { home?: string; isRunning: (taskId: string) => boolean }): Promise<string[]> {
+export async function removeFolders(ids: string[], { home = homedir(), isRunning, log = () => {} }: { home?: string; isRunning: (taskId: string) => boolean; log?: Log }): Promise<string[]> {
   const real = realpathSync(home);
   const sessionSteps = [".claude", "projects"];
   const removed = new Set<string>();
   const parents = taskParents(real);
-  const sessions = folderIfThere(real, ...sessionSteps);
-  try {
-    for (const steps of parents) {
-      const tasks = folderIfThere(real, ...steps);
-      if (!tasks) continue;
-      try {
-        for (const id of new Set(ids)) {
-          if (!isValidId(id) || isRunning(id) || !lstatSync(tasks.at(id), { throwIfNoEntry: false })?.isDirectory()) continue;
+  for (const steps of parents) {
+    await within(log, real, steps, async (tasks) => {
+      for (const id of new Set(ids)) {
+        if (!isValidId(id) || isRunning(id) || !lstatSync(tasks.at(id), { throwIfNoEntry: false })?.isDirectory()) continue;
+        let sessions: Folder | null = null;
+        try {
           // The sessions first: a task whose folder is still there is offered to Tasky again.
+          sessions = folderIfThere(real, ...sessionSteps);
           if (sessions) setAside(sessions, sessionName(path.join(real, ...steps, id)));
           if (setAside(tasks, id)) removed.add(id);
+        } catch (error) {
+          log(`the folder of task ${id} can't be removed (${codeOf(error)})`);
+        } finally {
+          sessions?.close();
         }
-      } finally {
-        tasks.close();
       }
-    }
-  } finally {
-    sessions?.close();
+    });
   }
   // Also what an earlier removal didn't finish.
   for (const steps of [...parents, sessionSteps]) {
-    const folder = folderIfThere(real, ...steps);
-    if (!folder) continue;
-    try {
-      // rm deletes a link, never what it leads to.
-      for (const name of readdirSync(folder.at("."))) if (name.startsWith(REMOVING)) await rm(folder.at(name), { recursive: true, force: true });
-    } finally {
-      folder.close();
-    }
+    await within(log, real, steps, async (folder) => {
+      for (const name of readdirSync(folder.at("."))) {
+        if (!name.startsWith(REMOVING)) continue;
+        // rm deletes a link, never what it leads to.
+        await rm(folder.at(name), { recursive: true, force: true }).catch((error: unknown) => log(`a removed folder can't be deleted (${codeOf(error)})`));
+      }
+    });
   }
   return [...removed];
 }

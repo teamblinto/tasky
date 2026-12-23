@@ -49,15 +49,15 @@ The project's and the stage's instructions go into the system prompt. The task i
 
 ## Folders and files
 
-A task's folder is `~/projects/<project id>/tasks/<task id>`, for this user only. The files people attached are in `inputs/`, and Claude puts what it delivers in `outputs/`. `src/workspace.ts` follows no link in there. When Tasky says that a folder may go, it is deleted with Claude's sessions of that folder in `~/.claude/projects`, unless the task has a run.
+A task's folder is `~/projects/<project id>/tasks/<task id>`, for this user only. The files people attached are in `inputs/`, and Claude puts what it delivers in `outputs/`. `src/workspace.ts` follows no link in there. Attached files are downloaded up to 1 GB for a task. Claude is told which ones are missing. When Tasky says that a folder may go, it is deleted with Claude's sessions of that folder in `~/.claude/projects`, unless the task has a run.
 
 `src/tools.ts` has Tasky's tools for Claude. `save_output` takes one ordinary file in `outputs/`, at most 25 MB.
 
 ## Secrets
 
-`src/redact.ts` removes secrets from every text before it leaves: the runner's token, every text of 16 characters or more in `~/.claude/.credentials.json`, also as JSON, in a URL, in hex or in base64, and what looks like a key, a token or a password in an address. If the login file can't be read, that is logged, and the values known so far still count.
+`src/redact.ts` removes secrets from every text before it leaves: the runner's token, every text of 16 characters or more in `~/.claude/.credentials.json` (not its scopes and the plan's name), also as JSON, in a URL, in hex or in base64, and what looks like a key, a token or a password in an address. If the login file can't be read, that is logged, and the values known so far still count.
 
-A file that holds one is not delivered. Not found is a secret in parts or encoded twice, in base64 with line breaks, or inside an image, a PDF or an archive that packs its contents.
+A file that holds one is not delivered. Not found is a secret in parts or encoded twice, with a line break in it, or with HTML entities or `\u` escapes for ordinary characters. Nor one inside an image, a PDF or an archive that packs its contents.
 
 ## Updating the Claude Agent SDK
 

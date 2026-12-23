@@ -206,6 +206,26 @@ describe("inputName", () => {
   it.each(["..", "../x", "", "F000000001", "f0000000001"])("refuses the id %j", (id) => expect(() => inputName({ id, name: "a" })).toThrow());
 });
 
+describe("attached files that are not in inputs/", () => {
+  const files = ["a", "b"].map((name, n) => ({ id: `f00000000${n}`, name: `${name}.txt`, size: 1024, type: "text/plain" }));
+  it("says so in the first message", () => {
+    const { data, before } = parts(firstMessage(task({ files }), job(), new Set(["f000000001"])));
+    expect(data).toContain("- inputs/f000000000-a.txt (1 KB)\n- NOT in inputs/: f000000001-b.txt (1 KB)");
+    expect(before).toContain("read_attachment");
+  });
+  it("says so in a later message, and nothing when none is missing", () => {
+    const next = { kind: "resume", text: "" } as const;
+    expect(nextMessage(job(next), task({ files }), new Set(["f000000001"])).message.content).toMatch(/^Continue from where you left off\.\n\n\[.*f000000001-b\.txt.*\]$/);
+    expect(nextMessage(job(next), task({ files }), new Set()).message.content).toBe("Continue from where you left off.");
+  });
+  it("names only some of very many", () => {
+    const many = Array.from({ length: 2000 }, (_, n) => ({ ...files[0], id: String(n).padStart(10, "0") }));
+    const text = nextMessage(job({ kind: "resume", text: "" }), task({ files: many }), new Set(many.map((f) => f.id))).message.content as string;
+    expect(text.length).toBeLessThan(3_000);
+    expect(text).toContain("1980 more");
+  });
+});
+
 describe("nextMessage", () => {
   it("sends the task first", () => {
     const m = nextMessage(job(), task());

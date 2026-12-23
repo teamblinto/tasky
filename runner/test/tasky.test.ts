@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { claimBody, eventsBody, finishBody, type FinishBody, type RunEvent } from "../../lib/runner.ts";
-import { BadToken, createTasky, LeaseLost, TaskyError, type Tasky } from "../src/tasky.ts";
+import { BadToken, createTasky, LeaseLost, RunCanceled, TaskyError, Unreachable, type Tasky } from "../src/tasky.ts";
 import { fakeTasky, type Answer, type Call } from "./fake-tasky.ts";
 
 const TOKEN = `tskr_${"a".repeat(43)}`;
@@ -135,12 +135,41 @@ describe("refusals", () => {
       expect(t.calls.map(isEvents)).toEqual([false, true]);
     });
 
-    it.each(calls)("%s of a cancelled run fails, and the run can still be finished", async (_, go) => {
+    it.each(calls)("%s of a cancelled run fails in its own way, and the run can still be finished", async (_, go) => {
       const t = await serving((call) => (isEvents(call) ? { json: { cancel: true } } : call.url.endsWith("/finish") ? { json: { state: "canceled" } } : lost));
-      await expect(go(t.tasky)).rejects.toBeInstanceOf(LeaseLost);
-      expect(t.calls).toHaveLength(3);
+      const error = await go(t.tasky).catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(RunCanceled);
+      expect(error).not.toBeInstanceOf(LeaseLost);
+      expect(t.calls).toHaveLength(2);
       await expect(t.tasky.finish(RUN, LEASE, { outcome: "canceled" })).resolves.toEqual({ state: "canceled" });
     });
+  });
+
+  it("sees a cancel that comes between the events and the second try", async () => {
+    let asked = 0;
+    const t = await serving((call) => (call.url.endsWith("/events") ? { json: { cancel: asked++ > 0 } } : { status: 409, json: { error: "lease_lost" } }));
+    await expect(t.tasky.getTask(RUN, LEASE)).rejects.toBeInstanceOf(RunCanceled);
+    expect(t.calls).toHaveLength(4);
+  });
+
+  it("gives a file up when Tasky keeps failing: a download after 2 minutes, an upload after 10", async () => {
+    vi.useFakeTimers();
+    const s = stubbed(() => reply(500));
+    const results: unknown[] = [];
+    void s.tasky.getFile(RUN, LEASE, "file123456").catch((e: unknown) => results.push(e));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(results).toEqual([]);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(results[0]).toBeInstanceOf(Unreachable);
+    void s.tasky.putFile(RUN, LEASE, { id: "file123456", name: "a", data: new Uint8Array([1]) }).catch((e: unknown) => results.push(e));
+    await vi.advanceTimersByTimeAsync(540_000);
+    expect(results).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(results[1]).toBeInstanceOf(Unreachable);
+    // Nothing of the kind for a finish.
+    void s.tasky.finish(RUN, LEASE, { outcome: "paused" }).catch((e: unknown) => results.push(e));
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(results).toHaveLength(2);
   });
 
   it("says nothing of the address, the token or the body in an error or a retry", async () => {

@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { eventsBody, type RunJob, type TaskForRun } from "../../lib/runner.ts";
 import { TASKY_TOOLS } from "../src/claude.ts";
 import { createRedactor } from "../src/redact.ts";
-import { createTasky, LeaseLost } from "../src/tasky.ts";
+import { createTasky, LeaseLost, RunCanceled, Unreachable } from "../src/tasky.ts";
 import { taskyTools, type ToolContext, type ToolEvent } from "../src/tools.ts";
 import { prepareFolder } from "../src/workspace.ts";
 import { fakeTasky, type Answer, type Call } from "./fake-tasky.ts";
@@ -113,7 +113,7 @@ describe("get_task and list_comments", () => {
 
   it("gives a huge task in parts that add up to all of it, from one moment", async () => {
     task.description = Array.from({ length: 9_000 }, (_, n) => `w${n} 😀`).join("");
-    const whole = JSON.stringify({ ...task, comments: undefined }, null, 1);
+    const whole = JSON.stringify({ ...task, comments: undefined, files: [{ ...task.files[0], inInputs: false }] }, null, 1);
     let all = "";
     let offset: number | undefined;
     do {
@@ -140,6 +140,19 @@ describe("get_task and list_comments", () => {
 });
 
 describe("read_attachment", () => {
+  it("shows in get_task which files are in inputs/", async () => {
+    expect((await ask("get_task")).text).toContain('"inInputs": false');
+    await ask("read_attachment", { fileId: "aaaaaaaaaa" });
+    expect((await ask("get_task")).text).toContain('"inInputs": true');
+  });
+
+  it("refuses above 1 GB for the task", async () => {
+    writeFileSync(path.join(dir, "inputs/there"), "");
+    truncateSync(path.join(dir, "inputs/there"), 1024 ** 3);
+    expect(await ask("read_attachment", { fileId: "aaaaaaaaaa" })).toMatchObject({ error: true, text: expect.stringContaining("1 GB") });
+    expect(calls.some((c) => c.url.includes("/files?"))).toBe(false);
+  });
+
   it("downloads a file once and gives its path in the folder", async () => {
     expect(await ask("read_attachment", { fileId: "aaaaaaaaaa" })).toEqual({ text: "inputs/aaaaaaaaaa-brief.txt", error: false });
     await ask("read_attachment", { fileId: "aaaaaaaaaa" });
@@ -171,6 +184,12 @@ describe("post_progress", () => {
     vi.advanceTimersByTime(1);
     await ask("post_progress", { text: "later" });
     expect(events).toHaveLength(2);
+  });
+
+  it("sends nothing once the run is stopped", async () => {
+    stop.abort();
+    expect(await ask("post_progress", { text: "still here" })).toEqual({ text: "This run is being stopped.", error: true });
+    expect(events).toEqual([]);
   });
 
   it("refuses an empty or a long text", async () => {
@@ -235,6 +254,29 @@ describe("save_output", () => {
     expect((await ask("save_output", { path: "outputs/page.html" })).error).toBe(true);
     expect(uploads()).toEqual([]);
     expect(JSON.stringify(checked())).not.toContain(TOKEN);
+  });
+
+  it.each([
+    ["the token", TOKEN],
+    ["a login token", `sk-ant-oat01-${"Ab3dE".repeat(17)}`],
+    ["a login value of no known form", "stand-in access value 1"],
+    ["one with a slash", "standin/access+VALUE=noShape0001"],
+  ])("refuses a name with %s in it, wherever the name would be cut, and sends no part of it", async (_, secret) => {
+    writeFileSync(path.join(root, "home/.claude/.credentials.json"), JSON.stringify({ a: "stand-in access value 1", b: "standin/access+VALUE=noShape0001" }));
+    put("a.txt");
+    const names = [150, 180, 199].map((n) => `${"n".repeat(n - 1)}_${secret}.txt`);
+    // Tasky drops such a character from a name, and the parts would be one again.
+    for (const name of [...names, `${secret}.txt`, `x/${secret}`, `${secret.slice(0, 12)}\u0001${secret.slice(12)}.txt`]) {
+      expect((await ask("save_output", { path: "outputs/a.txt", name })).error).toBe(true);
+    }
+    // As the file's own path too.
+    mkdirSync(path.dirname(path.join(dir, "outputs", secret)), { recursive: true });
+    put(secret);
+    expect((await ask("save_output", { path: `outputs/${secret}` })).error).toBe(true);
+    expect((await ask("save_output", { path: `outputs/none/${secret}` })).error).toBe(true);
+    expect(uploads()).toEqual([]);
+    const said = JSON.stringify(checked());
+    for (let n = 0; n + 8 <= secret.length; n++) expect(said).not.toContain(secret.slice(n, n + 8));
   });
 
   it("does not upload the same file twice, but does a changed one", async () => {
@@ -314,6 +356,42 @@ describe("saveListed", () => {
     const ids = await tools.saveListed(["outputs/a.md"]);
     expect(sent()).toEqual(["First.md", "First.md"]);
     expect(ids).toEqual([idOf(uploads()[1])]);
+  });
+
+  it("looks for a listed file in outputs/ before it takes the text for an id or an earlier name", async () => {
+    mkdirSync(path.join(dir, "outputs/sub"));
+    put("sub/report.md", "draft");
+    await ask("save_output", { path: "outputs/sub/report.md" });
+    put("report.md", "final");
+    put("changelog1", "log");
+    const ids = await tools.saveListed(["report.md", "changelog1"]);
+    expect(uploads().map((c) => c.body.toString())).toEqual(["draft", "final", "log"]);
+    expect(ids).toEqual(uploads().map(idOf));
+  });
+
+  it("says so when Claude lists more than it may save", async () => {
+    await tools.saveListed(Array.from({ length: 53 }, (_, n) => `earlier${String(n).padStart(3, "0")}`));
+    expect(checked()).toMatchObject([{ kind: "file", payload: { name: "3 more files", fileId: null } }]);
+  });
+
+  it("doesn't wait for each file when Tasky can't be reached", async () => {
+    const putFile = vi.fn(async () => {
+      throw new Unreachable();
+    });
+    put("a.md");
+    put("b.md");
+    await expect(taskyTools({ ...ctx, tasky: { ...ctx.tasky, putFile } }).saveListed(["a.md", "b.md"])).resolves.toEqual([]);
+    expect(putFile).toHaveBeenCalledTimes(1);
+    expect(checked()).toMatchObject([{ payload: { name: "a.md", fileId: null } }, { payload: { name: "b.md", fileId: null } }]);
+  });
+
+  it("tells the caller when the run is cancelled", async () => {
+    const putFile = async () => {
+      throw new RunCanceled();
+    };
+    put("a.md");
+    await expect(taskyTools({ ...ctx, tasky: { ...ctx.tasky, putFile } }).saveListed(["a.md"])).rejects.toBeInstanceOf(RunCanceled);
+    expect(events).toEqual([]);
   });
 
   it("tells the caller when the lease is lost", async () => {
@@ -418,6 +496,15 @@ describe("packing when zip misbehaves", () => {
     await expect(saving).resolves.toEqual([]);
     expect(checked()).toMatchObject([{ payload: { fileId: null } }]);
     expect(leftovers()).toEqual([]);
+  });
+
+  it("ends with the run", async () => {
+    zip("exec sleep 1000");
+    const saving = save();
+    await vi.waitFor(() => readFileSync(path.join(root, "env")));
+    stop.abort();
+    expect(await saving).toEqual({ text: "This run is being stopped.", error: true });
+    expect([events, leftovers()]).toEqual([[], []]);
   });
 
   it("clears away what a killed runner left, but nothing new", async () => {

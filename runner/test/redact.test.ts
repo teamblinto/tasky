@@ -30,6 +30,21 @@ describe("known secrets", () => {
     expect(log).toEqual([]);
   });
 
+  it.each([
+    ["whole", (login: object) => JSON.stringify(login)],
+    ["cut off", (login: object) => JSON.stringify(login).slice(0, -1)],
+  ])("takes the scopes and the plan for no secret, in a login file that is %s", async (_, write) => {
+    const words = ["user:sessions:claude_code", "user:mcp_servers", "default_claude_max_20x", "a-very-long-plan-name"];
+    save(write({ claudeAiOauth: { scopes: words.slice(0, 2), rateLimitTier: words[2], subscriptionType: words[3], accessToken: ACCESS } }));
+    const r = make();
+    expect(r.redact(`${words.join(" ")} ${ACCESS}`)).toBe(`${words.join(" ")} [redacted]`);
+    expect(await r.isIn(Buffer.from(words.join()))).toBe(false);
+  });
+
+  it("finds a secret that characters which Tasky drops are in", () => {
+    expect(make().redact(`a ${ACCESS.slice(0, 9)}\u0001${ACCESS.slice(9, 12)}\ud800\r${ACCESS.slice(12)} b`)).toBe("a [redacted] b");
+  });
+
   it("replaces every copy, also side by side", () => {
     expect(make().redact(`${ACCESS}${ACCESS}, x${TOKEN}y`)).toBe("[redacted][redacted], x[redacted]y");
   });
@@ -141,13 +156,17 @@ describe("things that look like a secret", () => {
     ["sk-ant-api03-abcdefgh12345678"],
     ["ghp_abcdefgh12345678"],
     ["github_pat_abcdefgh12345678"],
-    ["AKIAABCDEFGH1234"],
+    ["AKIAABCDEFGH12345678"],
     ["npm_abcdefgh12345678"],
     ["tskr_abcdefgh12345678"],
     ["eyJhbGciOi.eyJzdWIiOi.c2lnbmF0dXJl"],
   ])("replaces %s", async (secret) => {
     expect(make().redact(`x ${secret}, y`)).toBe("x [redacted], y");
     expect(await make().isIn(Buffer.from(`x,${secret},y`))).toBe(true);
+  });
+
+  it("finds one after an underscore, as in a file's name", () => {
+    expect(make().redact("final_sk-ant-api03-abcdefgh12345678")).toBe("final_[redacted]");
   });
 
   it("replaces an address with a password", () => {
@@ -165,6 +184,22 @@ describe("things that look like a secret", () => {
 });
 
 describe("files", () => {
+  it.each(["sk-learn-tutorial-x", "task-sk-management-plan", "npm_package_name1", "hf_transformers_v2model", "sk-section-1200-wide-hero-banner", "AKIAabcdefgh1234"])("takes %s for no secret", async (name) => {
+    expect(await make().isIn(`<a class="${name}">`)).toBe(false);
+  });
+
+  it.each([`sk-${"a1B2".repeat(12)}`, `npm_${"a1B2".repeat(9)}`, `hf_${"aBc1D".repeat(6)}`, "sk-ant-abcdefgh", "AKIAABCDEFGH12345678", `AIza${"aB1_-".repeat(7)}`])("finds %s", async (secret) => {
+    expect(await make().isIn(`key=${secret}\n`)).toBe(true);
+  });
+
+  it("takes nothing in a picture's base64 for a token by its form, but finds a known secret there", async () => {
+    const picture = "Ab3+Cd/9".repeat(100);
+    const page = (inside: string) => `<img src="data:image/png;base64,${picture}/${inside}/${picture}">`;
+    expect(await make().isIn(page(`AIza${"aB1c2".repeat(7)}`))).toBe(false);
+    expect(await make().isIn(page(Buffer.from(`xx${ACCESS}xx`).toString("base64")))).toBe(true);
+    expect(await make().isIn(`${page("")} AIza${"aB1c2".repeat(7)}`)).toBe(true);
+  });
+
   const utf16be = (text: string) => Buffer.from(text, "utf16le").swap16();
 
   it.each([
