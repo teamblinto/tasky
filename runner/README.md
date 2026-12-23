@@ -121,6 +121,8 @@ Dependabot leaves `@anthropic-ai/claude-agent-sdk` alone: its version is changed
 
 `scripts/check-server.ts` runs the runner's own code with the real login and no Tasky: reads and writes outside a task's folder, instructions planted in a task, `@path` in a message, the web tools, a cancel with a process that ignores signals, Remote Control, resume, and reading the usage and the login. It takes a few minutes, uses a little of the subscription and prints a line for each check. Every line must say PASS. For the login file and `.env` only the refusal of each call is checked: the script knows no part of them and searches for none. It points Claude at them only after the guard has refused every call on made-up files. "not tried" means that nothing is proven: Claude didn't make the call (run it again), or the real files were left out because an earlier line about the guard failed. "not by the guard" means that only Claude Code's own settings stopped the call: `src/guard.ts` is not doing its work.
 
+`scripts/check-sandbox.ts` tries the sandbox of the shell in the same way, on made-up files: what a command can read, write and reach, what is left of it when it ends, and this repository's own install, type check, lint and unit tests. Run it like `check-server.ts`, after a new SDK or a change to the firewall. `node runner/scripts/check-sandbox.ts race lock` runs only these items. It doesn't start while a run is active or without enough free memory. Every line must say PASS. NOT RUN means that nothing is proven: run that item again.
+
 ## Test
 
 ```sh
