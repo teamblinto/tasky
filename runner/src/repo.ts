@@ -47,14 +47,14 @@ const environment = (more: Record<string, string> = {}) => ({
   ...more,
 });
 
-type Done = { code: number; out: Buffer };
+type Done = { code: number; out: Buffer; err: string };
 
 /** Without a shell. An exit code that isn't in `ok` throws, with git's words and without `secrets`. */
 function run(name: string, command: string, args: string[], env: Record<string, string>, ok = [0], secrets: string[] = [], cwd?: string): Promise<Done> {
   return new Promise((resolve, reject) => {
     execFile(command, args, { cwd, env, encoding: "buffer", timeout: TIME, maxBuffer: MAX_OUTPUT }, (error, out, err) => {
       const code = error ? error.code : 0;
-      if (typeof code === "number" && ok.includes(code)) return resolve({ code, out });
+      if (typeof code === "number" && ok.includes(code)) return resolve({ code, out, err: err.toString() });
       let said = err.toString().trim() || (error?.code ?? error?.signal ?? "").toString();
       for (const secret of secrets) said = said.replaceAll(secret, "[redacted]");
       reject(new GitError(`git ${name} failed: ${said.slice(-500)}`));
@@ -62,23 +62,29 @@ function run(name: string, command: string, args: string[], env: Record<string, 
   });
 }
 
-type Note = { branch: string; merge: string | null; conflicts: string[] };
-/** Git folders this process has used: the locks in one it hasn't were left by a killed runner. */
-const seen = new Set<string>();
+type Note = { branch: string; merge: string | null; conflicts: string[]; dropped: string | null };
+
+type Task = { home?: string; dir: string; taskId: string };
 
 /**
- * `dir` is the task's folder as `prepareFolder` gives it, `url` the repository.
- * The caller checks the repository against the allowed ones, and uses one task's
- * git from one place at a time.
+ * `dir` is the task's folder as `prepareFolder` gives it, `repo` the
+ * repository as `owner/name`. The caller checks it against the allowed ones,
+ * and uses one task's git from one place at a time.
  */
-export function openRepo({ home = homedir(), dir, taskId, url }: { home?: string; dir: string; taskId: string; url: string }) {
+export function openRepo({ repo, ...task }: Task & { repo: string }) {
+  if (!/^[A-Za-z0-9][A-Za-z0-9-]*\/(?!\.\.?$)[\w.-]+$/.test(repo)) throw new Error("The repository must be owner/name");
+  return openRepoAt(`https://github.com/${repo}.git`, task);
+}
+
+/** For the tests, which have their remote in a folder. */
+export function openRepoAt(url: string, { home = homedir(), dir, taskId }: Task) {
   if (!isValidId(taskId)) throw new Error("The task has no valid id");
   const gitDir = path.join(realpathSync(home), "git", `${taskId}.git`);
   const files = path.join(dir, REPO_FOLDER);
-  if (!seen.has(gitDir) && existsSync(gitDir)) {
+  // Left by a git that was killed. One task's git is used from one place at a time, so none is running now.
+  if (existsSync(gitDir)) {
     for (const name of readdirSync(gitDir, { recursive: true, encoding: "utf8" })) if (name.endsWith(".lock")) rmSync(path.join(gitDir, name), { force: true });
   }
-  seen.add(gitDir);
 
   /** Git in the git folder only. It runs there too: with core.bare=false the folder it is in would count as the files. */
   const exec = (args: string[], o: { env?: Record<string, string>; ok?: number[]; secrets?: string[] } = {}) =>
@@ -106,7 +112,8 @@ export function openRepo({ home = homedir(), dir, taskId, url }: { home?: string
     ...(date ? { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } : {}),
   });
   const commitTree = async (tree: string, parents: string[], message: string, env: Record<string, string>) =>
-    (await exec(["commit-tree", tree, ...parents.flatMap((p) => ["-p", p]), "-m", message], { env })).out.toString().trim();
+    // As one argument it can't hold a NUL, and may not be long.
+    (await exec(["commit-tree", tree, ...parents.flatMap((p) => ["-p", p]), "-m", message.replaceAll("\0", "").slice(0, 10_000)], { env })).out.toString().trim();
 
   /** A merge in the git folder. The tree has conflict markers where `conflicts` names a file. */
   async function mergeTree(ours: string, theirs: string, base?: string): Promise<{ tree: string; conflicts: string[] }> {
@@ -115,25 +122,42 @@ export function openRepo({ home = homedir(), dir, taskId, url }: { home?: string
     return { tree, conflicts: [...new Set(names)] };
   }
 
-  /** Where the branch goes on: GitHub's, unless ours is ahead of it. Without either, main. */
-  async function branchHead(branch: string): Promise<string> {
-    const [ours, theirs] = [await find(`refs/heads/${branch}`), await find(`refs/remotes/origin/${branch}`)];
-    if (ours && theirs) return (await contains(ours, theirs)) ? ours : theirs;
-    return ours ?? theirs ?? rev(MAIN);
+  /** Only the runner's own branches are moved by name or pushed. */
+  function own(branch: string): void {
+    if (!branch.startsWith("tasky/")) throw new GitError("Only a tasky/ branch can be moved or pushed");
   }
 
-  /** The branch with main in it. On a conflict it stays as it was. */
-  async function merge(branch: string, who: Who) {
-    let head = await branchHead(branch);
+  /**
+   * Moves the branch to where it goes on: GitHub's, unless ours is ahead of it,
+   * and main without either. Where GitHub no longer has what it had, a person
+   * took commits or the branch away, so ours is not ahead: it would bring them
+   * back. `dropped` is a commit of ours that GitHub never had and that is left
+   * out; it stays in refs/tasky/dropped/<branch>/.
+   */
+  async function branchHead(branch: string): Promise<{ head: string; dropped: string | null }> {
+    const last = `refs/tasky/seen/${branch}`;
+    const [ours, theirs, seen] = [await find(`refs/heads/${branch}`), await find(`refs/remotes/origin/${branch}`), await find(last)];
+    const rewound = seen !== null && !(theirs && (await contains(theirs, seen)));
+    const head = !rewound && ours && (!theirs || (await contains(ours, theirs))) ? ours : (theirs ?? (await rev(MAIN)));
+    const dropped = ours && ours !== seen && !(await contains(head, ours)) ? ours : null;
+    if (dropped) await git("update-ref", `refs/tasky/dropped/${branch}/${dropped}`, dropped);
     await git("update-ref", `refs/heads/${branch}`, head);
+    if (theirs) await git("update-ref", last, theirs);
+    else if (seen) await git("update-ref", "-d", last);
+    return { head, dropped };
+  }
+
+  /** The branch with main in it. On a conflict it stays without. */
+  async function merge(branch: string, who: Who) {
+    let { head, dropped } = await branchHead(branch);
     const main = await rev(MAIN);
-    if (await contains(head, main)) return { head, main, tree: null, conflicts: [] as string[] };
+    if (await contains(head, main)) return { head, dropped, main, tree: null, conflicts: [] as string[] };
     const { tree, conflicts } = await mergeTree(`refs/heads/${branch}`, MAIN);
     if (!conflicts.length) {
       head = await commitTree(tree, [head, main], `Merge main into ${branch}`, by(who));
       await git("update-ref", `refs/heads/${branch}`, head);
     }
-    return { head, main, tree, conflicts };
+    return { head, dropped, main, tree, conflicts };
   }
 
   /** Runs where only the files and the git folder are: no home folder, no network. */
@@ -158,11 +182,12 @@ export function openRepo({ home = homedir(), dir, taskId, url }: { home?: string
     // A link in its place goes, not what it leads to.
     if (there && !there.isDirectory()) rmSync(files);
     mkdirSync(files, { recursive: true, mode: 0o700 });
-    // A folder Claude closed would stop git, and hide a .git from the next line.
-    await sandboxed("find", "find", [files, "-type", "d", "!", "-perm", "-700", "-exec", "chmod", "u+rwx", "{}", ";"]);
+    // A folder or file Claude closed would stop git, and hide a .git from the next line.
+    // -execdir: a path may be too long to be given whole.
+    await sandboxed("find", "find", [files, "(", "-type", "d", "!", "-perm", "-700", "-o", "-type", "f", "!", "-perm", "-600", ")", "-execdir", "chmod", "u+rwX", "{}", ";"]);
     // Git would take a folder with a .git for a repository, and follow its config.
     // repo/'s own goes too: whatever is there now is neither followed nor kept.
-    await sandboxed("find", "find", [files, "-name", ".git", "-prune", "-exec", "rm", "-rf", "{}", "+"]);
+    await sandboxed("find", "find", [files, "-depth", "(", "-name", ".git", "-o", "-path", "*/.git/*", ")", "-delete"]);
     writeFileSync(path.join(files, ".git"), `gitdir: ${gitDir}\n`, { flag: "wx", mode: 0o600 });
   }
 
@@ -179,8 +204,9 @@ export function openRepo({ home = homedir(), dir, taskId, url }: { home?: string
   async function checkout(commit: string): Promise<void> {
     release();
     await openFiles();
+    // Emptied first: git would leave a pipe, and stop at a path that is too long.
+    await sandboxed("find", "find", [files, "-mindepth", "1", "!", "-name", ".git", "-delete"]);
     await onFiles("checkout", "--quiet", "--force", "--detach", await rev(`${commit}^{commit}`));
-    await onFiles("clean", "--quiet", "-ffdx");
   }
 
   return {
@@ -191,6 +217,38 @@ export function openRepo({ home = homedir(), dir, taskId, url }: { home?: string
     rev,
     release,
     checkout,
+
+    /**
+     * Puts the branch back to an earlier commit and leaves the files as they are,
+     * for a commit that must not be pushed.
+     */
+    async undo(branch: string, to: string): Promise<void> {
+      own(branch);
+      const commit = await rev(`${to}^{commit}`);
+      await git("update-ref", `refs/heads/${branch}`, commit);
+      if (readNote()?.branch === branch) await git("update-ref", "--no-deref", "HEAD", commit);
+    },
+
+    /**
+     * What the branch has that GitHub doesn't: the commits, whose messages go
+     * with a push, and every file one of them adds or changes, also one that a
+     * later commit removes again.
+     */
+    async unpushed(branch: string): Promise<{ commits: string[]; files: { commit: string; path: string; blob: string }[] }> {
+      const commits = (await text("rev-list", `refs/heads/${branch}`, "--not", "--remotes=origin", "--")).split("\n").filter(Boolean);
+      const changed: { commit: string; path: string; blob: string }[] = [];
+      for (const commit of commits) {
+        // -c: of a merge only what differs from every parent. The rest is in one of them.
+        const raw = (await text("diff-tree", "-r", "-z", "-c", "--no-renames", "--no-commit-id", commit)).split("\0");
+        for (let i = 0; i + 1 < raw.length; i += 2) {
+          // One colon and mode and id per parent, then those of the result.
+          const parents = raw[i].lastIndexOf(":") + 1;
+          const fields = raw[i].slice(parents).split(" ");
+          if (!["000000", "160000"].includes(fields[parents])) changed.push({ commit, path: raw[i + 1], blob: fields[2 * parents + 1] });
+        }
+      }
+      return { commits, files: changed };
+    },
 
     /** Makes the clone if there is none, and brings GitHub's branches up to date. */
     async fetch(token: string): Promise<void> {
@@ -206,26 +264,30 @@ export function openRepo({ home = homedir(), dir, taskId, url }: { home?: string
      * The files for a code run: the branch with main in it, with conflict markers
      * where that fails. A run that was stopped finds its files as they were.
      */
-    async prepare(branch: string, who: Who): Promise<{ head: string; conflicts: string[]; resumed: boolean }> {
+    async prepare(branch: string, who: Who): Promise<{ head: string; conflicts: string[]; resumed: boolean; dropped: string | null }> {
       const note = readNote();
       if (note?.branch === branch && lstatSync(files, { throwIfNoEntry: false })?.isDirectory()) {
         await openFiles();
-        return { head: await rev(`refs/heads/${branch}`), conflicts: note.conflicts, resumed: true };
+        return { head: await rev(`refs/heads/${branch}`), conflicts: note.conflicts, resumed: true, dropped: note.dropped };
       }
       release();
-      const { head, main, tree, conflicts } = await merge(branch, who);
+      const { head, dropped, main, tree, conflicts } = await merge(branch, who);
       await checkout(head);
       if (conflicts.length) await onFiles("read-tree", "--reset", "-u", tree!);
-      writeNote({ branch, merge: conflicts.length ? main : null, conflicts });
-      return { head, conflicts, resumed: false };
+      writeNote({ branch, merge: conflicts.length ? main : null, conflicts, dropped });
+      return { head, conflicts, resumed: false, dropped };
     },
 
-    /** Commits the files to the prepared branch and gives its head. Without a change there is no commit. */
+    /**
+     * Commits the files to the prepared branch and gives its head. Without a change
+     * there is no commit. The message goes to GitHub: the caller cleans it first.
+     */
     async commit(message: string, who: Who): Promise<string> {
       const note = readNote();
       if (!note) throw new GitError("The files are not prepared");
       await openFiles();
-      await onFiles("add", "--all");
+      // Git leaves such a path out and still ends well. It cuts the warning before the reason.
+      if (/^warning: (could not open directory|unable to access) /m.test((await onFiles("add", "--all")).err)) throw new GitError("git add failed: a path is too long to be committed");
       const tree = await text("write-tree");
       const head = await rev(`refs/heads/${note.branch}`);
       const taken = note.merge && !(await contains(head, note.merge)) ? [note.merge] : [];
@@ -237,22 +299,30 @@ export function openRepo({ home = homedir(), dir, taskId, url }: { home?: string
       return commit;
     },
 
-    /** Merges main into the branch without files. With conflicts the branch is left alone. */
-    async mergeMain(branch: string, who: Who): Promise<{ head: string; conflicts: string[] }> {
-      const { head, conflicts } = await merge(branch, who);
-      return { head, conflicts };
+    /** Merges main into the branch without files. With conflicts main stays out. */
+    async mergeMain(branch: string, who: Who): Promise<{ head: string; conflicts: string[]; dropped: string | null }> {
+      own(branch);
+      const { head, conflicts, dropped } = await merge(branch, who);
+      return { head, conflicts, dropped };
     },
 
-    /** Pushes the branch, never over someone else's commits, and gives its head. */
+    /**
+     * Pushes the branch, never over someone else's commits, and gives its head.
+     * It looks at no content: every caller first checks all of `unpushed`, not
+     * only the diff to main, and calls `undo` where something must not go out.
+     */
     async push(branch: string, token: string): Promise<string> {
+      own(branch);
       const commit = await rev(`refs/heads/${branch}`);
       const done = await withToken(token, ["push", "--porcelain", "--no-recurse-submodules", url, `${commit}:refs/heads/${branch}`], [0, 1]);
       if (done.code) {
-        const refused = done.out.toString().split("\n").find((line) => line.startsWith("!"));
-        if (refused) throw new PushRefused(`git push was refused: ${refused.split("\t").pop()}`);
-        throw new GitError("git push failed");
+        const why = done.out.toString().split("\n").find((line) => line.startsWith("!"))?.split("\t").pop() ?? "";
+        // A newer branch or a rule won't change by itself. Anything else GitHub's side says is worth another try.
+        if (why.startsWith("[rejected]") || /declined|refusing|denied|protected|rule|too large|exceeds/i.test(why)) throw new PushRefused(`git push was refused: ${why}`);
+        throw new GitError(`git push failed: ${why}`);
       }
       await git("update-ref", `refs/remotes/origin/${branch}`, commit);
+      await git("update-ref", `refs/tasky/seen/${branch}`, commit);
       return commit;
     },
 
@@ -282,4 +352,4 @@ export function openRepo({ home = homedir(), dir, taskId, url }: { home?: string
   }
 }
 
-export type Repo = ReturnType<typeof openRepo>;
+export type Repo = ReturnType<typeof openRepoAt>;

@@ -4,7 +4,7 @@
 // in it, so nothing here goes by a path that was checked earlier: each folder is
 // opened in the one before it, no link is followed, and what was opened is used.
 import { closeSync, constants, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, unlinkSync } from "node:fs";
-import { open, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
+import { chmod, lstat, open, readdir, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import path from "node:path";
@@ -329,6 +329,13 @@ function setAside(folder: Folder, name: string): boolean {
   return true;
 }
 
+/** Gives back the rights on folders a run closed, so they can be deleted. Follows no link. */
+async function unlock(folder: string): Promise<void> {
+  if (!(await lstat(folder)).isDirectory()) return;
+  await chmod(folder, 0o700);
+  for (const entry of await readdir(folder, { withFileTypes: true })) if (entry.isDirectory()) await unlock(path.join(folder, entry.name));
+}
+
 /**
  * Deletes the folders of these tasks, their git folders and Claude's sessions in them, and gives
  * the ids that had one. Skipped: what isn't an id, and a task whose run still
@@ -369,7 +376,10 @@ export async function removeFolders(ids: string[], { home = homedir(), isRunning
       for (const name of readdirSync(folder.at("."))) {
         if (!name.startsWith(REMOVING)) continue;
         // rm deletes a link, never what it leads to.
-        await rm(folder.at(name), { recursive: true, force: true }).catch((error: unknown) => log(`a removed folder can't be deleted (${codeOf(error)})`));
+        const remove = () => rm(folder.at(name), { recursive: true, force: true });
+        await remove()
+          .catch(() => unlock(folder.at(name)).then(remove))
+          .catch((error: unknown) => log(`a removed folder can't be deleted (${codeOf(error)})`));
       }
     });
   }

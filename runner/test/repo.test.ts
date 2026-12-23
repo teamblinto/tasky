@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, chmodSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openRepo, PushRefused } from "../src/repo.ts";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { openRepo, openRepoAt, PushRefused } from "../src/repo.ts";
 
 const TASK = "task123456";
 const BRANCH = `tasky/${TASK}-1`;
@@ -66,10 +67,12 @@ beforeEach(() => {
 });
 afterEach(() => {
   process.env = saved;
-  rmSync(root, { recursive: true, force: true });
+  // rm: a test leaves folders whose paths are too long for rmSync.
+  if (windows) rmSync(root, { recursive: true, force: true });
+  else execFileSync("rm", ["-rf", root]);
 });
 
-const open = () => openRepo({ home, dir, taskId: TASK, url: remote });
+const open = () => openRepoAt(remote, { home, dir, taskId: TASK });
 async function ready() {
   const repo = open();
   await repo.fetch(TOKEN);
@@ -130,28 +133,33 @@ describe("the git folder", () => {
     }
   });
 
-  it("drops the locks a killed git left, when the runner starts again", async () => {
+  it("drops the locks a killed git left, at every opening", async () => {
     await ready();
-    writeFileSync(path.join(home, "git", `${TASK}.git`, "index.lock"), "");
-    mkdirSync(path.join(home, "git", `${TASK}.git`, "refs/remotes/origin"), { recursive: true });
-    writeFileSync(path.join(home, "git", `${TASK}.git`, "refs/remotes/origin/main.lock"), "");
+    const gitDir = path.join(home, "git", `${TASK}.git`);
+    mkdirSync(path.join(gitDir, "refs/remotes/origin"), { recursive: true });
+    writeFileSync(path.join(gitDir, "index.lock"), "");
+    writeFileSync(path.join(gitDir, "refs/remotes/origin/main.lock"), "");
     onMain({ "c.txt": "c\n" });
-    vi.resetModules();
-    const again = await import("../src/repo.ts");
-    await again.openRepo({ home, dir, taskId: TASK, url: remote }).fetch(TOKEN);
-    expect(existsSync(path.join(home, "git", `${TASK}.git`, "index.lock"))).toBe(false);
+    await (await ready()).git("status", "--porcelain").catch(() => {});
+    expect(existsSync(path.join(gitDir, "index.lock"))).toBe(false);
+  });
+
+  it.each(["octo", "octo/demo/more", "../demo", "octo/..", "https://example.com/octo/demo", "octo/de mo", "-o/demo"])("takes owner/name only, not %j", (repo) => {
+    expect(() => openRepo({ home, dir, taskId: TASK, repo })).toThrow("owner/name");
   });
 });
 
-describe("merging main, pushing, hashes and reverts", () => {
-  /** A commit on the task's branch, pushed to the remote. */
-  function onBranch(files: Record<string, string | null>): string {
-    git(seed, "fetch", "--quiet", "origin");
-    const there = git(seed, "branch", "-r", "--list", `origin/${BRANCH}`);
-    git(seed, "checkout", "--quiet", "--detach", there ? `origin/${BRANCH}` : "origin/main");
-    return pushFrom(files, BRANCH, "work");
-  }
+/** A commit on the task's branch, pushed to the remote as a person would. */
+function onBranch(files: Record<string, string | null>): string {
+  git(seed, "fetch", "--quiet", "origin");
+  const there = git(seed, "branch", "-r", "--list", `origin/${BRANCH}`);
+  git(seed, "checkout", "--quiet", "--detach", there ? `origin/${BRANCH}` : "origin/main");
+  return pushFrom(files, BRANCH, "work");
+}
+/** A person moves the branch on the remote, or with null deletes it. */
+const forceBranch = (to: string | null) => inRemote("update-ref", ...(to ? [`refs/heads/${BRANCH}`, to] : ["-d", `refs/heads/${BRANCH}`]));
 
+describe("merging main, pushing, hashes and reverts", () => {
   it("merges main into the branch once", async () => {
     const work = onBranch({ "a.txt": "ONE\ntwo\nthree\n" });
     const main = onMain({ "c.txt": "c\n" });
@@ -171,7 +179,7 @@ describe("merging main, pushing, hashes and reverts", () => {
     const work = onBranch({ "a.txt": "mine\n" });
     onMain({ "a.txt": "theirs\n" });
     const repo = await ready();
-    expect(await repo.mergeMain(BRANCH, WHO)).toEqual({ head: work, conflicts: ["a.txt"] });
+    expect(await repo.mergeMain(BRANCH, WHO)).toEqual({ head: work, conflicts: ["a.txt"], dropped: null });
   });
 
   it("refuses to push over what someone else pushed", async () => {
@@ -231,6 +239,90 @@ describe("merging main, pushing, hashes and reverts", () => {
     expect((await repo.git("diff", "--name-status", squash + "^", after!)).toString()).toBe("M\tsrc/b.txt\n");
   });
 
+  it("refuses a branch that isn't the runner's", async () => {
+    const repo = await ready();
+    const main = inRemote("rev-parse", "main");
+    await repo.git("update-ref", "refs/heads/main", main);
+    await expect(repo.push("main", TOKEN)).rejects.toThrow("tasky/");
+    await expect(repo.undo("main", main)).rejects.toThrow("tasky/");
+  });
+
+  it("takes a rule's refusal for good, and a passing fault not", async () => {
+    onBranch({ "a.txt": "work\n" });
+    onMain({ "c.txt": "c\n" });
+    const repo = await ready();
+    await repo.mergeMain(BRANCH, WHO);
+    const lock = path.join(remote, "refs/heads", `${BRANCH}.lock`);
+    writeFileSync(lock, "");
+    const passing = await repo.push(BRANCH, TOKEN).then(() => null, (e: Error) => e);
+    expect(passing?.message).toMatch(/push/);
+    expect(passing).not.toBeInstanceOf(PushRefused);
+    rmSync(lock);
+    writeFileSync(path.join(remote, "hooks/pre-receive"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    await expect(repo.push(BRANCH, TOKEN)).rejects.toBeInstanceOf(PushRefused);
+  });
+
+  it("doesn't bring back what a person took off the branch, or the branch itself", async () => {
+    const first = onBranch({ "a.txt": "first\n" });
+    onBranch({ "private.txt": "must not come back\n" });
+    let repo = await ready();
+    await repo.mergeMain(BRANCH, WHO);
+    await repo.push(BRANCH, TOKEN);
+    forceBranch(first);
+    repo = await ready();
+    expect(await repo.mergeMain(BRANCH, WHO)).toEqual({ head: first, conflicts: [], dropped: null });
+    await repo.push(BRANCH, TOKEN);
+    expect(inRemote("rev-parse", BRANCH)).toBe(first);
+    forceBranch(null);
+    repo = await ready();
+    expect((await repo.mergeMain(BRANCH, WHO)).head).toBe(inRemote("rev-parse", "main"));
+  });
+
+  it("drops an unpushed commit on a branch a person rewound, and says so", async () => {
+    const first = onBranch({ "a.txt": "first\n" });
+    onBranch({ "private.txt": "must not come back\n" });
+    let repo = await ready();
+    await repo.mergeMain(BRANCH, WHO);
+    onMain({ "c.txt": "c\n" });
+    await repo.fetch(TOKEN);
+    const unpushed = (await repo.mergeMain(BRANCH, WHO)).head;
+    forceBranch(first);
+    repo = await ready();
+    const merged = await repo.mergeMain(BRANCH, WHO);
+    expect(merged.dropped).toBe(unpushed);
+    await repo.push(BRANCH, TOKEN);
+    expect(inRemote("ls-tree", "--name-only", BRANCH)).not.toContain("private.txt");
+    // Only once, and what comes after it is kept.
+    expect(await repo.mergeMain(BRANCH, WHO)).toEqual({ head: merged.head, conflicts: [], dropped: null });
+  });
+
+  it("says which commit it dropped for GitHub's, and keeps it", async () => {
+    onBranch({ "a.txt": "work\n" });
+    onMain({ "c.txt": "c\n" });
+    const repo = await ready();
+    const ours = (await repo.mergeMain(BRANCH, WHO)).head;
+    const theirs = onBranch({ "d.txt": "d\n" });
+    await repo.fetch(TOKEN);
+    expect((await repo.mergeMain(BRANCH, WHO)).dropped).toBe(ours);
+    expect(await repo.rev(`refs/tasky/dropped/${BRANCH}/${ours}`)).toBe(ours);
+    expect(await repo.rev(`${BRANCH}^1`)).toBe(theirs);
+  });
+
+  it("cuts a long commit message and takes out what git can't", async () => {
+    const squash = onMain({ "a.txt": "squash\n" });
+    const repo = await ready();
+    const commit = await repo.revert(squash, `Revert\0 ${"x".repeat(200_000)}`, WHO);
+    expect((await repo.git("show", "--no-patch", "--format=%B", commit!)).toString().trimEnd()).toBe(`Revert ${"x".repeat(9993)}`);
+  });
+
+  it("hashes the diff of section 3, a renamed file as two", async () => {
+    git(seed, "fetch", "--quiet", "origin");
+    const work = onBranch({ "a.txt": null, "renamed.txt": "one\ntwo\nthree\n" });
+    const repo = await ready();
+    const diff = execFileSync("git", ["diff", "--no-renames", "--full-index", `main...${work}`], { cwd: remote, env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
+    expect(await repo.changeHash(work)).toBe(createHash("sha256").update(diff).digest("hex"));
+  });
+
   it("gives no revert for a conflict, or when there is nothing left to take back", async () => {
     const squash = onMain({ "a.txt": "squash\n" });
     onMain({ "a.txt": "after it\n" });
@@ -258,7 +350,7 @@ describe.skipIf(windows)("the files", () => {
 
   it("are main's for a new branch, with a .git file that leads to the git folder", async () => {
     const repo = await ready();
-    expect(await repo.prepare(BRANCH, WHO)).toEqual({ head: inRemote("rev-parse", "main"), conflicts: [], resumed: false });
+    expect(await repo.prepare(BRANCH, WHO)).toEqual({ head: inRemote("rev-parse", "main"), conflicts: [], resumed: false, dropped: null });
     expect(readdirSync(path.join(dir, "repo")).sort()).toEqual([".git", ".gitignore", "a.txt", "src"]);
     expect(read(".git")).toBe(pointer());
   });
@@ -328,7 +420,7 @@ describe.skipIf(windows)("the files", () => {
     // Killed here, before the push.
     onMain({ "c.txt": "c\n" });
     repo = await ready();
-    expect(await repo.prepare(BRANCH, WHO)).toEqual({ head, conflicts: [], resumed: true });
+    expect(await repo.prepare(BRANCH, WHO)).toEqual({ head, conflicts: [], resumed: true, dropped: null });
     expect(await repo.commit("Work", WHO)).toBe(head);
     await repo.push(BRANCH, TOKEN);
     expect(inRemote("rev-parse", BRANCH)).toBe(head);
@@ -369,7 +461,7 @@ describe.skipIf(windows)("the files", () => {
     repo.release();
     const main = onMain({ "a.txt": "theirs\n" });
     await repo.fetch(TOKEN);
-    expect(await repo.prepare(BRANCH, WHO)).toEqual({ head, conflicts: ["a.txt"], resumed: false });
+    expect(await repo.prepare(BRANCH, WHO)).toEqual({ head, conflicts: ["a.txt"], resumed: false, dropped: null });
     expect(read("a.txt")).toContain("<<<<<<< ");
     expect(read("a.txt")).toContain("mine\n");
     expect(read("a.txt")).toContain("theirs\n");
@@ -419,6 +511,144 @@ describe.skipIf(windows)("the files", () => {
     expect(read(".git")).toBe(pointer());
     expect(existsSync(at("src/.git"))).toBe(false);
     expect(inRemote("ls-tree", "-r", "--name-only", BRANCH).split("\n")).toEqual([".gitattributes", ".gitignore", "a.txt", "src/b.txt", "src/new.txt"]);
+  });
+
+  /** Folders until the path is too long for one call to the system. */
+  const deep = (then: string) => execFileSync("sh", ["-c", `cd '${path.join(dir, "repo")}' && i=0 && while [ $i -lt 450 ]; do mkdir dddddddddd && cd -P dddddddddd || exit 1; i=$((i+1)); done && ${then}`]);
+
+  it("are undone to an earlier commit, and stay as they are", async () => {
+    const repo = await prepared();
+    writeFileSync(at("a.txt"), "work\n");
+    const before = await repo.commit("Work", WHO);
+    writeFileSync(at("secret.txt"), "secret\n");
+    await repo.commit("More", WHO);
+    await repo.undo(BRANCH, before);
+    expect(read("secret.txt")).toBe("secret\n");
+    expect(plain("rev-parse", "HEAD")).toBe(before);
+    expect((await repo.mergeMain(BRANCH, WHO)).head).toBe(before);
+    await repo.push(BRANCH, TOKEN);
+    expect(inRemote("rev-list", "--objects", "--all")).not.toContain("secret.txt");
+  });
+
+  it("list every commit and file GitHub doesn't have, also what a later commit removed", async () => {
+    const repo = await prepared();
+    writeFileSync(at("gone.txt"), "gone\n");
+    const first = await repo.commit("Add", WHO);
+    rmSync(at("gone.txt"));
+    writeFileSync(at("copy.txt"), "one\ntwo\nthree\n");
+    const second = await repo.commit("Remove", WHO);
+    onMain({ "c.txt": "c\n" });
+    await repo.fetch(TOKEN);
+    const { head } = await repo.mergeMain(BRANCH, WHO);
+    const found = await repo.unpushed(BRANCH);
+    expect([...found.commits].sort()).toEqual([first, second, head].sort());
+    // copy.txt holds what GitHub has already, under a new name. c.txt is main's.
+    expect(found.files.map((f) => `${f.commit === first ? 1 : 2} ${f.path}`).sort()).toEqual(["1 gone.txt", "2 copy.txt"]);
+    const gone = found.files.find((f) => f.path === "gone.txt")!;
+    expect((await repo.git("cat-file", "blob", gone.blob)).toString()).toBe("gone\n");
+    await repo.push(BRANCH, TOKEN);
+    expect(await repo.unpushed(BRANCH)).toEqual({ commits: [], files: [] });
+  });
+
+  it("say which commit they dropped for GitHub's, also after a resume", async () => {
+    const repo = await prepared();
+    writeFileSync(at("a.txt"), "work\n");
+    const ours = await repo.commit("Work", WHO);
+    repo.release();
+    onBranch({ "d.txt": "d\n" });
+    await repo.fetch(TOKEN);
+    expect(await repo.prepare(BRANCH, WHO)).toMatchObject({ dropped: ours, resumed: false });
+    expect(await repo.prepare(BRANCH, WHO)).toMatchObject({ dropped: ours, resumed: true });
+  });
+
+  it("start afresh for another branch, whatever the note says", async () => {
+    const repo = await prepared();
+    writeFileSync(at("a.txt"), "half\n");
+    expect((await repo.prepare(`tasky/${TASK}-2`, WHO)).resumed).toBe(false);
+    expect(read("a.txt")).toBe("one\ntwo\nthree\n");
+  });
+
+  it("are left with nothing by checkout that the commit hasn't, a pipe or a very deep folder", async () => {
+    const repo = await prepared();
+    execFileSync("mkfifo", [at("pipe")]);
+    deep("echo x > f");
+    await repo.checkout("refs/remotes/origin/main");
+    expect(readdirSync(path.join(dir, "repo")).sort()).toEqual([".git", ".gitignore", "a.txt", "src"]);
+    expect(read("a.txt")).toBe("one\ntwo\nthree\n");
+  });
+
+  it("are committed with a file that was closed, and not without one whose path is too long", async () => {
+    const repo = await prepared();
+    writeFileSync(at("closed.txt"), "closed\n", { mode: 0 });
+    await repo.commit("Work", WHO);
+    expect((await repo.git("show", `${BRANCH}:closed.txt`)).toString()).toBe("closed\n");
+    deep("echo x > f");
+    await expect(repo.commit("Deep", WHO)).rejects.toThrow("too long");
+  });
+
+  it("are handled with exactly these programs, arguments and environments", async () => {
+    const log = path.join(root, "log");
+    const bin = path.join(root, "bin");
+    mkdirSync(log);
+    mkdirSync(bin);
+    for (const name of ["git", "bwrap"]) {
+      const real = execFileSync("sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).trim();
+      // A stand-in that writes down its call. It never goes to GitHub: it fails and prints what it got.
+      writeFileSync(path.join(bin, name), `#!/bin/sh\nn=$(mktemp '${log}/${name}.XXXXXX')\ncat /proc/$$/environ > "$n.env"\nprintf '%s\\0' "$@" > "$n"\ncase "$*" in *github.com*) echo "got $GIT_CONFIG_VALUE_0" >&2; exit 128;; esac\nexec ${real} "$@"\n`, { mode: 0o755 });
+    }
+    process.env.PATH = `${bin}:${process.env.PATH}`;
+    process.env.RUNNER_SECRET = "the runner's own";
+
+    const gitHub = openRepo({ home, dir, taskId: TASK, repo: "octo/demo" });
+    const basic = Buffer.from(`x-access-token:${TOKEN}`).toString("base64");
+    const error = await gitHub.fetch(TOKEN).then(() => null, (e: Error) => e);
+    expect(error?.message).toContain("got Authorization: Basic [redacted]");
+    expect(error?.message).not.toContain(basic);
+
+    const repo = await ready();
+    await repo.prepare(BRANCH, WHO);
+    writeFileSync(at("a.txt"), "work\n");
+    const head = await repo.commit("Work", WHO);
+    await repo.push(BRANCH, TOKEN);
+    await repo.changeHash(head);
+
+    const config = ["core.hooksPath=/dev/null", "core.fsmonitor=false", "core.attributesFile=/dev/null", "core.excludesFile=/dev/null", "core.autocrlf=false", "core.logAllRefUpdates=false", "submodule.recurse=false", "credential.helper=", "gc.auto=0"].flatMap((c) => ["-c", c]);
+    const gitDir = `--git-dir=${repo.gitDir}`;
+    const env = { PATH: process.env.PATH, LC_ALL: "C", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" };
+    const authorEnv = { ...env, GIT_AUTHOR_NAME: WHO.name, GIT_AUTHOR_EMAIL: WHO.email, GIT_COMMITTER_NAME: WHO.name, GIT_COMMITTER_EMAIL: WHO.email };
+    const tokenEnv = (url: string) => ({ ...env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `http.${url}.extraHeader`, GIT_CONFIG_VALUE_0: `Authorization: Basic ${basic}` });
+    const calls = readdirSync(log)
+      .filter((f) => !f.endsWith(".env"))
+      .map((f) => ({
+        name: f.split(".")[0],
+        args: readFileSync(path.join(log, f), "utf8").split("\0").slice(0, -1),
+        env: Object.fromEntries(readFileSync(path.join(log, `${f}.env`), "utf8").split("\0").filter(Boolean).map((v) => [v.slice(0, v.indexOf("=")), v.slice(v.indexOf("=") + 1)])),
+      }));
+
+    const commands = new Set<string>();
+    for (const call of calls.filter((c) => c.name === "git")) {
+      const lead = call.args.includes("init") ? config : [gitDir, ...config];
+      expect(call.args.slice(0, lead.length)).toEqual(lead);
+      const command = call.args[lead.length];
+      commands.add(command);
+      const url = call.args.find((a) => a === remote || a.startsWith("https:"));
+      expect(call.env).toEqual(command === "fetch" || command === "push" ? tokenEnv(url!) : command === "commit-tree" ? authorEnv : env);
+      if (command === "diff") expect(call.args.slice(lead.length)).toEqual(["diff", "--no-renames", "--full-index", "--no-ext-diff", "--no-textconv", "--no-color", "--end-of-options", `refs/remotes/origin/main...${head}`]);
+    }
+    expect([...commands]).toEqual(expect.arrayContaining(["init", "fetch", "commit-tree", "push", "diff", "write-tree"]));
+    expect(calls.filter((c) => c.args.includes("fetch")).map((c) => c.args[c.args.indexOf("fetch") + 5]).sort()).toEqual([remote, "https://github.com/octo/demo.git"].sort());
+
+    const files = path.join(dir, "repo");
+    const box = ["--unshare-all", "--die-with-parent", "--new-session", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--proc", "/proc", "--dev", "/dev", "--bind", repo.gitDir, repo.gitDir, "--bind", files, files, "--chdir", files];
+    const boxed = calls.filter((c) => c.name === "bwrap");
+    expect(boxed.length).toBeGreaterThan(3);
+    for (const call of boxed) {
+      expect(call.args.slice(0, box.length)).toEqual(box);
+      expect(call.env).toEqual(env);
+      expect(["find", "git"]).toContain(call.args[box.length]);
+      const lead = [gitDir, `--work-tree=${files}`, ...config];
+      if (call.args[box.length] === "git") expect(call.args.slice(box.length + 1, box.length + 1 + lead.length)).toEqual(lead);
+    }
   });
 
   it("change nothing outside through a link in place of repo/, outputs/ or a folder in them", async () => {
