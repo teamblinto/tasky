@@ -72,6 +72,9 @@ const alive = (pid: number) => {
 };
 
 /** `answer` may answer a call to Tasky itself. */
+/** With so many bytes free, and room for files. */
+const disk = (free: number, ffree = 1e6) => ({ bavail: free, bsize: 1, files: 5e6, ffree });
+
 async function setup(o: { answer?: (call: Call, what: string) => Answer | Promise<Answer | undefined> | undefined; task?: Partial<TaskForRun>; deps?: Partial<RunDeps>; times?: RunDeps["times"] } = {}) {
   type Seen = { run: string; at: number } & ({ what: "events"; body: EventsBody } | { what: "finish"; body: FinishBody; alive: boolean } | { what: "other" });
   const seen: Seen[] = [];
@@ -113,7 +116,7 @@ async function setup(o: { answer?: (call: Call, what: string) => Answer | Promis
       return launchClaude({ ...options, command: "/usr/bin/env", args: [...env, process.execPath, path.join(import.meta.dirname, "fake-claude.mjs"), ...options.args] }, scope, ...rest);
     },
     // The disk of the computer that runs the tests has no say.
-    freeSpace: () => Infinity,
+    statfs: () => disk(Infinity),
     ...o.deps,
     times: { check: 20, interrupt: 400, exit: 400, stopAgain: 20, stopFor: 200, memoryAgain: 10, gather: 30, silence: 60, pace: 0, ...o.times },
   });
@@ -1060,10 +1063,32 @@ describe("a run in a repository", () => {
 
   describe.runIf(works)("with a shell", () => {
     it("starts no command and ends when the disk is nearly full", async () => {
-      const t = await setup({ deps: { ...stand(), freeSpace: () => 10 * 1024 ** 3 - 1 } });
+      const t = await setup({ deps: { ...stand(), statfs: () => disk(10 * 1024 ** 3 - 1) } });
       const r = await t.run([["call", "c1", "Bash", { command: "true" }], ["hang"]], repoJob({ shell: true }));
       expect(decisions(r)).toEqual([["c1", "deny"]]);
       expect(r.body).toMatchObject({ outcome: "failed", code: "size_limit", retryable: false, message: expect.stringContaining("disk") });
+    });
+
+    it("does the same when there is room for few more files, but not where the disk doesn't count them", async () => {
+      const outcome = async (left: object) => {
+        const t = await setup({ deps: { ...stand(), statfs: () => ({ ...disk(Infinity), ...left }) } });
+        return (await t.run([["call", "c1", "Bash", { command: "true" }], ["done", { title: "t" }]], repoJob({ shell: true }))).notes().find((n) => typeof n === "object" && n.call);
+      };
+      expect(await outcome({ ffree: 1_000 })).toMatchObject({ decision: "deny" });
+      expect(await outcome({ files: 0, ffree: 0 })).toMatchObject({ decision: "allow" });
+    });
+
+    it("leaves no .git of its last command", async () => {
+      const t = await setup({ deps: stand() });
+      const r = await t.run([["call", "c1", "Bash", { command: "mkdir -p sub/.git" }], ["done", { title: "t" }]], repoJob({ shell: true }));
+      expect(r.body.outcome).toBe("completed");
+      expect(readdirSync(path.join(home, TASK_DIR, "repo"), { recursive: true })).toEqual(["sub"]);
+    });
+
+    it("fails, to be tried again, when it can't clear that away", async () => {
+      const t = await setup({ deps: stand() });
+      const r = await t.run([["call", "c1", "Bash", { command: "rm -r ../repo" }], ["done", { title: "t" }]], repoJob({ shell: true }));
+      expect(r.body).toMatchObject({ outcome: "failed", code: "claude_error", retryable: true });
     });
 
     it("ends what a command left before the next call, also when no hook told its end", async () => {
@@ -1079,7 +1104,7 @@ describe("a run in a repository", () => {
 
     it("ends a command that fills the disk, at once", async () => {
       let free = 11 * 1024 ** 3;
-      const t = await setup({ deps: { ...stand(), freeSpace: () => free }, times: { interrupt: 10_000, exit: 10_000 } });
+      const t = await setup({ deps: { ...stand(), statfs: () => disk(free) }, times: { interrupt: 10_000, exit: 10_000 } });
       const file = path.join(home, "pid");
       const r = t.start([["call", "c1", "Bash", { command: DEAF(file) }, 60_000]], repoJob({ shell: true }));
       await vi.waitFor(() => expect(pid(file)).toBeGreaterThan(0), 10_000);
