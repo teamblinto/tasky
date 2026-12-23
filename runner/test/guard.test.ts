@@ -76,6 +76,12 @@ describe("tools", () => {
     expect(decide("Read", JSON.parse('{"file_path":"note.txt","__proto__":"/etc"}'))).toBe("refused");
     expect(decide("Read", { file_path: "note.txt", fresh: true, depth: 2 })).toBe("passed");
   });
+  it("takes a number or a yes/no as text too, and says so when it is neither", () => {
+    expect(decide("Grep", { pattern: "x", "-A": "3", "-n": "true", head_limit: 5, context: 2 })).toBe("passed");
+    expect(decide("Read", { file_path: "note.txt", offset: "10", limit: 5 })).toBe("passed");
+    for (const v of ["/etc", "3 /etc", "-3x", "", ["3"], null, { a: 1 }]) expect(decide("Grep", { pattern: "x", "-A": v })).toBe("refused");
+    expect(JSON.stringify(guard(input("Grep", { pattern: "x", "-A": "/etc" }), ctx))).toContain("must be a number, true or false");
+  });
   it("refuses a path in an input that belongs to another tool", () => {
     expect(decide("Read", { file_path: "note.txt", path: "/etc" })).toBe("refused");
   });
@@ -181,6 +187,25 @@ describe("patterns", () => {
     // Too many folders to look at.
     expect(decide("Glob", { pattern: slow[4] })).toBe("refused");
   });
+  it("does little work for any pattern, also for ten at once: all runs share this process", () => {
+    // Many folders to start in, each of them deep.
+    const deep = (n: number, steps: number) => `{${Array.from({ length: n }, (_, i) => i.toString(36)).join(",")}}/${"a/".repeat(steps)}*`;
+    const ten = (args: object) => {
+      const started = Date.now();
+      const said = Array.from({ length: 10 }, () => decide("Glob", args));
+      // Without limits ten took a minute. Far above what it takes now, for a slow machine.
+      expect(Date.now() - started).toBeLessThan(5000);
+      return new Set(said);
+    };
+    expect(ten({ pattern: deep(199, 1650) })).toEqual(new Set(["refused"]));
+    expect(ten({ pattern: deep(199, 5) })).toEqual(new Set(["refused"]));
+    expect(ten({ pattern: deep(2, 100) })).toEqual(new Set(["refused"]));
+    expect(ten({ pattern: "*", path: "a/".repeat(100) })).toEqual(new Set(["refused"]));
+    expect(ten({ pattern: "*".repeat(1001) })).toEqual(new Set(["refused"]));
+    // The most that is let through.
+    expect(ten({ pattern: deep(50, 60), path: "e\u0301/".repeat(60) })).toEqual(new Set(["passed"]));
+    expect(decide("Read", { file_path: "a/".repeat(100) + "b" })).toBe("refused");
+  });
   it("leaves Grep's pattern alone: it is a regular expression", () => {
     for (const p of ["/api/", "\\.\\./", " ..~ ", "/etc/passwd", "^~"]) expect(decide("Grep", { pattern: p, path: "note.txt", output_mode: "content", "-n": true, type: "js" }), p).toBe("passed");
   });
@@ -247,7 +272,12 @@ describe("WebFetch", () => {
   });
   it("lets public names through on the open web, not names of a local network", () => {
     for (const u of ["https://example.org/", "https://example.com.evil.com/"]) expect(fetches(u, "any"), u).toBe("passed");
-    for (const u of ["http://postgres/", "http://metadata.google.internal/", "http://printer.local/", "http://x.home.arpa/"]) expect(fetches(u, "any"), u).toBe("refused");
+        const names = ["postgres", "metadata.google.internal", "printer.local", "x.home.arpa", "localhost.localdomain", "LOCALHOST.LocalDomain.", "localdomain", "a.localhost", "nas.lan", "x.home", "x.corp", "x.intranet", "x.private", "x.test", "x.invalid", "x.example", "1.0.0.127.in-addr.arpa"];
+    for (const n of names) {
+      expect(fetches(`http://${n}/`, "any"), n).toBe("refused");
+      expect(fetches(`http://${n}/`, [n.toLowerCase().replace(/\.$/, "")]), `listed ${n}`).toBe("refused");
+    }
+    for (const u of ["https://notlocal.com/", "https://home.org/", "https://local.gov.uk/"]) expect(fetches(u, "any"), u).toBe("passed");
   });
 });
 

@@ -19,6 +19,8 @@ const MAX = {
   earlier: 20_000,
   summary: 6_000,
   feedback: 3_000,
+  /** All of one stage. */
+  feedbacks: 9_000,
   /** All, and one. */
   comments: 24_000,
   comment: 6_000,
@@ -36,6 +38,9 @@ const RULES = (stage: string) => `You are working on one stage of a task in Task
 - Finish with a summary for a person who will review it: what you did, what you assumed, and what is left.`;
 
 const stageName = (job: RunJob) => oneLine(job.config.stage.name).replaceAll('"', "'");
+
+/** Tasky sends no more (server/runs.ts). */
+const COMMENTS_SENT = 100;
 
 /** What is added to the system prompt. */
 export function instructions(job: RunJob): string {
@@ -58,6 +63,7 @@ export function nextMessage(job: RunJob, task: TaskForRun): SDKUserMessage {
   return { type: "user", message: { role: "user", content }, parent_tool_use_id: null, uuid: randomUUID() };
 }
 
+/** Not cut: Tasky takes at most 10,000 characters from a person (lib/workflow.ts). */
 function later({ kind, text }: RunJob["next"]): string {
   if (kind === "answer") return `Answers to your questions:\n\n${text}`;
   if (kind === "changes") return `The reviewer asked for changes:\n\n${text}`;
@@ -103,12 +109,15 @@ function taskData(task: TaskForRun): string {
   list("Links", "links", task.links, MAX.links, (l) => `- ${quoted(l.title)}: ${quoted(l.url, MAX.url)}`);
   list("Subtasks", "subtasks", task.subtasks, MAX.subtasks, (s) => `- ${quoted(s.name)}: ${quoted(s.status)}`);
   list("Files people attached", "files", task.files, MAX.files, (f) => `- inputs/${inputName(f)} (${Math.ceil(f.size / 1024)} KB)`);
-  history("results of earlier stages", "get_task", task.earlier, MAX.earlier, (e) =>
-    [
+  history("results of earlier stages", "get_task", task.earlier, MAX.earlier, (e) => {
+    const { kept, left } = fit(e.feedback.toReversed(), MAX.feedbacks, (f) => `The reviewer asked for changes:\n${barred(f, MAX.feedback, "get_task")}`);
+    return [
       `Earlier stage ${quoted(e.stage)}, finished ${oneLine(e.at)}:\n${barred(e.summary, MAX.summary, "get_task")}`,
-      ...e.feedback.map((f) => `The reviewer asked for changes:\n${barred(f, MAX.feedback, "get_task")}`),
-    ].join("\n"),
-  );
+      ...(left ? [`[Tasky left out ${left} older change requests. The tool get_task has them.]`] : []),
+      ...kept.reverse(),
+    ].join("\n");
+  });
+  if (task.comments.length >= COMMENTS_SENT) parts.push(`[Tasky sends only the newest ${COMMENTS_SENT} comments. There may be older ones, which no tool can read.]`);
   history("comments", "list_comments", task.comments, MAX.comments, (c) => `Comment by ${c.guest ? "GUEST " : ""}${quoted(c.author)}, ${oneLine(c.at)}:\n${barred(c.text, MAX.comment, "list_comments")}`);
   return parts.join("\n\n");
 }
@@ -119,8 +128,8 @@ function taskData(task: TaskForRun): string {
  */
 export function inputName(file: { id: string; name: string }): string {
   if (!isValidId(file.id)) throw new Error("A file has no valid id");
-  const all = [...file.name.normalize("NFC").replace(/[^\p{L}\p{M}\p{N}._-]+/gu, "_")];
-  // At most 240 bytes. The end is kept for the type.
+  const all = [...file.name.normalize("NFC").replace(/[^\p{L}\p{M}\p{N}._-]+/gu, "_").replace(/\.{2,}/g, ".")];
+  // Dots only one by one: the guard refuses ".." in a pattern. At most 240 bytes. The end is kept for the type.
   const short = all.length > 60 ? [...all.slice(0, 50), ...all.slice(-10)] : all;
   const clean = short.join("").replace(/^[._]+|[._]*\.$/g, "");
   return `${file.id}-${clean || "file"}`;
@@ -160,16 +169,29 @@ function oneLine(value: string, max = MAX.line): string {
 const quoted = (value: string, max?: number) => JSON.stringify(oneLine(value, max));
 
 // Anything that a reader could take for our tag: other brackets, an entity,
-// letters of other alphabets, and spaces or invisible characters in between.
+// letters in other styles and alphabets or with accents, and spaces or
+// invisible characters in between. The line with the id is what ends the data.
 // No two parts beside each other may match the same character: that is slow.
-const GAP = String.raw`[\s\p{Cf}]*`;
+const INVISIBLE = String.raw`\s\p{Cf}\p{M}\p{Default_Ignorable_Code_Point}`;
+/** Every character that is `base` without its style and accents, and `more`. */
+const like = (() => {
+  const found = new Map<string, string>();
+  for (let code = 0x80; code < 0x20000; code++) {
+    if (code >= 0xd800 && code < 0xe000) continue;
+    const char = String.fromCodePoint(code);
+    const base = char.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+    if (/^[adkst<]$/.test(base)) found.set(base, (found.get(base) ?? "") + char);
+  }
+  return (base: string, more: string) => base + more + (found.get(base) ?? "");
+})();
+const [T, A, S, K, D] = [like("t", "тτᴛ"), like("a", "аαɑᴀ"), like("s", "ѕꜱ"), like("k", "кκᴋ"), like("d", "ԁᴅ")].map((chars) => `[${chars}]`);
 const TAG = new RegExp(
   [
-    String.raw`(?:[<＜﹤‹〈⟨]|&(?:lt|#0*60|#x0*3c);?)[\s\p{Cf}/／⁄∕]*`,
-    ...["[tｔтτ]", "[aａаα]", "[sｓѕ]", "[kｋкκ]"].join(GAP),
-    String.raw`[\s\p{Cf}_＿‐-―-]*`,
-    ...["[dｄԁ]", "[aａаα]", "[tｔтτ]", "[aａаα]"].join(GAP),
-    String.raw`(?:[^<>＞﹥›〉⟩]{0,200}[>＞﹥›〉⟩])?`,
+    `(?:[${like("<", "‹〈⟨《⟪«˂ᐸ❮❬❰≺")}]|&(?:lt|#0*60|#x0*3c);?)[${INVISIBLE}/／⁄∕]*`,
+    [T, A, S, K].join(`[${INVISIBLE}]*`),
+    `[${INVISIBLE}_＿‐-―-]*`,
+    [D, A, T, A].join(`[${INVISIBLE}]*`),
+    "(?:[^<>＞﹥›〉⟩》⟫»]{0,200}[>＞﹥›〉⟩》⟫»])?",
   ].join(""),
   "giu",
 );

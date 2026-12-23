@@ -25,7 +25,7 @@ node src/main.ts                 # in runner/
 | `TASKY_URL` | required | Tasky's address. https, or http for `localhost` and `127.0.0.1` |
 | `RUNNER_TOKEN` | required | The runner's token, `tskr_…`. Tasky keeps only its hash |
 | `MAX_RUNS` | 2 | Runs at once, 1 to 10 |
-| `WEB_ALLOWED_DOMAINS` | empty | Domains for "Restricted" web access, separated by commas. Empty turns the web tools off there |
+| `WEB_ALLOWED_DOMAINS` | empty | Domains for "Restricted" web access, separated by commas. Empty turns the web tools off there. Names of a local network, such as `wiki.internal`, are never fetched |
 | `RUN_MEMORY_MAX` | `2G` | Memory limit of a run |
 | `RUNNER_ALLOW_NO_SCOPE` | off | **Unsafe, for development and tests only.** `1` lets it run without a systemd user manager. Runs then have no memory, CPU or process limit, and stopping a run can miss processes that left its process group |
 

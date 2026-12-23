@@ -1358,11 +1358,12 @@ Later messages: `answer` sends "Answers to your questions:" and the text, `chang
 
 - Refuse a tool that isn't in `tools`, except `StructuredOutput`. This works in every permission mode.
 - Every input of every tool is on a list. Refuse an unknown input, unless it is a number or a yes/no.
+- The guard blocks the process that all runs share, so a call may cause only little work: at most 64 steps in a path or pattern, 1000 characters in a pattern, and 50 alternatives and start folders.
 - Refuse a path, pattern or address that isn't text, is longer than 4096 characters, has spaces around it, or holds control characters.
-- `file_path` and `path`: refuse `~` and `..`. Make it absolute, walk up with `lstat` to the nearest entry that exists, take its `realpath`, and refuse it unless both the written and the real path are inside the task folder. A link that leads nowhere is refused, and so is a file with a second hard link.
+- `file_path` and `path`: refuse `~` and `..`. Make it absolute, find the nearest entry that exists with `lstat`, take its `realpath`, and refuse it unless both the written and the real path are inside the task folder. A link that leads nowhere is refused, and so is a file with a second hard link.
 - `glob`, and `pattern` of Glob only (Grep's is a regular expression): write out the braces, then refuse `..`, `~`, a backslash, and a pattern whose part before the first wildcard is outside.
 - Read may also open the files in `tool-results/` of the current session, where Claude Code saves long results. No other tool, session or file there.
-- WebFetch: only http and https, a host that is an allowed domain or below one, and never an IP address or `localhost`. No user name, password or port. With "Open web" any domain is allowed, but no name without a dot and none below `.local`, `.internal` or `home.arpa`.
+- WebFetch: only http and https, a host that is an allowed domain or below one, and never an IP address or `localhost`. No user name, password or port. No name without a dot, and none below `localhost`, `localdomain`, `local`, `internal` or another ending that no public site has, also when it is listed. With "Open web" any other domain is allowed.
 - WebSearch: with "Restricted", return `updatedInput` with `allowed_domains` and without `blocked_domains`. Refuse it if there is no allowed domain.
 - Any error inside the guard refuses the call.
 

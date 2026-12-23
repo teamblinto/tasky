@@ -14,24 +14,32 @@ import type { HookJSONOutput, PreToolUseHookInput } from "@anthropic-ai/claude-a
 /** `tools`: exact names, those of MCP tools too. `domains`: "any" is the open web. */
 export type GuardContext = { dir: string; tools: ReadonlySet<string>; domains: readonly string[] | "any" };
 
-type Kind = "path" | "glob" | "url" | "free";
-/** Every input of the tools a run can have. A tool or an input that isn't here is refused. */
+type Kind = "path" | "glob" | "url" | "number" | "free";
+/** Every input of the tools a run can have. A tool or an input that isn't here is refused. "number" is a yes/no too. */
 const INPUTS = new Map<string, Map<string, Kind>>(
   Object.entries({
-    Read: { file_path: "path", offset: "free", limit: "free", pages: "free", allow_large: "free" },
+    Read: { file_path: "path", offset: "number", limit: "number", pages: "free", allow_large: "number" },
     Write: { file_path: "path", content: "free" },
-    Edit: { file_path: "path", old_string: "free", new_string: "free", replace_all: "free" },
+    Edit: { file_path: "path", old_string: "free", new_string: "free", replace_all: "number" },
     Glob: { pattern: "glob", path: "path" },
     // Its pattern is a regular expression, not a path.
-    Grep: { pattern: "free", path: "path", glob: "glob", type: "free", output_mode: "free" },
+    Grep: {
+      ...{ pattern: "free", path: "path", glob: "glob", type: "free", output_mode: "free" },
+      ...{ "-A": "number", "-B": "number", "-C": "number", context: "number", "-n": "number", "-i": "number", "-o": "number", head_limit: "number", offset: "number", multiline: "number" },
+    },
     WebFetch: { url: "url", prompt: "free" },
     // `mode` is missing in the SDK's types.
     WebSearch: { query: "free", mode: "free", allowed_domains: "free", blocked_domains: "free" },
   } satisfies Record<string, Record<string, Kind>>).map(([tool, inputs]) => [tool, new Map<string, Kind>(Object.entries(inputs))]),
 );
 
+// The guard blocks the process that all runs share, so a call may cause only a
+// little work: each step of each folder is looked up on the disk.
 const MAX_LENGTH = 4096;
-const MAX_ALTERNATIVES = 200;
+const MAX_PATTERN = 1000;
+const MAX_STEPS = 64;
+/** Of the braces in a pattern, and of the folders it starts in. */
+const MAX_ALTERNATIVES = 50;
 
 /** The message is for Claude. It never repeats the input. */
 class Refused extends Error {}
@@ -64,11 +72,13 @@ function check(input: PreToolUseHookInput, { dir, tools, domains }: GuardContext
     const kind = known.get(name);
     if (kind === "free") continue;
     // A new input may well be a path. A number or a yes/no can't be.
-    if (!kind) {
+    if (!kind || kind === "number") {
       if (typeof value === "number" || typeof value === "boolean") continue;
-      throw new Refused("The call has an input that is not known here.");
+      if (!kind) throw new Refused("The call has an input that is not known here.");
+      if (typeof value === "string" && /^(\d{1,15}|true|false)$/.test(value)) continue;
+      throw new Refused("An input that must be a number, true or false is something else.");
     }
-    const text = plain(value);
+    const text = kind === "url" ? plain(value) : plainPath(value, kind === "glob" ? MAX_PATTERN : MAX_LENGTH);
     if (kind === "path" && !inside(text, dir) && !(tool === "Read" && isSavedResult(text, input))) throw new Refused("Only the current folder can be used, by a path without .. or ~.");
     if (kind === "glob" && !globInside(text, values.get("path"), dir)) throw new Refused("A pattern must stay in the current folder: no .., ~ or backslash, and no other folder's path.");
   }
@@ -94,18 +104,27 @@ function plain(value: unknown): string {
   return value;
 }
 
+function plainPath(value: unknown, max = MAX_LENGTH): string {
+  const text = plain(value);
+  if (text.length > max || text.split("/").length > MAX_STEPS) throw new Refused("The path or pattern is too long.");
+  return text;
+}
+
 const within = (p: string, folder: string) => p === folder || p.startsWith(folder + path.sep);
 
 /** Where `p` really is, or would be made. Throws for a link that leads nowhere. */
 function realTarget(p: string): string {
-  const rest: string[] = [];
-  let at = p;
-  // lstat, not stat: such a link is there, and realpath then throws.
-  while (!lstatSync(at, { throwIfNoEntry: false })) {
-    rest.unshift(path.basename(at));
-    at = path.dirname(at);
+  const steps = p.split(path.sep).filter(Boolean);
+  let at = "/";
+  let found = 0;
+  // From the top, so that a long path that isn't there costs one look.
+  for (; found < steps.length; found++) {
+    const next = path.join(at, steps[found]);
+    // lstat, not stat: a link that leads nowhere is there, and realpath then throws.
+    if (!lstatSync(next, { throwIfNoEntry: false })) break;
+    at = next;
   }
-  return path.join(realpathSync(at), ...rest);
+  return path.join(realpathSync(at), ...steps.slice(found));
 }
 
 /** False for a file with a second name, which may be outside, and for a pipe or device. */
@@ -118,7 +137,7 @@ function inside(value: string, dir: string): boolean {
   if (value.startsWith("~") || value.split("/").includes("..")) return false;
   const root = realpathSync(dir);
   // Tools may look for the composed form of a name.
-  return [value, value.normalize("NFC")].every((p) => {
+  return [...new Set([value, value.normalize("NFC")])].every((p) => {
     const written = path.resolve(dir, p);
     // As written too: /proc/self is this process here and Claude's in the tool.
     if (!within(written, path.resolve(dir)) && !within(written, root)) return false;
@@ -172,9 +191,12 @@ function globInside(pattern: string, base: unknown, dir: string): boolean {
     starts.add(wild < 0 ? part : steps.slice(0, wild).join("/") || (part.startsWith("/") ? "/" : "."));
   }
   if (starts.size > MAX_ALTERNATIVES) throw new Refused("The pattern has too many alternatives.");
-  const from = path.resolve(dir, base === undefined ? "." : plain(base));
+  const from = path.resolve(dir, base === undefined ? "." : plainPath(base));
   return [...starts].every((start) => inside(path.resolve(from, start), dir));
 }
+
+/** Names of this machine or a local network, and endings that no public site has. */
+const LOCAL_NAME = /\.(localhost|localdomain|local|internal|intranet|private|corp|home|lan|arpa|test|example|invalid|onion|alt)$/;
 
 function hostAllowed(address: string, domains: readonly string[] | "any"): boolean {
   // Programs disagree on what a backslash means.
@@ -183,8 +205,6 @@ function hostAllowed(address: string, domains: readonly string[] | "any"): boole
   if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.port) return false;
   // The parser has already turned every way to write an IPv4 address into the usual one.
   const host = url.hostname.replace(/\.+$/, "");
-  if (isIP(host.replace(/^\[|\]$/g, "")) || /(^|\.)localhost$/.test(host)) return false;
-  if (domains !== "any") return domains.some((d) => host === d || host.endsWith(`.${d}`));
-  // Names that only a local network knows.
-  return host.includes(".") && !/\.(local|internal|home\.arpa)$/.test(host);
+  if (isIP(host.replace(/^\[|\]$/g, "")) || !host.includes(".") || LOCAL_NAME.test(host)) return false;
+  return domains === "any" || domains.some((d) => host === d || host.endsWith(`.${d}`));
 }
