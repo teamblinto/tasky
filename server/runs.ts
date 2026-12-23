@@ -22,12 +22,12 @@ import { alias } from "drizzle-orm/pg-core";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { createId, isValidId } from "../lib/ids.ts";
-import { isRichTextEmpty, markdownToHtml, richTextToPlain } from "../lib/richText.ts";
+import { isRichTextEmpty, markdownToHtml, onlyRepoLinks, richTextToPlain } from "../lib/richText.ts";
 import type { ClaimBody, ClaimReply, EventsBody, EventsReply, FinishBody, FinishReply, RepoStep, RunConfig, RunEvent, RunJob, RunState, TaskForRun, UsageWindow } from "../lib/runner.ts";
 import { formatDate } from "../lib/dateFormat.ts";
 import { personalOf } from "../lib/settings.ts";
 import { AI_NAME } from "../lib/taskDetail.ts";
-import { ACTIVE_STATES, addUsage, DEFAULT_LIMITS, DEFAULT_MODEL, MAX_CHANGES, nextStage, NO_CHANGE, NO_USAGE, WORKFLOW_SCHEMAS, type AiRunner, type Decision, type RunEventsPage, type RunResult, type RunUsage, type RunView, type TaskRepo, type StageMode, type TaskRun } from "../lib/workflow.ts";
+import { ACTIVE_STATES, addUsage, DEFAULT_LIMITS, DEFAULT_MODEL, MAX_CHANGES, nextStage, NO_CHANGE, NO_USAGE, WORKFLOW_SCHEMAS, type AiRunner, type Decision, type RunEventsPage, type RunResult, type RunUsage, type RunView, type TaskRepo, type StageMode, type TaskRun, type RunOutcome } from "../lib/workflow.ts";
 import { projectStatuses, taskFromRow, withOutOfSprint, type Task } from "../lib/tasks.ts";
 import { cleanHtml } from "./comments.ts";
 import { publish, type Routed } from "./events.ts";
@@ -661,7 +661,7 @@ export async function loadRun(ctx: MemberCtx, runId: string): Promise<RunView | 
   const { run, projectId } = open;
   const db = getDb();
   const config = run.config as RunConfig | null;
-  const result = run.result as { summary: string; files: string[] } | null;
+  const result = run.result as { summary: string; files: string[]; outcome?: RunOutcome } | null;
   const error = run.error as { code: string; message: string } | null;
   const wait = run.state === "queued" ? (run.waitReason as TaskRun["wait"]) : null;
   // The stage is one of the project the run started in.
@@ -688,7 +688,7 @@ export async function loadRun(ctx: MemberCtx, runId: string): Promise<RunView | 
     startedAt: run.startedAt?.getTime() ?? null,
     finishedAt: run.finishedAt?.getTime() ?? null,
     attempt: run.attempt,
-    result: result && { summary: result.summary, files: result.files.flatMap((id) => files.find((f) => f.id === id) ?? []) },
+    result: result && { summary: result.summary, files: result.files.flatMap((id) => files.find((f) => f.id === id) ?? []), ...(result.outcome && { outcome: result.outcome }), ...(config?.repo && { repoUrl: ctx.role === "guest" ? "" : config.repo.url }) },
     // The words of an error aren't for guests: they see that the run failed.
     error: ctx.role === "guest" ? null : error && { code: error.code, message: error.message },
     request: request
@@ -909,7 +909,8 @@ async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: 
   /** By nobody but the run. No notification: the one about the request covers it. */
   const comment = async () => {
     if (!said?.html) return;
-    await tx.insert(schema.comments).values({ id: createId(), workspaceId, taskId, authorId: null, runId, html: said.html, text: said.text });
+    const html = repo ? onlyRepoLinks(said.html, repo.url) : said.html;
+    await tx.insert(schema.comments).values({ id: createId(), workspaceId, taskId, authorId: null, runId, html, text: repo ? richTextToPlain(html) : said.text });
     emit({ type: "comment", id: taskId, op: "new" }, { places: [{ type: "project", id: projectId }] });
   };
 
@@ -934,7 +935,7 @@ async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: 
       // From another stage it would lead nowhere: a code run's task is in the code stage already.
       if (repo!.step !== "review") return fail({ code: "bad_result", message: "Only a review may ask for changes.", retryable: false }, { result });
       if (!change.merging && !change.isOpen(body.number)) return fail({ code: "bad_result", message: "The run asked for changes to a pull request that isn't this task's.", retryable: false }, { result });
-      const saved = await save("succeeded", { result, finishedAt: now });
+      const saved = await save("succeeded", { result: { ...result, outcome: "changes" }, finishedAt: now });
       await comment();
       await change.sendBack(body.cause, body.feedback);
       return saved;
@@ -942,7 +943,7 @@ async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: 
     case "blocked": {
       if (!change) throw new HttpError(400, "invalid");
       // The run did what it could: a person has to act now.
-      const saved = await save("succeeded", { result: await resultOf(body), finishedAt: now });
+      const saved = await save("succeeded", { result: { ...(await resultOf(body)), outcome: "blocked" }, finishedAt: now });
       await comment();
       await change.block(body.reason || "Claude can't go on with this alone.", true);
       return saved;

@@ -39,7 +39,9 @@ export const MAX_ROUNDS = 3;
 /** The states of a run that hasn't ended. */
 export const ACTIVE_STATES: readonly RunState[] = RUN_STATES.slice(0, 5);
 /** `until`: when a waiting run is tried again, set with `wait`. */
-export type TaskRun = { id: string; state: RunState; wait: "usage_limit" | "daily_limit" | "retry" | null; until: string | null };
+export type TaskRun = { id: string; state: RunState; wait: "usage_limit" | "daily_limit" | "retry" | null; until: string | null; outcome?: RunOutcome };
+/** Saved in the result of a repository's run that `succeeded` without finishing the work. */
+export type RunOutcome = "changes" | "blocked";
 
 /**
  * `total`: what the run used. `last`: the last report, which holds a session's
@@ -69,7 +71,7 @@ export type RunView = {
   startedAt: number | null;
   finishedAt: number | null;
   attempt: number;
-  result: { summary: string; files: { id: string; name: string }[] } | null;
+  result: { summary: string; files: { id: string; name: string }[]; outcome?: RunOutcome; repoUrl?: string } | null; // `repoUrl` is "" for a guest: nothing is linked.
   error: { code: string; message: string } | null;
   /** The one that waits for a person. */
   request: { id: string; kind: "start" | "result" | "input" | "tool"; questions: string[]; changesLeft: number; managersOnly?: true } | null;
