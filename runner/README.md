@@ -9,6 +9,7 @@ It is not complete: today it checks its settings and reports to Tasky, and it cl
 - Node 22.18 or later. It runs the TypeScript as it is, so there is no build step.
 - A user that is not root, signed in to Claude.
 - Linux with systemd 254 or later, and a systemd manager for that user that is always there (`loginctl enable-linger`). Without one the runner refuses to start, and to start a run if the manager goes away later.
+- The `zip` command. Tasky refuses some kinds of files, such as HTML, and a run's files of these kinds are delivered as a zip.
 - The root's dependencies installed too (`pnpm install` there): the types shared with Tasky are in `lib/`.
 
 ## Run it
@@ -46,6 +47,18 @@ A run gets a short, fixed list of environment variables (`src/launch.ts`). It ca
 
 The project's and the stage's instructions go into the system prompt. The task itself is passed as data, with everything that people wrote marked as such, and each part has a maximum length (`src/prompt.ts`).
 
+## Folders and files
+
+A task's folder is `~/projects/<project id>/tasks/<task id>`, for this user only. The files people attached are in `inputs/`, and Claude puts what it delivers in `outputs/`. `src/workspace.ts` follows no link in there. Attached files are downloaded up to 1 GB for a task. Claude is told which ones are missing. When Tasky says that a folder may go, it is deleted with Claude's sessions of that folder in `~/.claude/projects`, unless the task has a run.
+
+`src/tools.ts` has Tasky's tools for Claude. `save_output` takes one ordinary file in `outputs/`, at most 25 MB.
+
+## Secrets
+
+`src/redact.ts` removes secrets from every text before it leaves: the runner's token, every text of 16 characters or more in `~/.claude/.credentials.json` (not its scopes and the plan's name), also as JSON, in a URL, in hex or in base64, and what looks like a key, a token or a password in an address. If the login file can't be read, that is logged, and the values known so far still count.
+
+A file that holds one is not delivered. Not found is a secret in parts or encoded twice, with a line break in it, or with HTML entities or `\u` escapes for ordinary characters. Nor one inside an image, a PDF or an archive that packs its contents.
+
 ## Updating the Claude Agent SDK
 
 Dependabot leaves `@anthropic-ai/claude-agent-sdk` alone: its version is changed by hand. Set the exact version in `package.json`, check the peer versions it asks for, run `pnpm install`, then the tests, the type check and `pnpm audit --prod`. Compare the inputs of the tools with the list in `src/guard.ts`, in a real run too: the SDK's types don't name them all. Before it goes to a server, try a run with it, Remote Control included.
@@ -57,4 +70,4 @@ pnpm test
 pnpm typecheck
 ```
 
-The tests that need systemd are left out where `systemd-run --user` doesn't work. `REQUIRE_SYSTEMD=1` makes that a failure.
+The tests that need systemd are left out where `systemd-run --user` doesn't work. `REQUIRE_SYSTEMD=1` makes that a failure. `REQUIRE_ZIP=1` does the same for the tests that need `zip`.

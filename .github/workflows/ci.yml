@@ -100,6 +100,8 @@ jobs:
         env:
           # Fail, don't skip, when the tests of the run limits can't run.
           REQUIRE_SYSTEMD: "1"
+          # The same for the tests that pack files.
+          REQUIRE_ZIP: "1"
       - name: Dependency audit (SEC-25)
         run: pnpm audit --prod
         working-directory: runner
