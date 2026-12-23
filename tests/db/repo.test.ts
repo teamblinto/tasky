@@ -85,6 +85,8 @@ describe.skipIf(!hasDb)("a change in the repository", () => {
   const setRun = (id: string, set: Partial<typeof r.$inferInsert>) => db().update(r).set(set).where(eq(r.id, id));
   const guestIn = () => db().insert(schema.placeAccess).values({ workspaceId: WS, placeType: "project", placeId: WEBSITE, userId: GUEST, kind: "grant" });
   const told = async (taskId: string) => (await db().select().from(schema.notifications).where(and(eq(schema.notifications.taskId, taskId), sql`${schema.notifications.parts}->>'ai' = '1'`))).map((x) => x.recipientId).sort();
+  /** Who heard that the queue stopped. */
+  const warned = async () => (await db().select().from(schema.notifications).where(eq(schema.notifications.kind, "runner"))).map((x) => x.recipientId).sort();
   const claim = async () => (await claimRun({ version: "1", want: 1, login: { ok: true, endsAt: null }, usage: null, repos: ["acme/site"] })).run;
 
   let numbers = 10;
@@ -161,11 +163,13 @@ describe.skipIf(!hasDb)("a change in the repository", () => {
       expect((await queue()).repoStopped).toBe("The deploy failed");
       const notes = () => db().select().from(schema.aiRunEvents).where(eq(schema.aiRunEvents.runId, x.runId));
       expect(await notes()).toMatchObject([{ kind: "note", payload: { text: expect.stringContaining("#3") } }]);
+      expect(await warned()).toEqual([MANAGER, OWNER].sort());
       // Resumed since: the same report again stops nothing.
       await setQueue({ repoStopped: null });
       expect(await report(x, "reverted", { number: 3 })).toEqual(TAKEN);
       expect(await notes()).toHaveLength(1);
       expect((await queue()).repoStopped).toBeNull();
+      expect(await warned()).toHaveLength(2);
     });
 
     it("takes `waiting` only from a run that is still at work, and does nothing the second time", async () => {
@@ -213,10 +217,14 @@ describe.skipIf(!hasDb)("a change in the repository", () => {
       await report(x, "open");
       expect(await task(x.taskId)).toMatchObject({ status: "blocked", repo: { state: "waiting" } });
       expect((await task(x.taskId)).blockNoteHtml!.match(/guest/g)).toHaveLength(1);
+      const shown = () => events.filter(({ event }) => event.type === "task" && event.id === x.taskId).length;
+      expect(shown()).toBe(1);
       await db().delete(schema.placeAccess).where(eq(schema.placeAccess.userId, GUEST));
       await setQueue({ enabled: false });
       await report(x, "open", { feedback: "Rename it" });
       expect(await change(x.taskId)).toMatchObject({ state: "waiting" });
+      expect((await task(x.taskId)).blockNoteHtml).toContain("workflow");
+      expect(shown()).toBe(2);
       await setQueue({ enabled: true });
       await report(x, "open");
       expect((await task(x.taskId)).status).toBe("review");
@@ -229,6 +237,13 @@ describe.skipIf(!hasDb)("a change in the repository", () => {
       // An approval given meanwhile moves nothing.
       expect(await report(x, "open")).toEqual(TAKEN);
       expect((await task(x.taskId)).status).toBe("todo");
+    });
+
+    it("keeps a person's text that arrives after someone moved the task", async () => {
+      const x = await waiting();
+      await move(x.taskId, "todo");
+      expect(await report(x, "open", { feedback: "Rename it" })).toEqual(TAKEN);
+      expect(await task(x.taskId)).toMatchObject({ status: "todo", repo: { state: "open", feedback: "Rename it" } });
     });
 
     it("stays in Blocked with the reason when the pull request is closed, and keeps a person's words", async () => {
@@ -278,6 +293,8 @@ describe.skipIf(!hasDb)("a change in the repository", () => {
       ["never: the starter was removed", "never", () => db().delete(schema.memberships).where(and(eq(schema.memberships.workspaceId, WS), eq(schema.memberships.userId, MANAGER)))],
       ["never: nobody stands for the run", "never", (x) => setRun(x.runId, { startedBy: null })],
       ["never: a guest can open the project", "never", () => guestIn()],
+      ["never: the run changes the code", "never", (x) => setRun(x.runId, { config: { stage: { id: "review", name: "Stage" }, approveAfter: false, repo: { url: URL, step: "code" } } })],
+      ["never: the run only reads the repository", "never", (x) => setRun(x.runId, { config: { stage: { id: "review", name: "Stage" }, approveAfter: false, repo: { url: URL, step: null } } })],
     ])("says no, %s", async (_name, when, arrange) => {
       const x = await working("review");
       await arrange(x);
@@ -306,7 +323,10 @@ describe.skipIf(!hasDb)("a change in the repository", () => {
       expect(await report(x, "merging", { byPerson: true })).toEqual(NO("later"));
       await report(other, "live");
       expect(await report(x, "merging", { byPerson: true })).toEqual(TAKEN);
+      // Again renews the 6 hours.
+      await db().update(t).set({ repo: { ...(await change(x.taskId)), at: new Date(0).toISOString() } }).where(eq(t.id, x.taskId));
       expect(await report(x, "merging", { byPerson: true })).toEqual(TAKEN);
+      expect(Date.parse((await change(x.taskId)).at)).toBeGreaterThan(Date.now() - HOUR);
       await report(x, "live");
       expect((await task(x.taskId)).status).toBe("done");
     });
@@ -342,6 +362,7 @@ describe.skipIf(!hasDb)("a change in the repository", () => {
       expect((await queue()).repoStopped).toBe(reason);
       expect((await run(x.runId)).state).toBe("succeeded");
       expect(await told(x.taskId)).toEqual([MANAGER, OWNER].sort());
+      expect(await warned()).toEqual([]);
       expect(events).toContainEqual({ event: { type: "project", id: WEBSITE, op: "upd" }, to: { places: [{ type: "project", id: WEBSITE }] } });
     });
 
@@ -355,6 +376,10 @@ describe.skipIf(!hasDb)("a change in the repository", () => {
       await report(y, "stopped");
       expect((await task(y.taskId)).status).toBe("todo");
       expect((await queue()).repoStopped).toBe("No result");
+      expect(await warned()).toEqual([MANAGER, OWNER].sort());
+      // Stopped already: nobody is told twice.
+      await report(y, "stopped", { reason: "Still no result" });
+      expect(await warned()).toHaveLength(2);
     });
 
     it("a retryable failure after the merge: nothing starts meanwhile, live closes the run, and the second task goes on", async () => {
@@ -383,6 +408,15 @@ describe.skipIf(!hasDb)("a change in the repository", () => {
       await report(x, "open");
       expect(await task(x.taskId)).toMatchObject({ status: "review", repo: { state: "open" } });
       expect((await run(x.runId)).state).toBe("running");
+    });
+
+    it("a deleted task's bad end warns the owner, and a starter only while they may start runs", async () => {
+      const x = await working("review", "merging");
+      await mutate(OWNER, "task.delete", { id: x.taskId });
+      await db().update(schema.memberships).set({ role: "member" }).where(and(eq(schema.memberships.workspaceId, WS), eq(schema.memberships.userId, MANAGER)));
+      await report(x, "reverted");
+      expect((await queue()).repoStopped).toBe("The deploy failed");
+      expect(await warned()).toEqual([OWNER]);
     });
 
     it("takes reports about a deleted task, and shows them only", async () => {
@@ -438,6 +472,21 @@ describe.skipIf(!hasDb)("a change in the repository", () => {
       const x = await working("progress", "open");
       await db().update(t).set({ repo: { ...(await change(x.taskId)), feedback: "New words" } }).where(eq(t.id, x.taskId));
       expect((await loadTaskForRun(x.runId)).repo).toMatchObject({ feedback: "New words" });
+    });
+
+    it("changes from a code run is a bad result, and the task doesn't stand still", async () => {
+      const x = await working("progress");
+      expect(await finish(x, { outcome: "changes", number: x.number, summary: "", cause: "conflict", feedback: "Rebase it" })).toEqual({ state: "failed" });
+      expect(await run(x.runId)).toMatchObject({ error: { code: "bad_result" } });
+      expect((await task(x.taskId)).status).toBe("blocked");
+    });
+
+    it("a failure after `waiting` is told as one, to the owner too", async () => {
+      const x = await working("review");
+      await report(x, "waiting");
+      await finish(x, failed());
+      expect(await task(x.taskId)).toMatchObject({ status: "blocked", repo: { state: "waiting" } });
+      expect(await told(x.taskId)).toEqual([MANAGER, OWNER].sort());
     });
 
     it("changes with a guest in the project is Blocked, not left without a run", async () => {
@@ -552,6 +601,16 @@ describe.skipIf(!hasDb)("a change in the repository", () => {
       expect((await task(done.taskId)).status).toBe("done");
     });
 
+    it("closes a change of another repository, and tells a run nothing of it but its n", async () => {
+      await workflow(STORE, "https://github.com/acme/store");
+      const x = await working("progress", "open", { n: 3, feedback: "Rename it" });
+      await db().update(t).set({ projectId: STORE }).where(eq(t.id, x.taskId));
+      expect(await listChanges()).toMatchObject({ watch: [], close: [{ taskId: x.taskId, runId: x.runId, number: x.number }] });
+      expect((await loadTaskForRun(x.runId)).repo).toEqual({ state: "none", n: 3, number: null, url: null, commit: null, ready: null, feedback: "" });
+      expect(await report(x, "none")).toEqual(TAKEN);
+      expect(await listChanges()).toEqual({ watch: [], close: [] });
+    });
+
     it("answers the runner's token only, and 400 to a body that doesn't fit", async () => {
       process.env.RUNNER_TOKEN_HASH = createHash("sha256").update("tskr_test").digest("hex");
       resetTokenLimits();
@@ -591,6 +650,15 @@ describe.skipIf(!hasDb)("a change in the repository", () => {
       expect((await queue()).repoStopped).toBeTruthy();
     });
 
+    it("goes on looking at a stopped change that GitHub didn't merge after all", async () => {
+      const x = await working("review", "merging", { at: ago(7).toISOString() });
+      expect((await watch()).silent).toBe(1);
+      expect(await report(x, "open")).toEqual(TAKEN);
+      expect(await task(x.taskId)).toMatchObject({ status: "blocked", repo: { state: "open", reason: "", status: null } });
+      expect((await queue()).repoStopped).toBeTruthy();
+      expect((await listChanges()).watch).toMatchObject([{ taskId: x.taskId, state: "open" }]);
+    });
+
     /** A repository run that has waited in the queue, and everything else that counts, since 49 hours ago. */
     async function stuck() {
       await setQueue({ updatedAt: ago(49) });
@@ -628,7 +696,10 @@ describe.skipIf(!hasDb)("a change in the repository", () => {
 
     it.each<[string, () => Promise<unknown>]>([
       ["the queue is stopped", () => setQueue({ repoStopped: "A deploy failed" })],
-      ["a change is merging", () => working("review", "merging", { at: ago(5).toISOString() })],
+      ["a change is merging, also for a starter whose wait other reports don't extend", async () => {
+        await db().update(schema.memberships).set({ role: "member" }).where(and(eq(schema.memberships.workspaceId, WS), eq(schema.memberships.userId, MANAGER)));
+        await working("review", "merging", { at: ago(5).toISOString() });
+      }],
       ["the runner reports a usage limit", () => db().insert(schema.aiRunnerStatus).values({ lastSeen: new Date(), state: "limit" })],
     ])("doesn't count while %s", async (_name, arrange) => {
       const x = await stuck();

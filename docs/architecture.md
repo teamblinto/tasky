@@ -737,10 +737,10 @@ When a run ends, the runner calls `POST /api/runner/runs/:id/finish` (`finishRun
 The same finish again gets the run's state and changes nothing. A run that went back to the queue has no lease any more, so there a repeat gets 409.
 
 In a project with a repository (`server/repo.ts`) a task's change has a state of its own, `tasks.repo`:
-- `GET /api/runner/repo` lists the pull requests the runner looks at, and those to close. `POST` reports a new state, or asks "may I merge?". Both need the runner's token only, since a change outlives its run and its lease. The same report again changes nothing.
+- `GET /api/runner/repo` lists the pull requests the runner looks at, and those to close: of deleted and completed tasks, and of a repository that isn't their project's any more. `POST` reports a new state, or asks "may I merge?". Both need the runner's token only, since a change outlives its run and its lease. The same report again changes nothing.
 - A finish can also be `changes` (back to the code stage) or `blocked`. A run that failed for good moves its task to Blocked.
 - Only a change that is `live` completes the task. While it is `merging`, no end of a run moves the task.
-- A report locks its project's workflow `for update`, so only one change of a repository gets "go".
+- A report locks its project's workflow `for update`, so only one change of a repository gets "go", and only a review run does.
 
 Lock order for everything that touches runs: places, workspace, workflow, tasks by `seq`, runs (`server/runState.ts`). Saving a run's file takes the workspace, the task and the run. The claim and `run-requeue` lock with `SKIP LOCKED`, so they never wait for another change. Saving events waits for its run while it holds nothing else. Finishing takes the whole order from the workspace on. While a project's workflow is being saved, its runs are passed over until the next call.
 

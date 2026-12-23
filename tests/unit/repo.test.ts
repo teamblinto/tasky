@@ -30,7 +30,7 @@ describe("the steps of a change", () => {
     live: ["step", "refused", "refused", "refused", "same", "refused", "refused"],
     reverted: ["step", "refused", "refused", "refused", "refused", "same", "refused"],
     // Tasky sets it by itself after 6 hours, so a late report corrects it.
-    stopped: ["step", "refused", "refused", "refused", "step", "step", "step"],
+    stopped: ["step", "step", "refused", "refused", "step", "step", "step"],
   };
   it.each(CHANGE_STATES)("from %s", (from) => {
     expect(CHANGE_STATES.map((to) => step(saved(from), report(to)))).toEqual(TABLE[from]);
@@ -48,6 +48,14 @@ describe("the steps of a change", () => {
     expect(step(saved("open", { commit: B, runId: "other" }), report("open"))).toBe("step");
     expect(step(saved("waiting", { commit: B }), report("waiting"))).toBe("same");
     expect(step(saved("stopped", { reason: "Unknown" }), report("stopped"))).toBe("same");
+    // Without a reason Tasky saves its own.
+    expect(step(saved("stopped", { reason: "The change was merged, but it isn't known whether it is live." }), report("stopped", { reason: "" }))).toBe("same");
+  });
+
+  it("takes a person's text also when the change is open already, once", () => {
+    const open = saved("open", { commit: B, feedback: "Old" });
+    expect(step(open, report("open", { feedback: "Rename it" }))).toBe("step");
+    expect(step(open, report("open", { feedback: "Old" }))).toBe("same");
   });
 
   it("takes a new pull request only when the last one is over, with a higher n", () => {

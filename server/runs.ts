@@ -27,7 +27,7 @@ import type { ClaimBody, ClaimReply, EventsBody, EventsReply, FinishBody, Finish
 import { formatDate } from "../lib/dateFormat.ts";
 import { personalOf } from "../lib/settings.ts";
 import { AI_NAME } from "../lib/taskDetail.ts";
-import { ACTIVE_STATES, addUsage, DEFAULT_LIMITS, DEFAULT_MODEL, MAX_CHANGES, nextStage, NO_USAGE, WORKFLOW_SCHEMAS, type AiRunner, type Decision, type RunEventsPage, type RunResult, type RunUsage, type RunView, type TaskRepo, type StageMode, type TaskRun } from "../lib/workflow.ts";
+import { ACTIVE_STATES, addUsage, DEFAULT_LIMITS, DEFAULT_MODEL, MAX_CHANGES, nextStage, NO_CHANGE, NO_USAGE, WORKFLOW_SCHEMAS, type AiRunner, type Decision, type RunEventsPage, type RunResult, type RunUsage, type RunView, type TaskRepo, type StageMode, type TaskRun } from "../lib/workflow.ts";
 import { projectStatuses, taskFromRow, withOutOfSprint, type Task } from "../lib/tasks.ts";
 import { cleanHtml } from "./comments.ts";
 import { publish, type Routed } from "./events.ts";
@@ -35,7 +35,7 @@ import { logLine } from "./log.ts";
 import { defineMutation, type Emit, type Tx } from "./mutation.ts";
 import { notifyRunner, readRequestNotes } from "./notify.ts";
 import { canRun, HttpError, loadAccessData, type MemberCtx, type RunAction } from "./policy.ts";
-import { loseRepoRun, repoRun } from "./repo.ts";
+import { isOf, loseRepoRun, repoRun } from "./repo.ts";
 import { requireRunner } from "./runnerAuth.ts";
 import { runnerConfigured } from "./runnerConfig.ts";
 import { aiStage, askPerson, cancelRuns, holdWorkflow, holdWorkspace, isDeadlock, isManager, mergingIn, openToGuest, runsAfterStatus, stageName, starterMayContinue } from "./runState.ts";
@@ -548,7 +548,9 @@ export async function loadTaskForRun(runId: string): Promise<TaskForRun> {
     : [];
   const f = schema.files;
   const files = await db.select({ id: f.id, name: f.name, size: f.size, type: f.mime }).from(f).where(filesOfTask(task)).orderBy(asc(f.createdAt), asc(f.id));
-  const change = task.repo as TaskRepo | null;
+  const saved = task.repo as TaskRepo | null;
+  // Of another repository's change only the count is of use here: the next pull request's n is higher.
+  const change = saved && (saved.url === null || isOf(saved.url, task.repoUrl) ? saved : { ...NO_CHANGE, n: saved.n });
   return {
     name: task.name,
     description: runText(task.descHtml),
@@ -929,6 +931,8 @@ async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: 
       // Only a repository's run can say so.
       if (!change) throw new HttpError(400, "invalid");
       const result = { summary: body.summary, files: [] };
+      // From another stage it would lead nowhere: a code run's task is in the code stage already.
+      if (repo!.step !== "review") return fail({ code: "bad_result", message: "Only a review may ask for changes.", retryable: false }, { result });
       if (!change.merging && !change.isOpen(body.number)) return fail({ code: "bad_result", message: "The run asked for changes to a pull request that isn't this task's.", retryable: false }, { result });
       const saved = await save("succeeded", { result, finishedAt: now });
       await comment();
@@ -940,7 +944,7 @@ async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: 
       // The run did what it could: a person has to act now.
       const saved = await save("succeeded", { result: await resultOf(body), finishedAt: now });
       await comment();
-      await change.block(body.reason || "Claude can't go on with this alone.");
+      await change.block(body.reason || "Claude can't go on with this alone.", true);
       return saved;
     }
     case "waiting":

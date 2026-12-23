@@ -21,7 +21,7 @@ import { projectStatuses, taskFromRow, withOutOfSprint, type Task } from "../lib
 import { ACTIVE_STATES, MAX_ROUNDS, NO_CHANGE, type TaskRepo } from "../lib/workflow.ts";
 import { publish, type Routed } from "./events.ts";
 import type { Emit, Tx } from "./mutation.ts";
-import { notifier } from "./notify.ts";
+import { notifier, notifyRunner } from "./notify.ts";
 import { HttpError } from "./policy.ts";
 import { deciders, isDeadlock, isManager, lockWorkflows, mergingIn, openToGuest, runsAfterStatus } from "./runState.ts";
 import { TASK_COLUMNS } from "./snapshot.ts";
@@ -42,10 +42,14 @@ const STUCK_MS = 48 * HOUR;
 
 const GUEST = "A guest can open this project. Remove their access, then move the task to go on.";
 const NO_MANAGER = "Whoever started this may no longer start runs in this project. A manager or the owner has to move the task to go on.";
+const NOT_ON = "Someone answered on GitHub, but this project's workflow is off or has no stage for it. Turn the workflow on, or move the task, to go on.";
 
 const isOver = (state: string) => state === "live" || state === "reverted" || state === "stopped";
 const pullUrl = (repoUrl: string, number: number) => `${repoUrl}/pull/${number}`;
 const isThis = (change: TaskRepo | null, url: string) => change?.url?.toLowerCase() === url.toLowerCase();
+
+/** Whether a change's link is of this repository: its task or the address may have changed since. */
+export const isOf = (url: string | null, repoUrl: string | null) => !!url && !!repoUrl && url.toLowerCase().startsWith(`${repoUrl.toLowerCase()}/pull/`);
 
 /** A saved change, whole. */
 const changeFrom = (saved: unknown): TaskRepo | null => (saved ? { ...NO_CHANGE, ...(saved as Partial<TaskRepo>) } : null);
@@ -71,8 +75,9 @@ export function stepOf(change: TaskRepo | null, report: RepoReport, url: string)
     case "none":
       return from === "none" ? "same" : from === "merging" ? "refused" : "step";
     case "open":
-      if (from === "open" && change.commit === report.commit && change.runId === report.runId && (!report.ready || report.ready === change.ready)) return "same";
-      return when("open", "waiting", "merging");
+      if (from === "open" && change.commit === report.commit && change.runId === report.runId && (!report.ready || report.ready === change.ready) && (report.feedback === undefined || report.feedback === change.feedback)) return "same";
+      // Tasky says `stopped` by itself after 6 hours, also when nothing was merged.
+      return when("open", "waiting", "merging", "stopped");
     case "waiting":
       if (from === "waiting" && change.commit === report.commit && change.runId === report.runId) return "same";
       return when("open", "waiting");
@@ -84,7 +89,7 @@ export function stepOf(change: TaskRepo | null, report: RepoReport, url: string)
       return from === "reverted" ? "same" : when("merging", "stopped");
     case "stopped":
       // Tasky may have said so itself: then the runner's reason is the better one.
-      return from === "stopped" && change.reason === report.reason ? "same" : when("merging", "stopped");
+      return from === "stopped" && change.reason === (report.reason || DEFAULT_REASONS.stopped) ? "same" : when("merging", "stopped");
   }
 }
 
@@ -103,12 +108,14 @@ async function setStatus(tx: Tx, emit: Emit, w: World, { workspaceId, task, runI
   await runsAfterStatus(tx, emit, w, { workspaceId, before: task, after, by, start, ai: true });
 }
 
-/** Adds a reason to a Blocked task's own. Plain text: it may be the runner's or Claude's, so nothing in it becomes a link. `fresh`: the task is just being blocked, and an older reason is out of date. */
-async function addReason(tx: Tx, taskId: string, reason: string, fresh = false): Promise<void> {
+/** Adds a reason to a Blocked task's own. Plain text: it may be the runner's or Claude's, so nothing in it becomes a link. `fresh`: the task is just being blocked, and an older reason is out of date. False: it says so already. */
+async function addReason(tx: Tx, taskId: string, reason: string, fresh = false): Promise<boolean> {
   const html = sanitizeRichHtml(`<p>${escapeHtml(reason).replace(/\n/g, "<br>")}</p>`);
   const [{ note }] = await tx.select({ note: t.blockNoteHtml }).from(t).where(eq(t.id, taskId));
   const old = fresh ? "" : (note ?? "");
-  if (!old.includes(html)) await tx.update(t).set({ blockNoteHtml: old + html }).where(eq(t.id, taskId));
+  if (old.includes(html)) return false;
+  await tx.update(t).set({ blockNoteHtml: old + html }).where(eq(t.id, taskId));
+  return true;
 }
 
 /**
@@ -160,8 +167,9 @@ export async function repoRun(tx: Tx, emit: Emit, run: Pick<typeof r.$inferSelec
   const by = row && { workspaceId: run.workspaceId, task: taskFromRow(row), runId: run.id, startedBy: run.startedBy };
   const save = async (set: Partial<TaskRepo>) => void (change && (await tx.update(t).set({ repo: { ...change, ...set } }).where(eq(t.id, run.taskId))));
 
-  const block = async (reason: string) => {
-    if (by && !merging) await blockTask(tx, emit, await loadWorld(tx, run), by, reason, change?.state === "waiting");
+  /** `review`: the run ended as `blocked`, so a change that is `waiting` needs a review and nothing else. */
+  const block = async (reason: string, review = false) => {
+    if (by && !merging) await blockTask(tx, emit, await loadWorld(tx, run), by, reason, review && change?.state === "waiting");
   };
   return {
     merging,
@@ -267,10 +275,21 @@ async function saveChange(on: On, set: Partial<TaskRepo>): Promise<void> {
 const audit = (on: On, runId: string, number: number | null, state: string) =>
   on.tx.insert(schema.auditLog).values({ id: createId(), workspaceId: on.workspaceId, actorId: null, via: "ai", action: "repo.change", targetType: "task", targetId: on.task.id, details: { runId, number, state } });
 
-/** Nothing starts and nothing merges in this repository until a Resume. Emits: project upd. */
-async function stopQueue(on: On, reason: string): Promise<void> {
+/**
+ * Nothing starts and nothing merges in this repository until a Resume. `tell`:
+ * no task is blocked by it, so the owner and whoever started the run hear of it
+ * here, unless it was stopped already. Emits: project upd, inbox new.
+ */
+async function stopQueue(on: On, reason: string, tell?: { startedBy: string | null }): Promise<void> {
   if (!on.queue) return;
   await on.tx.update(p).set({ repoStopped: reason }).where(eq(p.projectId, on.queue.projectId));
+  if (tell && on.queue.repoStopped === null) {
+    const [{ name }] = await on.tx.select({ name: schema.projects.name }).from(schema.projects).where(eq(schema.projects.id, on.queue.projectId));
+    // Without the task: it may be in the Trash, and the Inbox shows nothing about those.
+    for (const [id, role] of on.w.roles)
+      if (role === "owner" || (id === tell.startedBy && isManager(role)))
+        await notifyRunner(on.tx, on.workspaceId, id, `No change is merged in ${name} any more, because the last one was taken back or may not be live. Look at it on GitHub, then press Resume in the project's workflow.`, `repo-stopped:${createId()}`, on.emit);
+  }
   on.emit({ type: "project", id: on.queue.projectId, op: "upd" }, { places: [{ type: "project", id: on.queue.projectId }] });
 }
 
@@ -283,19 +302,20 @@ async function endChange(on: On, state: "live" | "reverted" | "stopped", reason:
   const follows = isHere(on) && task.status === status;
   await saveChange(on, { state, reason, ...(feedback !== undefined && { feedback }), ...(follows && { status: state === "live" ? "done" : "blocked" }) });
   await audit(on, runId, number, state);
-  if (state !== "live") await stopQueue(on, reason);
+  const [last] = await tx.select({ startedBy: r.startedBy }).from(r).where(eq(r.id, runId));
+  const startedBy = last?.startedBy ?? null;
+  if (state !== "live") await stopQueue(on, reason, follows ? undefined : { startedBy });
   if (!follows) return;
   // The run that merged did its work, also if it was lost before it could say so.
   const closed = await tx.update(r).set({ state: "succeeded", finishedAt: new Date(), waitReason: null }).where(and(eq(r.id, runId), inArray(r.state, ["queued", "running"]))).returning({ id: r.id });
   if (closed.length) emit({ type: "run", id: runId, op: "upd" }, { places: [{ type: "project", id: task.projectId }] });
-  const [last] = await tx.select({ startedBy: r.startedBy }).from(r).where(eq(r.id, runId));
-  const by = { workspaceId, task, runId, startedBy: last?.startedBy ?? null };
+  const by = { workspaceId, task, runId, startedBy };
   if (state === "live") await setStatus(tx, emit, w, by, "done", false);
   else await blockTask(tx, emit, w, by, reason);
 }
 
 /** Keeps a report about an earlier pull request with its run, once. Its bad end still stops the queue. */
-async function noteOld(on: On, report: RepoReport, run: { id: string; state: string }): Promise<void> {
+async function noteOld(on: On, report: RepoReport, run: { id: string; state: string; startedBy: string | null }): Promise<void> {
   const { tx } = on;
   const a = schema.auditLog;
   const known = await tx.$count(a, and(eq(a.workspaceId, on.workspaceId), eq(a.targetId, on.task.id), eq(a.action, "repo.change"), sql`${a.details} @> ${JSON.stringify({ runId: run.id, number: report.number, state: report.state, old: true })}::jsonb`));
@@ -308,7 +328,7 @@ async function noteOld(on: On, report: RepoReport, run: { id: string; state: str
     await tx.insert(e).values({ runId: run.id, seq: sql`(select coalesce(max(${e.seq}), 0) + 1 from ${e} where ${e.runId} = ${run.id})`, kind: "note", payload: { text } });
     on.emit({ type: "run", id: run.id, op: "upd" }, { places: [{ type: "project", id: on.task.projectId }] });
   }
-  if (report.state === "reverted" || report.state === "stopped") await stopQueue(on, reason || DEFAULT_REASONS[report.state]);
+  if (report.state === "reverted" || report.state === "stopped") await stopQueue(on, reason || DEFAULT_REASONS[report.state], run);
 }
 
 const no = (when: "later" | "never", reason: string): RepoReply => ({ answer: "no", when, reason });
@@ -320,6 +340,7 @@ const otherMerging = (on: On) => on.tx.$count(t, and(ne(t.id, on.task.id), mergi
 /** Rule 8 of the merge gate: why this run may not merge now, or null. */
 async function refusal(on: On, run: typeof r.$inferSelect): Promise<RepoReply | null> {
   const { w, task, queue } = on;
+  if ((run.config as RunConfig).repo?.step !== "review") return no("never", "Only a review may merge.");
   if (run.state !== "running" || !isHere(on) || task.status !== run.statusId) return no("later", "The run is over, or its task is in another stage.");
   if (!isManager(w.roles.get(run.startedBy ?? ""))) return no("never", NO_MANAGER);
   if (openToGuest(w.roles, w.data, task.projectId)) return no("never", GUEST);
@@ -342,12 +363,12 @@ async function goOn(on: On, report: Extract<RepoReport, { state: "open" }>): Pro
     await saveChange(on, set);
     return true;
   }
-  if (openToGuest(w.roles, w.data, task.projectId)) {
-    await addReason(tx, task.id, GUEST);
+  const status = await stageWith(tx, task.projectId, asked ? "code" : "review");
+  const why = openToGuest(w.roles, w.data, task.projectId) ? GUEST : !status ? NOT_ON : null;
+  if (why || !status) {
+    if (await addReason(tx, task.id, why ?? NOT_ON)) emit({ type: "task", id: task.id, op: "upd" }, { places: [{ type: "project", id: task.projectId }] });
     return false;
   }
-  const status = await stageWith(tx, task.projectId, asked ? "code" : "review");
-  if (!status) return false;
   await saveChange(on, set);
   const [last] = await tx.select({ startedBy: r.startedBy }).from(r).where(eq(r.taskId, task.id)).orderBy(desc(r.createdAt)).limit(1);
   await setStatus(tx, emit, w, { workspaceId: on.workspaceId, task, runId: report.runId, startedBy: last?.startedBy ?? null }, status, true);
@@ -402,7 +423,7 @@ export async function reportChange(report: RepoReport): Promise<RepoReply> {
           return TAKEN;
         }
         const follows = isHere(on) && task.status === on.change!.status;
-        await saveChange(on, { state: "open", commit: report.commit, ready: report.ready ?? on.change!.ready, runId, status: null });
+        await saveChange(on, { state: "open", commit: report.commit, ready: report.ready ?? on.change!.ready, runId, reason: "", status: null, ...(report.feedback !== undefined && { feedback: report.feedback, rounds: NO_CHANGE.rounds }) });
         // GitHub didn't merge, and no run is left to try again.
         if (from === "merging" && follows && !(await activeRuns(tx, taskId))) {
           const why = (run.error as { message?: string } | null)?.message ?? "";
@@ -418,7 +439,11 @@ export async function reportChange(report: RepoReport): Promise<RepoReply> {
       case "merging": {
         const { commit, byPerson } = report;
         if (step === "again") {
-          if (byPerson) return TAKEN;
+          if (byPerson) {
+            // Still at it: the 6 hours start again.
+            await saveChange(on, {});
+            return TAKEN;
+          }
           // Whatever happened to the run since: it may have merged on the first "go".
           if (on.change!.runId !== runId || on.change!.commit !== commit) return no("later", "This change is already being merged.");
           await saveChange(on, {});
@@ -452,20 +477,21 @@ export async function reportChange(report: RepoReport): Promise<RepoReply> {
   });
 }
 
-/** The pull requests the runner looks at once a minute: those that wait for a person or have no run, and those of deleted and completed tasks, to close. */
+/** The pull requests the runner looks at once a minute: those that wait for a person or have no run, and those to close: of deleted and completed tasks, and of a repository that isn't their project's (any more). */
 export async function listChanges(): Promise<RepoList> {
   const db = getDb();
   const rows = await db
-    .select({ taskId: t.id, status: t.status, deletedAt: t.deletedAt, repo: t.repo, active: sql<boolean>`exists (select 1 from ${r} where ${r.taskId} = ${t.id} and ${inArray(r.state, [...ACTIVE_STATES])})` })
+    .select({ taskId: t.id, status: t.status, deletedAt: t.deletedAt, repo: t.repo, repoUrl: p.repoUrl, active: sql<boolean>`exists (select 1 from ${r} where ${r.taskId} = ${t.id} and ${inArray(r.state, [...ACTIVE_STATES])})` })
     .from(t)
     .innerJoin(schema.workspaces, and(eq(schema.workspaces.id, t.workspaceId), isNull(schema.workspaces.deletedAt)))
+    .leftJoin(p, eq(p.projectId, t.projectId))
     .where(sql`${t.repo}->>'state' in ('open', 'waiting')`)
     .orderBy(t.seq);
   const list: RepoList = { watch: [], close: [] };
-  for (const { taskId, status, deletedAt, repo, active } of rows) {
+  for (const { taskId, status, deletedAt, repo, repoUrl, active } of rows) {
     const { state, n, number, url, commit, ready, runId } = changeFrom(repo)!;
     const change: RepoChange = { taskId, runId, number: number!, url: url!, state, n, commit, ready };
-    if (deletedAt || status === "done") list.close.push(change);
+    if (deletedAt || status === "done" || !isOf(url, repoUrl)) list.close.push(change);
     else if (!active) list.watch.push(change);
   }
   return list;
