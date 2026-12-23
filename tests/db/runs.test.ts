@@ -7,8 +7,9 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { makeSignature } from "better-auth/crypto";
 import { and, eq, inArray, sql } from "drizzle-orm";
+import pg from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { closePool, getDb } from "@/db/client";
+import { closePool, getDb, getPool } from "@/db/client";
 import * as schema from "@/db/schema";
 import { deleteWorkspace, insertRows } from "@/db/seed/db";
 import { SEED_WORKSPACE_ID as WS, seedToRows, type SeedFile } from "@/db/seed/mapping";
@@ -129,6 +130,28 @@ const saveBody = (over: Record<string, unknown> = {}) => ({
 });
 const manualAt = (id: string) => saveBody().stages.map((s) => (s.statusId === id ? { ...s, mode: "manual" } : s));
 
+/** Why did the setup stall once in CI? Prints what the pool and this database were doing. */
+async function dumpStuck(step: string) {
+  const pool = getPool();
+  console.error("setup stuck at", step, "pool", { total: pool?.totalCount, idle: pool?.idleCount, waiting: pool?.waitingCount });
+  let client: pg.Client | undefined;
+  try {
+    // Its own connection, not the pool's; limits short enough to report before the hook's 10 s end.
+    client = new pg.Client({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 1_000, query_timeout: 1_500 });
+    client.on("error", () => {});
+    await client.connect();
+    const { rows } = await client.query(`select pid, state, wait_event_type, wait_event, pg_blocking_pids(pid) as blocked_by,
+        (now() - xact_start)::text as tx_age, query_start, left(query, 200) as query
+      from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid()`);
+    console.error("setup stuck, sessions", JSON.stringify(rows));
+  } catch (error) {
+    // The message only: the CI log is public and the error object may hold the connection string.
+    console.error("setup stuck, no sessions:", (error as Error).message);
+  } finally {
+    await client?.end().catch(() => {});
+  }
+}
+
 describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
   const events: Routed[] = [];
   const updated = () => events.filter((e) => e.event.type === "task" && e.event.op === "upd").map((e) => e.event.id);
@@ -136,13 +159,22 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
   beforeAll(() => setPublisher((_ws, evs) => events.push(...evs)));
   beforeEach(async () => {
     process.env.RUNNER_TOKEN_HASH = "a".repeat(64);
-    const seed = JSON.parse(readFileSync("fixtures/seed.json", "utf8")) as SeedFile;
-    await deleteWorkspace(db(), WS);
-    await insertRows(db(), seedToRows(seed).rows);
-    for (const uid of [OWNER, MANAGER, MEMBER, GUEST]) cookies[uid] = await cookieFor(uid);
-    await db().update(schema.tasks).set({ status: "todo", repeat: null }).where(eq(schema.tasks.workspaceId, WS));
-    await workflow(WEBSITE);
-    events.length = 0;
+    let step = "delete";
+    const stuck = setTimeout(() => void dumpStuck(step), 7_000).unref();
+    try {
+      const seed = JSON.parse(readFileSync("fixtures/seed.json", "utf8")) as SeedFile;
+      await deleteWorkspace(db(), WS);
+      step = "insert";
+      await insertRows(db(), seedToRows(seed).rows);
+      step = "cookies";
+      for (const uid of [OWNER, MANAGER, MEMBER, GUEST]) cookies[uid] = await cookieFor(uid);
+      step = "workflow";
+      await db().update(schema.tasks).set({ status: "todo", repeat: null }).where(eq(schema.tasks.workspaceId, WS));
+      await workflow(WEBSITE);
+      events.length = 0;
+    } finally {
+      clearTimeout(stuck);
+    }
   });
   afterAll(async () => {
     delete process.env.RUNNER_TOKEN_HASH;
