@@ -99,8 +99,8 @@ describe.runIf(systemd)("the rehearsal", () => {
     expect([status, stderr]).toEqual([0, ""]);
     github.ready();
   }
-  /** The person, who does what the lines say. */
-  async function run(...names: string[]) {
+  /** The person, who does what the lines say. `other` does something else first, and nothing more if it gives true. */
+  async function run(names: string[] = [], other?: (time: number, number: number) => boolean | void) {
     const lines: string[] = [];
     const asked = new Map<string, number>();
     const code = await rehearse({
@@ -115,9 +115,10 @@ describe.runIf(systemd)("the rehearsal", () => {
         asked.set(item, time);
         const number = Number(/\/pull\/(\d+)/.exec(line)?.[1] ?? asked.get(`${item} pull`));
         asked.set(`${item} pull`, number);
+        if (other?.(time, number)) return;
         if (item === "risky") github.review(number, BOB, time === 1 ? "CHANGES_REQUESTED" : "APPROVED", "Use another word.");
-        else if (item === "bypass") github.set.bypass = line.includes("bypass-on");
-        else if (time === 1) {
+        else if (item === "bypass") expect(github.make(...line.split("rehearsal-repo.sh ")[1].split(" ")).status).toBe(0);
+        else if (line.includes("/pull/")) {
           github.open(number);
           github.comment(number, BOB, "open");
         } else github.review(number, BOB, "APPROVED");
@@ -161,9 +162,81 @@ describe.runIf(systemd)("the rehearsal", () => {
   it("fails when GitHub notes the newest commit in an approval of an older page", async () => {
     created();
     github.set.reviewNotes = "newest";
-    const { code, bad } = await run("oldpage");
+    const { code, bad } = await run(["oldpage"]);
     expect(code).toBe(1);
     expect(bad).toEqual([expect.stringContaining("COUNTS for the new one")]);
+  }, 60_000);
+
+  it("proves nothing by an approval that was sent too early, and asks again", async () => {
+    created();
+    github.set.reviewNotes = "newest";
+    const early = (time: number, number: number) => void (time === 1 && github.review(number, BOB, "APPROVED"));
+    const { bad, lines } = await run(["oldpage"], early);
+    expect(lines.join("\n")).toContain("sent too early");
+    expect(bad).toEqual([expect.stringContaining("COUNTS for the new one")]);
+    expect(new Set(lines.flatMap((line) => /^DO NOW.*\/pull\/(\d+)/.exec(line)?.[1] ?? [])).size).toBe(2);
+
+    const always = await run(["oldapp"], (_, number) => {
+      github.review(number, BOB, "APPROVED");
+      github.comment(number, BOB, "open");
+      return true;
+    });
+    expect(always.all).toEqual([expect.stringMatching(/^NOT RUN {2}oldapp: .*too early/)]);
+  }, 60_000);
+
+  it("keeps the rules when the App goes on the bypass list and off it again", () => {
+    created();
+    const before = github.ruleset();
+    expect(before.rules).toHaveLength(4);
+    expect(github.make("bypass-on", NAME, "12").status).toBe(0);
+    expect(github.ruleset()).toEqual({ ...before, bypass_actors: [{ actor_id: 12, actor_type: "Integration", bypass_mode: "always" }] });
+    expect(github.make("bypass-off", NAME).status).toBe(0);
+    expect(github.ruleset()).toEqual(before);
+  }, 20_000);
+
+  it("draws nothing from a merge once the rules are gone", async () => {
+    created();
+    const { bad, all } = await run(["bypass"], (time) => {
+      github.keep({ ...github.ruleset(), rules: [], bypass_actors: time === 1 ? [{ actor_id: 12 }] : [] });
+      return true;
+    });
+    expect(bad).toEqual([expect.stringMatching(/^FAIL {2}bypass, the rules while the App may bypass/), expect.stringMatching(/^FAIL {2}bypass, off again/)]);
+    expect(all.join("\n")).not.toContain("MERGED");
+  }, 60_000);
+
+  it.each([
+    ["/rulesets", "NOT RUN", "the App may bypass"],
+    ["/rules/", "FAIL", "the ruleset"],
+    ["/environments", "FAIL", "the environment"],
+  ])("does not take a refused %s for a good setting", async (refuses, verdict, what) => {
+    created();
+    github.set.refuses = refuses;
+    const { code, bad } = await run(["settings"]);
+    expect(code).toBe(1);
+    expect(bad).toEqual([expect.stringMatching(new RegExp(`^${verdict} +settings, ${what}.*could not read.*403`))]);
+  }, 60_000);
+
+  it("does not take silence about the bypass for a no", async () => {
+    created();
+    github.set.tells = false;
+    const { code, bad } = await run(["settings"]);
+    expect([code, bad]).toEqual([1, [expect.stringMatching(/^NOT RUN {2}settings, the App may bypass/)]]);
+  }, 60_000);
+
+  it("waits for a new try that GitHub shows late", async () => {
+    created();
+    github.set.late = 400;
+    const { bad } = await run(["cancelled"]);
+    expect(bad).toEqual([]);
+  }, 60_000);
+
+  it("proves nothing if the person approves where they should refuse", async () => {
+    created();
+    const { bad } = await run(["risky"], (_, number) => {
+      github.review(number, BOB, "APPROVED");
+      return true;
+    });
+    expect(bad).toEqual([expect.stringMatching(/^NOT RUN {2}risky/)]);
   }, 60_000);
 });
 

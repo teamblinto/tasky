@@ -210,8 +210,10 @@ again; `systemctl --user disable --now tasky-runner` keeps it off over a reboot.
 Work in a repository, up to the merge into `main`, needs a GitHub App and its
 settings on the runner: [runner/README.md](../runner/README.md#repositories).
 Set those up and rehearse them first. Then turn the workflow on for one project:
-the repository and the shell are in its workflow settings. The App must be on no
-bypass list of the rules for `main`, and the repository uses no merge queue.
+the repository and the shell are in its workflow settings. Before that,
+limit the environment `test` to the branch `main` on GitHub: without it nothing
+merges. The App must be on no bypass list of the rules for `main`, and the
+repository uses no merge queue.
 
 To stop only that, turn the workflow off in the project, or stop the runner as
 above. A change that is merged already is still deployed by GitHub. What to do

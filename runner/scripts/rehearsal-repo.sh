@@ -63,9 +63,11 @@ create() {
 }
 
 bypass() {
-	local id
+	local id new
 	id=$(gh api "repos/$repo/rulesets" --jq '.[] | select(.name == "main") | .id')
-	gh api -X PUT "repos/$repo/rulesets/$id" --input - --jq '"On the bypass list: \(.bypass_actors | length)"' <<<"{\"bypass_actors\": [$1]}"
+	# All of it goes back: GitHub doesn't say what becomes of a field that is left out.
+	new=$(gh api "repos/$repo/rulesets/$id" --jq "{name, target, enforcement, conditions, rules, bypass_actors: [$1]}")
+	gh api -X PUT "repos/$repo/rulesets/$id" --input - --jq '"On the bypass list: \(.bypass_actors | length). Rules: \(.rules | length)"' <<<"$new"
 }
 
 case $what in

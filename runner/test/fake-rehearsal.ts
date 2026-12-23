@@ -3,7 +3,7 @@
 // really runs. It answers as GitHub's documentation says, or as the runner
 // expects where that says nothing. So it proves nothing about GitHub.
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Job, Pull, Review, Rule } from "../src/github.ts";
 import { REQUIRED_CHECKS } from "../src/ship.ts";
@@ -31,11 +31,32 @@ export function fakeRehearsal(root: string, name: string) {
   // An App without the permission Workflows brings no workflow files but those that are there.
   writeFileSync(path.join(bare, "hooks/update"), '#!/bin/sh\ncase $1 in refs/heads/tasky/*) for b in main before; do git diff --quiet $b "$3" -- .github/workflows && exit 0; done; exit 1 ;; esac\n', { mode: 0o700 });
 
-  // rehearsal-repo.sh itself, with a `gh` that notes what it is told and a push that ends here.
+  // rehearsal-repo.sh itself, with a push that ends here and a `gh` that notes what it is told.
+  // It keeps the ruleset, and a PUT leaves nothing of the old one: GitHub doesn't say what becomes of a field that is left out.
   const bin = path.join(root, "bin");
   const told = path.join(root, "gh.log");
+  const kept = path.join(root, "ruleset.json");
   mkdirSync(bin);
-  writeFileSync(path.join(bin, "gh"), `#!/bin/sh\necho "$@" >>${told}\ncase "$*" in *rulesets*|*environments/test\\ --input*) cat >>${told} ;; esac\n`, { mode: 0o700 });
+  writeFileSync(
+    path.join(bin, "gh"),
+    `#!${process.execPath}
+const fs = require("node:fs");
+const [args, kept] = [process.argv.slice(2), ${JSON.stringify(kept)}];
+const after = (flag) => (args.includes(flag) ? args[args.indexOf(flag) + 1] : "");
+const [at, jq, method] = [args.find((a) => a.startsWith("repos/")) ?? "", after("--jq"), after("-X") || "GET"];
+const input = args.includes("--input") ? fs.readFileSync(0, "utf8") : "";
+fs.appendFileSync(${JSON.stringify(told)}, args.join(" ") + "\\n" + input);
+if (/rulesets/.test(at)) {
+  if (method !== "GET") fs.writeFileSync(kept, JSON.stringify({ ...JSON.parse(input), id: 5 }));
+  const now = JSON.parse(fs.readFileSync(kept, "utf8"));
+  // The filters of rehearsal-repo.sh, and no others.
+  const parts = /\\{([a-z, ]+), bypass_actors: (\\[.*\\])\\}/.exec(jq);
+  if (parts) console.log(JSON.stringify({ ...Object.fromEntries(parts[1].split(", ").map((key) => [key, now[key]])), bypass_actors: JSON.parse(parts[2]) }));
+  else if (/\\.id$/.test(jq)) console.log(now.id);
+}
+`,
+    { mode: 0o700 },
+  );
   const make = (...args: string[]) =>
     spawnSync("bash", [path.join(SCRIPTS, "rehearsal-repo.sh"), ...args], {
       env: { ...env, HOME: root, PATH: `${bin}:${process.env.PATH}`, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${bare}.insteadOf`, GIT_CONFIG_VALUE_0: `https://github.com/${name}.git` },
@@ -47,8 +68,12 @@ export function fakeRehearsal(root: string, name: string) {
   const comments: { id: number; pull: number; user: { id: number; login: string }; body: string }[] = [];
   const runs: Run[] = [];
   const writes: string[] = [];
-  /** `bypass`: whether the App may pass over the ruleset. */
-  const set = { bypass: false, reviewNotes: "seen" as "seen" | "newest" };
+  /** `late`: how long GitHub goes on showing the old try, in ms. `refuses`: a path that the App may not read. `tells`: whether GitHub says who may bypass. */
+  const set = { reviewNotes: "seen" as "seen" | "newest", late: 0, refuses: "", tells: true };
+  type Ruleset = { rules?: Rule[]; bypass_actors?: { actor_id: number }[] };
+  const ruleset = (): Ruleset => (existsSync(kept) ? (JSON.parse(readFileSync(kept, "utf8")) as Ruleset) : {});
+  const rules = () => ruleset().rules ?? [];
+  const bypass = () => !!ruleset().bypass_actors?.length;
   let nextId = 1000;
 
   const head = (branch: string) => {
@@ -122,11 +147,6 @@ export function fakeRehearsal(root: string, name: string) {
   }
   const shown = (run: Run) => ({ id: run.id, name: run.file, path: `.github/workflows/${run.file}`, head_sha: run.sha, head_branch: run.branch, event: run.event, ...state(run), run_attempt: run.tries.length, created_at: run.created, run_started_at: run.created });
 
-  const rules = (): Rule[] => [
-    { type: "deletion" },
-    { type: "pull_request" },
-    { type: "required_status_checks", parameters: { strict_required_status_checks_policy: true, required_status_checks: REQUIRED_CHECKS.map((context) => ({ context, integration_id: 15368 })) } },
-  ];
   const checks = (sha: string) =>
     runs.filter((run) => run.sha === sha && run.file === "ci.yml").flatMap((run) => jobsOf(run).map((job) => ({ ...job, app: { slug: "github-actions" } })));
 
@@ -138,8 +158,9 @@ export function fakeRehearsal(root: string, name: string) {
     if (pull.head.sha !== sha) return no(409, "Head branch was modified. Review and try the merge again.");
     const all = checks(sha);
     const fine = REQUIRED_CHECKS.every((c) => all.some((job) => job.name === c && job.conclusion === "success"));
-    if (!set.bypass && !fine) return no(405, "Repository rule violations found: 3 of 3 required status checks are expected.");
-    if (!set.bypass && !holds(sha, head("main")!)) return no(405, "Repository rule violations found: this branch must be up to date.");
+    const free = bypass() || !rules().some((rule) => rule.type === "required_status_checks");
+    if (!free && !fine) return no(405, "Repository rule violations found: 3 of 3 required status checks are expected.");
+    if (!free && !holds(sha, head("main")!)) return no(405, "Repository rule violations found: this branch must be up to date.");
     git(work, "fetch", "--quiet", "origin");
     git(work, "checkout", "--quiet", "--force", "--detach", "origin/main");
     git(work, "merge", "--quiet", "--squash", sha);
@@ -160,6 +181,7 @@ export function fakeRehearsal(root: string, name: string) {
     look();
     const [, kind, second = "", third = "", fourth = "", fifth = ""] = at.split("/");
     const q = url.searchParams;
+    if (set.refuses && at.startsWith(set.refuses)) return no(403, "Resource not accessible by integration");
     if (at === "") return { json: { full_name: name } };
     if (kind === "pulls" && !second) {
       if (method === "GET") return { json: pulls.filter((p) => `${name.split("/")[0]}:${p.head.ref}` === q.get("head")).reverse() };
@@ -186,7 +208,7 @@ export function fakeRehearsal(root: string, name: string) {
     }
     if (kind === "commits") return { json: { check_runs: checks(second) } };
     if (at === "/rules/branches/main") return { json: rules() };
-    if (kind === "rulesets") return { json: second ? { id: 5, current_user_can_bypass: set.bypass ? "always" : "never" } : [{ id: 5, name: "main" }] };
+    if (kind === "rulesets") return { json: second ? { id: 5, ...(set.tells && { current_user_can_bypass: bypass() ? "always" : "never" }) } : [{ id: 5, name: "main" }] };
     if (at === "/environments/test") return { json: { deployment_branch_policy: { protected_branches: false, custom_branch_policies: true } } };
     if (kind === "environments") return { json: { branch_policies: [{ name: "main", type: "branch" }] } };
     if (at === "/actions/workflows/deploy.yml/dispatches") {
@@ -204,8 +226,10 @@ export function fakeRehearsal(root: string, name: string) {
       if (fourth === "attempts") return { json: { jobs: jobsOf(run, Number(fifth)) } };
       if (fourth === "cancel") return (run.cancelled = true), { status: 202, json: {} };
       if (fourth === "rerun-failed-jobs") {
-        delete run.cancelled;
-        attempt(run);
+        setTimeout(() => {
+          delete run.cancelled;
+          attempt(run);
+        }, set.late);
         return { status: 201, json: {} };
       }
     }
@@ -217,7 +241,8 @@ export function fakeRehearsal(root: string, name: string) {
   const seen = new Map<number, string>();
   return {
     bare, git, head, pulls, runs, writes, set, make,
-    told,
+    told, ruleset,
+    keep: (now: Ruleset) => writeFileSync(kept, JSON.stringify(now)),
     /** After `make("create")`. */
     ready: () => void git(bare, "clone", "--quiet", bare, work),
     /** What the person does. */

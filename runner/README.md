@@ -74,8 +74,9 @@ With these settings Claude can work in a repository, and the runner merges its c
 ### Set up
 
 1. On GitHub, a private App with the permissions Contents, Pull requests and Actions (read and write), Checks and Metadata (read), and no others. No webhook. Install it on the one repository.
-2. A ruleset for `main`: a pull request and the three checks of `CI` are required, with "Require branches to be up to date", and no force push or deletion. Nobody is on its bypass list, above all not the App: GitHub could then merge what the rules forbid, and the runner does not check for that. Don't turn on a merge queue: the runner doesn't work with one.
-3. Make a private key in the App's settings and bring the file to the server, as `tasky`:
+2. A ruleset for `main` (Settings, Rules, Rulesets). It requires a pull request with **0** approvals (with more, no ordinary change merges by itself), and the three checks of `CI`, each with GitHub Actions as its source, with "Require branches to be up to date". It allows no force push and no deletion. Nobody is on its bypass list, above all not the App: GitHub could then merge what the rules forbid, and the runner does not check for that. Don't turn on a merge queue: the runner doesn't work with one.
+3. The environment `test` limited to `main`: Settings, Environments, `test`, "Deployment branches and tags", "Selected branches and tags", then one rule for the branch `main` and no other. Without it the runner refuses every merge, and the task ends in Blocked.
+4. Make a private key in the App's settings and bring the file to the server, as `tasky`:
 
    ```sh
    install -d -m 0700 ~/.config/tasky
@@ -90,7 +91,7 @@ With these settings Claude can work in a repository, and the runner merges its c
    ```
 
    The memory is for this repository's own type check and tests, which need more than the default.
-4. Rehearse (below), then turn on the workflow (`docs/deploy.md`, "AI runner").
+5. Rehearse (below), then turn on the workflow (`docs/deploy.md`, "AI runner").
 
 ### Stop it
 
@@ -111,6 +112,8 @@ Turn the project's workflow off in Tasky, or stop the runner. After either, noth
 bash runner/scripts/rehearsal-repo.sh create <owner>/tasky-rehearsal   # where gh is signed in as an admin
 ```
 
+You need about an hour, a person who may approve (`REHEARSAL_APPROVER`) with a computer and a phone with GitHub's app, and for the last item, `bypass`, an admin with `gh`. Stop the runner in service first (`systemctl --user stop tasky-runner`): both together may need more memory than the server has. Never rehearse twice at the same time: both would move the same `main`.
+
 Install the App on that repository too. Then on the server, as `tasky`, with the code in a folder of its own as in "Updating the Agent SDK":
 
 ```sh
@@ -120,7 +123,9 @@ export REHEARSAL_KEY_FILE=/home/tasky/.config/tasky/github-app.pem
 node scripts/check-ship.ts                 # or only some items: node scripts/check-ship.ts lease risky
 ```
 
-Lines with DO NOW say what a person must press on GitHub, within 15 minutes each. Every other line must say PASS. NOT RUN means that nothing is proven: run that item again. The script closes its pull requests and deletes its branches. Delete the repository by hand when you are done.
+Lines with DO NOW say what a person must press on GitHub, within 15 minutes each. Every other line must say PASS. NOT RUN means that nothing is proven: run that item again. A rehearsal that passes says nothing about the settings of the real repository: check steps 2 and 3 there by hand.
+
+The script closes its pull requests and deletes its branches. If it was killed, these stay, and so do a folder `tasky-rehearsal-…` in the temporary folder, maybe the App on the bypass list, and a `main` whose deploy failed, with which no item starts any more: delete the repository and make it again. When you are done, take the App off the repository, delete the repository by hand, and start the runner.
 
 ## Restarts
 
