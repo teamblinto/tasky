@@ -269,7 +269,7 @@ export function RunPanel({ v }: { v: RunPanelVals }) {
 
 function Result({ result }: { result: NonNullable<RunView["result"]> }) {
   const html = markdownToHtml(result.summary);
-  const summary = result.repoUrl ? onlyRepoLinks(html, result.repoUrl) : html;
+  const summary = result.repoUrl !== undefined ? onlyRepoLinks(html, result.repoUrl) : html;
   return (
     <div className="flex flex-col [gap:6px]">
       {summary && <RichText value={summary} className="zt-run-summary [overflow-wrap:anywhere]" />}

@@ -71,7 +71,7 @@ export type RunView = {
   startedAt: number | null;
   finishedAt: number | null;
   attempt: number;
-  result: { summary: string; files: { id: string; name: string }[]; outcome?: RunOutcome; repoUrl?: string } | null;
+  result: { summary: string; files: { id: string; name: string }[]; outcome?: RunOutcome; repoUrl?: string } | null; // `repoUrl` is "" for a guest: nothing is linked.
   error: { code: string; message: string } | null;
   /** The one that waits for a person. */
   request: { id: string; kind: "start" | "result" | "input" | "tool"; questions: string[]; changesLeft: number; managersOnly?: true } | null;

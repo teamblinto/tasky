@@ -688,7 +688,7 @@ export async function loadRun(ctx: MemberCtx, runId: string): Promise<RunView | 
     startedAt: run.startedAt?.getTime() ?? null,
     finishedAt: run.finishedAt?.getTime() ?? null,
     attempt: run.attempt,
-    result: result && { summary: result.summary, files: result.files.flatMap((id) => files.find((f) => f.id === id) ?? []), ...(result.outcome && { outcome: result.outcome }), ...(config?.repo && { repoUrl: config.repo.url }) },
+    result: result && { summary: result.summary, files: result.files.flatMap((id) => files.find((f) => f.id === id) ?? []), ...(result.outcome && { outcome: result.outcome }), ...(config?.repo && { repoUrl: ctx.role === "guest" ? "" : config.repo.url }) },
     // The words of an error aren't for guests: they see that the run failed.
     error: ctx.role === "guest" ? null : error && { code: error.code, message: error.message },
     request: request

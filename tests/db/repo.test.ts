@@ -599,6 +599,8 @@ describe.skipIf(!hasDb)("a change in the repository", () => {
       const d = (await detail(OWNER, x.taskId))!;
       expect(d.comments.map((c) => c.html)).toEqual(["<p>Review on GitHub (https://evil.example/login)</p>"]);
       expect((await loadRun((await membershipFor(OWNER, SLUG))! as never, x.runId))!.result).toMatchObject({ repoUrl: URL });
+      await guestIn();
+      expect((await loadRun((await membershipFor(GUEST, SLUG))! as never, x.runId))!.result).toMatchObject({ repoUrl: "" });
     });
 
     it("says nothing about a pull request of another repository, or to a guest", async () => {

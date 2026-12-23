@@ -52,8 +52,8 @@ const CHANGE_LINES: Record<DetailRepo["state"], string> = {
   waiting: "Waiting for someone to approve it, or ask for changes, on GitHub",
   merging: "Going to the live site now",
   live: "Live",
-  reverted: "Taken back from the live site. After this a manager has to press Resume in the project’s workflow.",
-  stopped: "It may not be live. Look at the pull request on GitHub.",
+  reverted: "Taken back from the live site. Nothing else is merged until the owner or a manager has pressed Resume in the project’s workflow.",
+  stopped: "It may not be live. Look at the pull request on GitHub. Nothing else is merged until the owner or a manager has pressed Resume in the project’s workflow.",
 };
 
 /** What a task says about its pull request. `risky`: it waits for a review; `permanent`: it changes the database. */

@@ -402,7 +402,7 @@ describe("changeView: the task's pull request", () => {
     expect(changeView(change({ state: "merging" }), "review").line).toBe("Going to the live site now");
     expect(changeView(change({ state: "live" }), "done").line).toBe("Live");
     expect(changeView(change({ state: "waiting" }), "blocked").line).toBe("Waiting for someone to approve it, or ask for changes, on GitHub");
-    expect(changeView(change({ state: "stopped" }), "blocked").line).toBe("It may not be live. Look at the pull request on GitHub.");
+    expect(changeView(change({ state: "stopped" }), "blocked").line).toBe("It may not be live. Look at the pull request on GitHub. Nothing else is merged until the owner or a manager has pressed Resume in the project’s workflow.");
   });
 
   it.each(["https://evil.example/acme/site/pull/7", "http://github.com/acme/site/pull/7", "https://github.com.evil.example/pull/7", "javascript:alert(1)", ""])("shows no link to %s", (bad) => {
@@ -444,6 +444,10 @@ describe("links in what Claude wrote about a repository's task", () => {
 
   it.each([`${repo}-evil/pull/1`, `${repo}/../../evil/site`, `${repo}/%2e%2e/%2e%2e/evil`, "https://github.com.evil.example/acme/site/x", "mailto:a@evil.example"])("drops the link to %s", (url) => {
     expect(linked(`[x](${url})`)).not.toContain("<a");
+  });
+
+  it("links nothing for a guest, who isn't told the address", () => {
+    expect(onlyRepoLinks(markdownToHtml(`[a](${repo}/pull/7) [b](/x)`), "")).not.toContain("<a");
   });
 
   it("keeps a link into the project's repository, in any letter case", () => {
