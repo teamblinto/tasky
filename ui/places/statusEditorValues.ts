@@ -457,7 +457,7 @@ export function statusEditorValues(s: Snapshot, ui: UiState, act: Acts) {
     movedNote: [
       moved ? `${moved} task${moved === 1 ? " is in a status" : "s are in statuses"} this list doesn't have, and will move to ${at.list.find((x) => x.id === "todo")?.name || "To Do"}.` : "",
       cancels ? "Claude's work in this stage will be cancelled." : "",
-      closes ? "This project's open pull requests will be closed." : "",
+      closes ? "The pull requests Claude opened for this project's tasks will be closed." : "",
     ]
       .filter(Boolean)
       .join(" "),

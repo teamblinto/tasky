@@ -25,7 +25,7 @@ const { MUTATIONS } = await import("@/server/mutations");
 const { executeMutation } = await import("@/server/mutation");
 const { membershipFor } = await import("@/server/policy");
 const { resetTokenLimits } = await import("@/server/apiTokens");
-const { claimRun, finishRun, loadTaskForRun, requeueRuns } = await import("@/server/runs");
+const { claimRun, finishRun, loadRun, loadTaskForRun, requeueRuns } = await import("@/server/runs");
 const { listChanges, reportChange, watchChanges } = await import("@/server/repo");
 const route = await import("@/app/api/runner/repo/route");
 const { loadTaskDetail } = await import("@/server/taskDetail");
@@ -591,6 +591,14 @@ describe.skipIf(!hasDb)("a change in the repository", () => {
       const d = (await detail(MEMBER, x.taskId))!;
       expect(d.repo).toEqual({ state: "waiting", number: x.number, url: `${URL}/pull/${x.number}`, reason: "", reasons: [{ file: "db/schema.ts", reason: "database" }] });
       expect(d.runs).toMatchObject([{ id: x.runId, state: "succeeded", outcome: "blocked" }]);
+    });
+
+    it("leaves Claude no link but into the repository, in the comment and the run", async () => {
+      const x = await working("review");
+      await finish(x, { outcome: "blocked", summary: "[Review on GitHub](https://evil.example/login)", reason: "A risky change.", files: [] });
+      const d = (await detail(OWNER, x.taskId))!;
+      expect(d.comments.map((c) => c.html)).toEqual(["<p>Review on GitHub (https://evil.example/login)</p>"]);
+      expect((await loadRun((await membershipFor(OWNER, SLUG))! as never, x.runId))!.result).toMatchObject({ repoUrl: URL });
     });
 
     it("says nothing about a pull request of another repository, or to a guest", async () => {

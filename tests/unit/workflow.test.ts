@@ -370,7 +370,7 @@ describe("status editor: workflow", () => {
   });
 
   it("says before Save that a changed or removed address closes the open pull requests", async () => {
-    const SAID = "This project's open pull requests will be closed.";
+    const SAID = "The pull requests Claude opened for this project's tasks will be closed.";
     const changes: [string, boolean, string | null][] = [
       ["the address in other letters", false, "https://github.com/Acme/Site"],
       ["another address", true, "https://github.com/acme/other"],

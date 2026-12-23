@@ -9,7 +9,7 @@ import { useId, useRef, useState } from "react";
 import { formatDateTime, type DateFormatPrefs } from "@/lib/dateFormat";
 import { formatDuration } from "@/lib/estimates";
 import { fileUrl } from "@/lib/files";
-import { markdownToHtml } from "@/lib/richText";
+import { markdownToHtml, onlyRepoLinks } from "@/lib/richText";
 import type { RunSignals } from "@/lib/live";
 import type { AiRunner, Decision, RunView, TaskRun } from "@/lib/workflow";
 import type { TaskDetail } from "@/lib/taskDetail";
@@ -106,7 +106,7 @@ export function RunPanel({ v }: { v: RunPanelVals }) {
 
   // The card's run is what is known before the run itself is read.
   const card = v.cardRun?.id === shownId ? v.cardRun : undefined;
-  const known: TaskRun | undefined = run ? { id: run.id, state: run.state, wait: run.wait, until: run.until, outcome: run.result?.outcome } : card;
+  const known: TaskRun | undefined = run ? { id: run.id, state: run.state, wait: run.wait, until: run.until, outcome: run.result?.outcome } : card && { ...card, outcome: v.runs.find((r) => r.id === card.id)?.outcome };
   const statusId = v.runs.find((r) => r.id === shownId)?.statusId;
   const stage = run?.stage ?? (statusId ? v.stageName(statusId) : "");
   const now = new Date();
@@ -268,7 +268,8 @@ export function RunPanel({ v }: { v: RunPanelVals }) {
 }
 
 function Result({ result }: { result: NonNullable<RunView["result"]> }) {
-  const summary = markdownToHtml(result.summary);
+  const html = markdownToHtml(result.summary);
+  const summary = result.repoUrl ? onlyRepoLinks(html, result.repoUrl) : html;
   return (
     <div className="flex flex-col [gap:6px]">
       {summary && <RichText value={summary} className="zt-run-summary [overflow-wrap:anywhere]" />}

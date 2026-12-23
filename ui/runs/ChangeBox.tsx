@@ -8,7 +8,7 @@ const MUTED = "m-0 text-[13px] leading-[20px] text-[#6B7280]";
 export function ChangeBox({ v }: { v: ChangeView }) {
   return (
     <section aria-label="Pull request" className="box-border flex flex-col [gap:8px] rounded-[10px] border border-solid border-[#E5E7EB] bg-white p-[12px_14px] text-[14px] leading-[21px] text-[#111827] [overflow-wrap:anywhere]">
-      <p className="m-0 flex flex-wrap [column-gap:10px] text-[13px]">
+      <p className="m-0 flex flex-wrap items-center [column-gap:10px] text-[13px]">
         {v.link && (
           <a href={v.link.href} target="_blank" rel="noopener noreferrer" className="zt-run-link font-semibold text-[#0060AD]">
             {v.link.text}

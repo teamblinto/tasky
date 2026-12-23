@@ -4,6 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { formatDateTime, formatTime } from "@/lib/dateFormat";
+import { markdownToHtml, onlyRepoLinks } from "@/lib/richText";
 import { Store } from "@/lib/store";
 import type { Task } from "@/lib/tasks";
 import type { AiRunner, TaskRun } from "@/lib/workflow";
@@ -400,6 +401,8 @@ describe("changeView: the task's pull request", () => {
     expect(changeView(change(), "review")).toEqual({ link: { href: url, text: "Pull request #7" }, line: "Not live yet", reason: "", risky: null });
     expect(changeView(change({ state: "merging" }), "review").line).toBe("Going to the live site now");
     expect(changeView(change({ state: "live" }), "done").line).toBe("Live");
+    expect(changeView(change({ state: "waiting" }), "blocked").line).toBe("Waiting for someone to approve it, or ask for changes, on GitHub");
+    expect(changeView(change({ state: "stopped" }), "blocked").line).toBe("It may not be live. Look at the pull request on GitHub.");
   });
 
   it.each(["https://evil.example/acme/site/pull/7", "http://github.com/acme/site/pull/7", "https://github.com.evil.example/pull/7", "javascript:alert(1)", ""])("shows no link to %s", (bad) => {
@@ -427,5 +430,23 @@ describe("changeView: the task's pull request", () => {
     expect(html).toContain("This can’t be undone automatically");
     expect(html).toMatch(new RegExp(`<a href="${url}" target="_blank" rel="noopener noreferrer"[^>]*>Review on GitHub</a>`));
     expect(renderToStaticMarkup(createElement(ChangeBox, { v: changeView(change({ state: "waiting", url: "https://evil.example/pull/7" }), "blocked") }))).not.toContain("evil.example");
+  });
+});
+
+describe("links in what Claude wrote about a repository's task", () => {
+  const repo = "https://github.com/acme/site";
+  const linked = (markdown: string) => onlyRepoLinks(markdownToHtml(markdown), repo);
+
+  it("can't pose as a button: another address is written out, not linked", () => {
+    expect(linked("[Review on GitHub](https://evil.example/login)")).toBe("<p>Review on GitHub (https://evil.example/login)</p>");
+    expect(linked("See https://evil.example/a")).toBe("<p>See https://evil.example/a</p>");
+  });
+
+  it.each([`${repo}-evil/pull/1`, `${repo}/../../evil/site`, `${repo}/%2e%2e/%2e%2e/evil`, "https://github.com.evil.example/acme/site/x", "mailto:a@evil.example"])("drops the link to %s", (url) => {
+    expect(linked(`[x](${url})`)).not.toContain("<a");
+  });
+
+  it("keeps a link into the project's repository, in any letter case", () => {
+    expect(linked(`[the change](https://github.com/Acme/Site/pull/7)`)).toContain('<a href="https://github.com/Acme/Site/pull/7"');
   });
 });

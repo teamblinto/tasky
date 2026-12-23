@@ -22,7 +22,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { createId, isValidId } from "../lib/ids.ts";
-import { isRichTextEmpty, markdownToHtml, richTextToPlain } from "../lib/richText.ts";
+import { isRichTextEmpty, markdownToHtml, onlyRepoLinks, richTextToPlain } from "../lib/richText.ts";
 import type { ClaimBody, ClaimReply, EventsBody, EventsReply, FinishBody, FinishReply, RepoStep, RunConfig, RunEvent, RunJob, RunState, TaskForRun, UsageWindow } from "../lib/runner.ts";
 import { formatDate } from "../lib/dateFormat.ts";
 import { personalOf } from "../lib/settings.ts";
@@ -688,7 +688,7 @@ export async function loadRun(ctx: MemberCtx, runId: string): Promise<RunView | 
     startedAt: run.startedAt?.getTime() ?? null,
     finishedAt: run.finishedAt?.getTime() ?? null,
     attempt: run.attempt,
-    result: result && { summary: result.summary, files: result.files.flatMap((id) => files.find((f) => f.id === id) ?? []), ...(result.outcome && { outcome: result.outcome }) },
+    result: result && { summary: result.summary, files: result.files.flatMap((id) => files.find((f) => f.id === id) ?? []), ...(result.outcome && { outcome: result.outcome }), ...(config?.repo && { repoUrl: config.repo.url }) },
     // The words of an error aren't for guests: they see that the run failed.
     error: ctx.role === "guest" ? null : error && { code: error.code, message: error.message },
     request: request
@@ -909,7 +909,8 @@ async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: 
   /** By nobody but the run. No notification: the one about the request covers it. */
   const comment = async () => {
     if (!said?.html) return;
-    await tx.insert(schema.comments).values({ id: createId(), workspaceId, taskId, authorId: null, runId, html: said.html, text: said.text });
+    const html = repo ? onlyRepoLinks(said.html, repo.url) : said.html;
+    await tx.insert(schema.comments).values({ id: createId(), workspaceId, taskId, authorId: null, runId, html, text: repo ? richTextToPlain(html) : said.text });
     emit({ type: "comment", id: taskId, op: "new" }, { places: [{ type: "project", id: projectId }] });
   };
 

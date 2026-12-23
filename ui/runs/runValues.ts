@@ -49,11 +49,11 @@ export function runLabel(run: TaskRun, runner: AiRunner | null, now: Date, prefs
 const CHANGE_LINES: Record<DetailRepo["state"], string> = {
   none: "Closed without going live",
   open: "Not live yet",
-  waiting: "Waiting for a person to review it on GitHub",
+  waiting: "Waiting for someone to approve it, or ask for changes, on GitHub",
   merging: "Going to the live site now",
   live: "Live",
-  reverted: "Taken back from the live site",
-  stopped: "Merged, but it isn’t known whether it is live",
+  reverted: "Taken back from the live site. After this a manager has to press Resume in the project’s workflow.",
+  stopped: "It may not be live. Look at the pull request on GitHub.",
 };
 
 /** What a task says about its pull request. `risky`: it waits for a review; `permanent`: it changes the database. */
