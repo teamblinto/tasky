@@ -782,13 +782,18 @@ describe("what an earlier runner left", () => {
 
   it("is sent for 10 runs at once at most, and those of one task one after another", async () => {
     const now = new Set<string>();
+    const ended = new Set<string>();
     let most = 0;
     const t = await setup({ answer: async (call) => {
       const id = call.url.split("/")[4];
-      now.add(id);
+      // An empty call can still arrive after the finish.
+      if (!ended.has(id)) now.add(id);
       most = Math.max(most, now.size);
       await new Promise((done) => setTimeout(done, 20));
-      if (call.url.endsWith("/finish")) now.delete(id);
+      if (call.url.endsWith("/finish")) {
+        ended.add(id);
+        now.delete(id);
+      }
       return undefined;
     } });
     const jobs = Array.from({ length: 20 }, () => left(t, undefined, { taskId: createId() }));
