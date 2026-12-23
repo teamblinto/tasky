@@ -20,6 +20,8 @@ const BUTTON = "zt-btn [min-height:32px] [padding:0_12px] [border:1px_solid_#E5E
 const FIELD = "zt-valin w-full min-w-0 box-border [border:1px_solid_#E5E7EB] [border-radius:8px] font-sans [font-size:14px] [color:#111827] outline-none [background:#FFFFFF]";
 const INPUT = FIELD + " [height:36px] [padding:0_10px]";
 const AREA = FIELD + " [padding:8px_10px] resize-y";
+const NOTE = "[font-size:12px] [color:#6B7280]";
+const WARN = "[font-size:12px] [color:#92400E]";
 const PANEL = "flex flex-col [gap:10px] [padding:12px] [border:1px_solid_#E5E7EB] [border-radius:8px] [background:#F9FAFB]";
 
 function Field({ label, children }: { label: string; children: ReactNode }) {
@@ -99,6 +101,7 @@ export function StageLine({ stage, name, aiOff }: { stage: Stage; name: string; 
           </button>
         )}
       </div>
+      {stage.repo && stage.value.mode === "ai" && stage.value.approveAfter && <span className={WARN}>Turn off approval after: with a repository, this stage would wait for a person.</span>}
       {stage.open && <StageFields id={id} stage={stage} name={name} aiOff={aiOff} />}
     </div>
   );
@@ -155,6 +158,15 @@ function StageFields({ id, stage, name, aiOff }: { id: string; stage: Stage; nam
               <ModelSelect value={v.model} none="Project default" onChange={(model) => stage.set({ model })} />
             </Field>
           </div>
+          {stage.repo && v.mode === "ai" && (
+            <Field label="Repository step">
+              <select className={INPUT} value={v.repoStep ?? ""} onChange={(e) => stage.set({ repoStep: (e.target.value || null) as WorkflowStage["repoStep"] })}>
+                <option value="">None</option>
+                <option value="code">Change the code</option>
+                <option value="review">Review and merge</option>
+              </select>
+            </Field>
+          )}
           <div className="grid grid-cols-3 max-[767px]:grid-cols-1 [gap:10px]">
             {limit("turns", "Turn limit", 1, 500, 1)}
             {limit("minutes", "Minute limit", 1, 240, 1)}
@@ -206,6 +218,32 @@ export function ProjectSettings({ wf }: { wf: Wf }) {
           </span>
         </div>
       </div>
+      <Field label="GitHub repository">
+        <input className={INPUT} type="url" maxLength={200} placeholder="https://github.com/owner/name" value={p.repoUrl ?? ""} onChange={(e) => wf.setProject({ repoUrl: e.target.value || null })} />
+      </Field>
+      {!!p.repoUrl && (
+        <>
+          <span className={NOTE}>Only the owner and managers start Claude here, and guests can&apos;t open the project. Every merged change goes to the live site.</span>
+          <label className="flex items-center [gap:8px] [min-height:32px] [font-size:14px] [color:#111827] cursor-pointer">
+            <input type="checkbox" className="m-0 h-[16px] w-[16px] [accent-color:#0091FF]" checked={p.shell} onChange={(e) => wf.setProject({ shell: e.target.checked })} />
+            Let Claude run commands (shell)
+          </label>
+          {p.shell && p.network === "open" && <span className={WARN}>With Open web and a shell, Claude reads any website while its commands can reach only the package registry. What it reads could still make it put the task or the code on another site.</span>}
+        </>
+      )}
+      {wf.guest && (
+        <p className={"m-0 " + WARN} role="alert">
+          A guest can open this project. Nothing runs or merges, and the repository can&apos;t be saved, until their access is removed.
+        </p>
+      )}
+      {wf.stopped !== null && (
+        <div className="flex flex-wrap items-center [gap:10px]" role="status">
+          <span className={"min-w-0 [overflow-wrap:anywhere] " + WARN}>The repository&apos;s queue is stopped: {wf.stopped}</span>
+          <button className={BUTTON} type="button" onClick={wf.resume}>
+            Resume
+          </button>
+        </div>
+      )}
     </section>
   );
 }

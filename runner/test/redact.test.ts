@@ -98,6 +98,10 @@ describe("the GitHub App's key and tokens", () => {
     }
     expect(r.redact(JSON.stringify({ pem }))).not.toContain(lines[1]);
     expect(r.redact("-----BEGIN PRIVATE KEY-----")).toBe("-----BEGIN PRIVATE KEY-----");
+    // Of a file it is enough: whose key it is doesn't count.
+    for (const kind of ["", "RSA ", "ENCRYPTED ", "OPENSSH "]) expect(await make().isIn(`a: |\n  -----BEGIN ${kind}PRIVATE KEY-----\n  x`)).toBe(true);
+    expect(await make().isIn(Buffer.from("-----BEGIN PRIVATE KEY-----", "utf16le"))).toBe(true);
+    expect(await make().isIn("-----BEGIN PUBLIC KEY-----")).toBe(false);
   });
 
   it("replaces the lines of a key file with CRLF ends", async () => {

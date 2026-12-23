@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { RunJob } from "../../lib/runner.ts";
 import { queryOptions, RESULT_SCHEMA, resultSchema, TASKY_TOOLS } from "../src/claude.ts";
 import { createGate } from "../src/guard.ts";
+import { claudeEnv } from "../src/launch.ts";
 import { instructions } from "../src/prompt.ts";
 
 let dir: string;
@@ -149,6 +150,12 @@ describe("queryOptions in a repository", () => {
     expect(options.allowedTools).not.toContain("Bash");
     const one = [{ hooks: [expect.any(Function)] }];
     expect(hooks).toEqual({ PreToolUse: [{ onFailure: "block", hooks: [expect.any(Function)] }], PostToolUse: one, PostToolUseFailure: one, PermissionDenied: one });
+  });
+
+  it("keeps commands from the folder of the sandbox's own temporary files", () => {
+    const { sandbox } = queryOptions(repoJob(true), dir, { ...deps(), repo, gate: gate() });
+    const { TMPDIR } = claudeEnv({}, dir, { gitDir: repo.gitDir, shell: true });
+    for (const folder of sandbox!.filesystem!.allowWrite!) expect(path.relative(folder, TMPDIR!)).toMatch(/^\.\./);
   });
 
   it("gives no shell without a repository, and starts nothing where a part is missing", () => {

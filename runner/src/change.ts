@@ -3,6 +3,7 @@
 // done. Claude only edits files; the commit, the push and the pull request are
 // made here. A run can be killed after any step and comes back as the same run,
 // so each step first asks what is there.
+import path from "node:path";
 import type { RepoReport, RunJob, TaskChange, TaskForRun } from "../../lib/runner.ts";
 import { clean, cleanTitle, GitHubError, type GitHub, type Pull } from "./github.ts";
 import type { Redactor } from "./redact.ts";
@@ -62,32 +63,71 @@ export async function botWho(github: Pick<GitHub, "botLogin">): Promise<Who> {
 /**
  * Why the branch must not be pushed, or null. After a `fetch` and before every
  * `push`: it looks at each commit that GitHub doesn't have, since a later one
- * takes nothing back out of the history. `workflows`: only for these files,
+ * takes nothing back out of the history. Lines that main has in the same file
+ * are public already and are no secrets. `workflows`: only for these files,
  * which GitHub takes from no App without that permission. `conflicts`: the
  * files that had conflict markers.
  */
 export async function unfit(repo: Repo, branch: string, redactor: Pick<Redactor, "isIn">, conflicts: string[] = []): Promise<{ reason: string; workflows?: true } | null> {
   const { commits, files } = await repo.unpushed(branch);
   const workflows = new Set<string>();
+  const changed = async (head: string) => (await repo.git("diff", "--name-only", "-z", "--no-renames", `${MAIN}...${head}`, "--", `:(icase)${WORKFLOWS}`)).toString().split("\0").filter(Boolean);
   for (const commit of commits) {
     if (await redactor.isIn(await repo.git("show", "--no-patch", "--format=%B", commit))) return { reason: "The commit message holds what looks like a secret." };
     // Of their own: `files` leaves out what was removed.
     const names = await repo.git("diff-tree", "-r", "-c", "-z", "--name-only", "--no-renames", "--no-commit-id", commit, "--", `:(icase)${WORKFLOWS}`);
     for (const name of names.toString().split("\0")) if (name) workflows.add(name);
   }
+  if (commits.length) {
+    // Taken back in a merge: no commit has it as a change of its own. What a person pushed to the branch may stay.
+    const theirs = await changed(`refs/remotes/origin/${branch}`).catch((): string[] => []);
+    for (const name of await changed(`refs/heads/${branch}`)) if (!theirs.includes(name)) workflows.add(name);
+  }
   if (files.length > MAX_FILES) return { reason: `The change has ${files.length} files, more than the ${MAX_FILES} that may go out at once. Files that are made by a tool belong in .gitignore.` };
   const seen = new Set<string>();
-  for (const { path, blob } of files) {
-    if (await redactor.isIn(path)) return { reason: "The name of a file holds what looks like a secret." };
-    if (seen.has(blob)) continue;
-    seen.add(blob);
-    if (Number(await repo.git("cat-file", "-s", blob)) > MAX_FILE) return { reason: `The file ${path} is larger than 10 MB.` };
+  const own = [path.dirname(repo.files), repo.gitDir];
+  for (const { commit, path: name, blob } of files) {
+    if (await redactor.isIn(name)) return { reason: "The name of a file holds what looks like a secret." };
+    // Main's lines are other ones for another name.
+    if (seen.has(`${blob} ${name}`)) continue;
+    seen.add(`${blob} ${name}`);
+    if (Number(await repo.git("cat-file", "-s", blob)) > MAX_FILE) return { reason: `The file ${name} is larger than 10 MB.` };
     const data = await repo.git("cat-file", "blob", blob);
-    if (await redactor.isIn(data)) return { reason: `The file ${path} holds what looks like a secret, such as a key or a token.` };
-    if (conflicts.includes(path) && /^<{7} /m.test(data.toString()) && /^>{7} /m.test(data.toString())) return { reason: `The file ${path} still has conflict markers.` };
+    const added = await newIn(repo, data, commit, name);
+    if (await redactor.isIn(added)) return { reason: `The file ${name} holds what looks like a secret, such as a key or a token.` };
+    if (own.some((folder) => added.includes(folder))) return { reason: `The file ${name} holds a path of this server. Use a path in the repository.` };
+    if (conflicts.includes(name) && /^<{7} /m.test(data.toString()) && /^>{7} /m.test(data.toString())) return { reason: `The file ${name} still has conflict markers.` };
   }
   if (workflows.size) return { workflows: true, reason: `The change touches ${[...workflows].join(", ")}. Files in ${WORKFLOWS} can only be changed by a person.` };
   return null;
+}
+
+const KEY_START = /(?=-----BEGIN [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----)/;
+const KEY_END = /-----END [A-Z ]{0,30}PRIVATE KEY/;
+/** Where the end is missing, this is what tells a line of a key from others. */
+const KEY_LINE = /[A-Za-z0-9+/=]{60}/;
+
+/** A key in PEM in `text` that `olds` don't have as it is, whatever stands around its lines, such as quotes. */
+function newKey(text: string, olds: string[]): string | undefined {
+  // Without its zeros, UTF-16 reads like the rest.
+  const [plain, ...before] = [text, ...olds].map((t) => t.replaceAll("\0", ""));
+  const known = new Set(before.flatMap((old) => old.split("\n")));
+  return plain.split(KEY_START).find((part) => {
+    if (part.search(KEY_START)) return false;
+    const end = part.search(KEY_END);
+    return end < 0 ? part.split("\n").some((line) => KEY_LINE.test(line) && !known.has(line)) : !before.some((old) => old.includes(part.slice(0, end)));
+  });
+}
+
+/** What `commit` has in the file that no version of main's has: its new lines, and a key whole if any line of it is new. */
+async function newIn(repo: Repo, data: Buffer, commit: string, name: string): Promise<Buffer> {
+  const base = (await repo.git("merge-base", MAIN, commit).catch(() => "")).toString().trim();
+  const olds: string[] = [];
+  // Also main as the commit knew it: main may have changed the line since.
+  for (const at of [MAIN, base]) if (at) olds.push(await repo.git("cat-file", "blob", `${at}:${name}`).then((old) => old.toString("latin1"), () => ""));
+  const text = data.toString("latin1");
+  const known = new Set(olds.flatMap((old) => old.split("\n")));
+  return Buffer.from([...text.split("\n").filter((line) => !known.has(line)), newKey(text, olds) ?? ""].join("\n"), "latin1");
 }
 
 /** `clean`: from `cleaner`. `deps`: undefined without the App's settings. */
@@ -161,8 +201,30 @@ export function openChange(o: {
     }
   }
 
-  /** Commits that left this branch: replaced by what a person pushed, or refused. */
-  const left = async () => (await repo.git("for-each-ref", "--format=%(objectname)", `refs/tasky/dropped/${branch}/`)).toString().split("\n").filter(Boolean);
+  /** Refs of the task's commits that no branch goes on with: replaced by what a person pushed, refused, or set aside. */
+  const left = async (...only: string[]) => (await repo.git("for-each-ref", "--format=%(refname)", ...only, `refs/tasky/dropped/tasky/${job.taskId}-*/*`)).toString().split("\n").filter(Boolean);
+  const keep = (commit: string) => repo.git("update-ref", `refs/tasky/dropped/${branch}/${commit}`, commit);
+
+  /** For a pull request that is over: the next run has another branch. */
+  async function keepLate(commit: string | null, pull: Pull): Promise<void> {
+    // GitHub had it, and not only from a push that came too late. With the branch deleted, git can't see that.
+    if (commit && commit === (await ref(`refs/tasky/seen/${branch}`)) && commit !== (await ref(`refs/tasky/unreported/${branch}`))) return;
+    if (commit && !(await repo.git("merge-base", "--is-ancestor", commit, pull.head.sha).then(() => true, () => false))) await keep(commit);
+  }
+
+  /** Work an earlier run left in the files must outlast their next use. */
+  async function setAside(signal: AbortSignal, next?: string): Promise<void> {
+    who = await tries(signal, () => botWho(github));
+    const lost = await repo.setAside(who, next);
+    if (lost.length) o.log(o.clean(`git could not keep ${lost.length} unfinished files of an earlier run: ${lost.slice(0, 20).join(", ")}`));
+  }
+
+  /** Puts the branch back. A merge of main alone can't be taken back, and stays. */
+  async function takeBack(): Promise<void> {
+    await repo.undo(branch).catch((error: unknown) => {
+      if (!(error instanceof GitError && error.message.startsWith("Nothing to undo"))) throw error;
+    });
+  }
 
   async function begin(signal: AbortSignal): Promise<{ task: TaskForRun; agents: string } | Outcome> {
     // Tasky answered the claim, but the list on this server decides.
@@ -176,6 +238,7 @@ export function openChange(o: {
       await fetch(signal);
       const agents = (await repo.git("cat-file", "blob", `${MAIN}:AGENTS.md`).catch(() => "")).toString();
       if (step !== "code") {
+        await setAside(signal);
         await repo.checkout(MAIN);
         return { task, agents };
       }
@@ -186,20 +249,28 @@ export function openChange(o: {
         branch = `tasky/${job.taskId}-${n}`;
         const pull = await look(signal);
         if (pull ? pull.state === "open" : !known) break;
+        // A run that was killed after its push may not have told of it.
+        if (pull) await keepLate(await ref(`refs/heads/${branch}`), pull);
         if (pull?.merged_at) return merged(pull, signal);
         if (known) await reportClosed(known, signal);
         known = null;
       }
-      who = await tries(signal, () => botWho(github));
+      await setAside(signal, branch);
       signal.throwIfAborted();
       const prepared = await repo.prepare(branch, who);
       conflicts = prepared.conflicts;
-      const lost = prepared.refused ? [] : await left();
+      const lost = prepared.refused ? [] : (await left(`--no-merged=${prepared.head}`)).map((ref) => ref.split("/").pop()!);
+      const gone: string[] = [];
+      for (const commit of lost) {
+        const [subject, , ...names] = (await repo.git("show", "--no-patch", "--format=%B", commit)).toString().trim().split("\n");
+        if (subject === "Unfinished work" && names.length) gone.push(names.join(" "));
+      }
       const notes = [
         prepared.refused && `Your last changes were not pushed. They are still in the files. Repair this first: ${prepared.refused}`,
         !prepared.refused && prepared.resumed && !job.sessionId && "The files hold changes of an earlier run that aren't committed yet. Go on from them.",
         conflicts.length > 0 && `main was merged in, and these files conflict. Solve each and leave no conflict marker: ${conflicts.join(", ")}`,
-        lost.length > 0 && `These commits of earlier runs are no longer in the branch, because someone else pushed to it or because they were refused: ${lost.join(", ")}. \`git show\` shows them. Do again what is still needed.`,
+        lost.length > 0 && `These commits of earlier runs are no longer in the branch, because someone else pushed to it, or because they were refused or not finished: ${lost.join(", ")}. \`git show\` shows them. Do again what is still needed. Some may hold what was refused, or only a merge of main.`,
+        gone.length > 0 && `Git could not keep these unfinished files of an earlier run, so they are gone: ${gone.join(", ")}`,
         was?.feedback,
       ].filter(Boolean);
       const none: TaskChange = { state: "none", n: 0, number: null, url: null, commit: null, ready: null, feedback: "" };
@@ -237,8 +308,9 @@ export function openChange(o: {
         }
         await fetch(signal);
         const pull = await look(signal);
-        if (pull?.merged_at) return merged(pull, signal, said);
         if (pull && pull.state !== "open") {
+          await keepLate(head, pull);
+          if (pull.merged_at) return merged(pull, signal, said);
           if (known) await reportClosed(known, signal);
           return blocked("The pull request was closed on GitHub while Claude worked, so nothing was pushed.", said);
         }
@@ -247,7 +319,8 @@ export function openChange(o: {
         const [unreported, own] = [`refs/tasky/unreported/${branch}`, `refs/tasky/run/${job.id}`];
         const onGitHub = await ref(`refs/remotes/origin/${branch}`);
         const same = !(await repo.git("diff", "--name-only", "--no-renames", `${MAIN}...${head}`, "--")).length;
-        if (same || (known && head === onGitHub && head !== (await ref(unreported)) && head !== (await ref(own)))) {
+        // Taken back is a change too, if the pull request still has the old one.
+        if ((same && !pull) || (known && head === onGitHub && head !== (await ref(unreported)) && head !== (await ref(own)))) {
           repo.release();
           return blocked("Claude made no change to the repository.", said);
         }
@@ -256,9 +329,11 @@ export function openChange(o: {
         if (bad) {
           if (bad.workflows) await writeOutput(dir, PATCH, await repo.git("diff", "--binary", "--no-ext-diff", "--no-textconv", `${MAIN}...${head}`, "--"));
           const answer = await refuse(bad.reason, bad.workflows ? [`outputs/${PATCH}`, ...said.files] : said.files);
-          await repo.undo(branch);
-          return bad.workflows ? { ...answer, reason: `${answer.reason} The whole change is attached to the task as ${PATCH}.` } : answer;
+          await takeBack();
+          return bad.workflows ? { ...answer, reason: `${answer.reason} The whole change is in outputs/${PATCH}.` } : answer;
         }
+        // Repaired, whatever comes now.
+        repo.refused("");
 
         await repo.git("update-ref", unreported, head);
         try {
@@ -266,16 +341,18 @@ export function openChange(o: {
         } catch (error) {
           if (!(error instanceof PushRefused)) throw error;
           if (error.newer) {
+            // By the next run the pull request may be over, and this branch with it.
+            await keep(head);
             repo.release();
             return blocked("Someone else pushed to the pull request's branch while Claude worked, so nothing was pushed. Move the task back to go on from what is there now.", said);
           }
           const answer = await refuse(error.message);
-          await repo.undo(branch);
+          await takeBack();
           return answer;
         }
         repo.release();
         // This run was told of them. The commits themselves stay in the git folder.
-        for (const commit of await left()) await repo.git("update-ref", "-d", `refs/tasky/dropped/${branch}/${commit}`);
+        for (const dropped of await left()) await repo.git("update-ref", "-d", dropped);
 
         const opened = await tries(signal, async () => {
           const there = await find();
@@ -288,9 +365,17 @@ export function openChange(o: {
             throw error;
           }
         });
+        // Merged or closed since the look, and without this push.
+        if (opened.merged_at ? opened.head.sha !== head : opened.state !== "open") {
+          await keep(head);
+          if (!opened.merged_at && known) await reportClosed(known, signal);
+          if (opened.merged_at && !known) await reportOpen(opened, opened.head.sha, signal);
+          return blocked(`A person ${opened.merged_at ? "merged" : "closed"} the pull request on GitHub, without what was pushed last. The next run is told of it.`, said);
+        }
         await reportOpen(opened, head, signal);
         await repo.git("update-ref", own, head);
         await repo.git("update-ref", "-d", unreported);
+        if (same) return blocked("Nothing in the change differs from main any more. The pull request is empty.", said);
         return said;
       },
       said,

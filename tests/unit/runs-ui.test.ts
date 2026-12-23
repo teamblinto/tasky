@@ -1,5 +1,7 @@
 // What a card says about its AI run (ui/runs/runValues.ts), and which task
 // changes ask before they cancel Claude's work (ui/tasks/taskActs.ts).
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { formatDateTime, formatTime } from "@/lib/dateFormat";
 import { Store } from "@/lib/store";
@@ -8,6 +10,7 @@ import type { AiRunner, TaskRun } from "@/lib/workflow";
 import type { Snapshot } from "@/server/snapshot";
 import type { RunEventsPage } from "@/lib/workflow";
 import { addToFeed, EMPTY_FEED, feedStart, limitLine, movingTask, ownMove, panelTarget, runnerNotice, runOffers, runLabel, usageLine } from "@/ui/runs/runValues";
+import { Decision } from "@/ui/runs/RunPanel";
 import { taskActs } from "@/ui/tasks/taskActs";
 
 const now = new Date(2026, 11, 22, 10, 0);
@@ -342,6 +345,27 @@ describe("runOffers: the buttons by state", () => {
     expect(runOffers({ state: "awaiting_approval", request: request("result") }, { member: false, retry: true })).toEqual(none);
     expect(runOffers({ state: "running", request: null }, { member: false, retry: true })).toEqual(none);
     expect(runOffers({ state: "failed", request: null }, { member: true, retry: false })).toEqual(none);
+  });
+});
+
+describe("what a member may do to a run of a project with a repository", () => {
+  const html = (kind: "start" | "result" | "input", over: { managersOnly?: boolean; text?: string } = {}) =>
+    renderToStaticMarkup(createElement(Decision, { kind, changesLeft: 5, busy: false, text: "", managersOnly: true, onText: () => {}, decide: () => {}, ...over }));
+  const buttons = (markup: string) => [...markup.matchAll(/<button[^>]*>([^<]*)<\/button>/g)].map((x) => x[1]);
+
+  it("offers only what the server takes, and says who can do the rest", () => {
+    expect(buttons(html("start"))).toEqual(["Stop"]);
+    expect(buttons(html("result"))).toEqual(["Approve", "Stop"]);
+    expect(buttons(html("input"))).toEqual(["Stop"]);
+    for (const kind of ["start", "result", "input"] as const) {
+      expect(html(kind)).toContain("Only the owner or a manager can");
+      expect(html(kind)).not.toContain("<textarea");
+    }
+    expect(buttons(html("result", { managersOnly: false }))).toEqual(["Approve", "Request changes", "Stop"]);
+  });
+
+  it("keeps what was typed, to copy", () => {
+    expect(html("input", { text: "Blue" })).toMatch(/<textarea[^>]*readOnly=""[^>]*>Blue<\/textarea>/);
   });
 });
 

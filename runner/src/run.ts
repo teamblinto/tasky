@@ -12,7 +12,7 @@ import { openChange, type RepoDeps } from "./change.ts";
 import { hasShell, queryOptions } from "./claude.ts";
 import { deliver } from "./deliver.ts";
 import { createGate } from "./guard.ts";
-import { beginCommand, claudeEnv, launchClaude, type ScopeLimits } from "./launch.ts";
+import { beginCommand, claudeEnv, clearNestedGit, launchClaude, type ScopeLimits } from "./launch.ts";
 import type { Meter } from "./limits.ts";
 import { createOutbox } from "./outbox.ts";
 import { nextMessage } from "./prompt.ts";
@@ -60,6 +60,8 @@ export const TIMES = {
 };
 /** In bytes, where projects/ is. With less no command starts, and one that runs is ended with its run. */
 const DISK_FLOOR = 10 * 1024 ** 3;
+/** The same for how many files can still be made. An install of this repository makes some 50,000. */
+const FILES_FLOOR = 200_000;
 /** How many runs of an earlier runner are brought to their end at once: the most that `MAX_RUNS` allows. The lease of one that waits could run out. */
 const RECOVER_AT_ONCE = 10;
 
@@ -84,7 +86,7 @@ export type RunDeps = {
   launch?: typeof launchClaude;
   openChange?: typeof openChange;
   beginCommand?: typeof beginCommand;
-  freeSpace?: (dir: string) => number;
+  statfs?: (dir: string) => Record<"bavail" | "bsize" | "files" | "ffree", number>;
   stopScope?: typeof stopScope;
   wasKilledForMemory?: typeof wasKilledForMemory;
 };
@@ -184,11 +186,6 @@ export function createRuns(deps: RunDeps) {
       );
     },
   };
-}
-
-function freeSpace(dir: string): number {
-  const { bavail, bsize } = statfsSync(dir);
-  return bavail * bsize;
 }
 
 async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSignal, deps: RunDeps & { times: typeof TIMES & RunDeps["times"] }, turn: Turn, onOutbox: (answeredAt: () => number) => void): Promise<void> {
@@ -295,7 +292,9 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
     const repo = now.config.repo && { gitDir: path.join(dir, "../../../../git", `${job.taskId}.git`), agents };
     const diskFull = () => {
       try {
-        return (deps.freeSpace ?? freeSpace)(dir) < DISK_FLOOR;
+        const { bavail, bsize, files, ffree } = (deps.statfs ?? statfsSync)(dir);
+        // Some file systems have no such limit, and say 0.
+        return bavail * bsize < DISK_FLOOR || (files > 0 && ffree < FILES_FLOOR);
       } catch {
         return true;
       }
@@ -442,6 +441,8 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
     worked += live.ms();
     live = { turns: () => 0, ms: () => 0 };
     const gone = await stopped();
+    // The last command had no next call. The runner's own git comes after this.
+    const cleared = !gone || !shell || (await clearNestedGit(path.join(dir, "repo")).then(() => true, () => false));
     // An older memory kill may still be on record if nothing was launched.
     const memory = gone && !cannotStart ? await ranOutOfMemory() : false;
     sessionId = state.sessionId ?? sessionId;
@@ -459,7 +460,7 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
       errors,
       now: Date.now(),
     };
-    return { ended, tools, gone };
+    return { ended, tools, gone, cleared };
   }
 
   /** What Claude leaves: the change in the repository, then the result's files. Claude is done by now, and its scope is gone. */
@@ -546,14 +547,16 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
       const seconds = job.config.limits.minutes * 60 - used().seconds;
       if (seconds <= 0) return stoppedOutcome("time_limit");
       const now = { ...job, sessionId: resume, config: { ...job.config, limits: { ...job.config.limits, ...left } } };
-      const { ended, tools, gone } = await session(now, dir, task, seconds);
+      const { ended, tools, gone, cleared } = await session(now, dir, task, seconds);
       if (!gone) return why === "canceled" ? ending() : fail("claude_error", "Claude could not be stopped.");
-      if (resume && !why && isSessionGone(ended)) {
+      if (resume && !why && cleared && isSessionGone(ended)) {
         line("its session is gone, so it starts a new one");
         continue;
       }
-      const outcome = classify(ended);
+      const outcome = resume && !why && isSessionGone(ended) ? stoppedOutcome("stuck_command") : classify(ended);
       if (outcome.outcome === "failed" && outcome.code === "login") deps.meter?.refused();
+      // The runner's own git comes after these. Any other end, such as a usage limit, says more than this.
+      if (!cleared && ["completed", "blocked", "needs_input"].includes(outcome.outcome)) return why ? ending() : stoppedOutcome("stuck_command");
       if (outcome.outcome === "completed") return delivered(outcome, repoAnswer(ended.result, "code")?.title, tools);
       if (outcome.outcome === "blocked") return delivered({ ...outcome, reason: clean(outcome.reason) }, undefined, tools);
       if (outcome.outcome === "needs_input") return { ...outcome, summary: clean(outcome.summary), questions: outcome.questions.map(clean).filter((question) => question.trim()) };

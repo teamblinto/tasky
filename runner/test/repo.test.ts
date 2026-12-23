@@ -667,6 +667,58 @@ describe.skipIf(windows)("the files", () => {
     expect((await repo.prepare(BRANCH, WHO)).refused).toBeUndefined();
   });
 
+  it("are set aside with what GitHub doesn't have, unless the branch is the same", async () => {
+    const repo = await prepared();
+    const kept = async () => (await repo.git("for-each-ref", "--format=%(objectname)", "refs/tasky/dropped/")).toString().split("\n").filter(Boolean);
+    await repo.setAside(WHO);
+    expect(await kept()).toEqual([]);
+    writeFileSync(at("a.txt"), "half\n");
+    await repo.setAside(WHO, BRANCH);
+    expect(await kept()).toEqual([]);
+    const head = await repo.rev(`refs/heads/${BRANCH}`);
+    await repo.setAside(WHO);
+    const [commit] = await kept();
+    expect((await repo.git("show", `${commit}:a.txt`)).toString()).toBe("half\n");
+    expect([await repo.rev(`refs/heads/${BRANCH}`), read("a.txt")]).toEqual([head, "half\n"]);
+    // Without files there is nothing to keep, and no commit that removes all.
+    rmSync(repo.files, { recursive: true });
+    await repo.setAside(WHO);
+    expect(await kept()).toEqual([commit]);
+  });
+
+  it("are set aside as far as git can add them, and the rest is named", async () => {
+    const repo = await prepared();
+    writeFileSync(at("good.txt"), "good\n");
+    rmSync(at("a.txt"));
+    execFileSync("mkfifo", [at("a.txt")]);
+    mkdirSync(at("sub/.GIT"), { recursive: true });
+    writeFileSync(at("sub/.GIT/x"), "x\n");
+    // Alone it stops git before it added anything.
+    writeFileSync(at(".gitattributes"), "u.txt working-tree-encoding=UTF-16\n");
+    writeFileSync(at("u.txt"), "odd");
+    await expect(repo.commit("Work", WHO)).rejects.toThrow("git add failed");
+    expect((await repo.setAside(WHO)).sort()).toEqual(['"a.txt"', '"sub/.GIT/x"']);
+    const [commit] = (await repo.git("for-each-ref", "--format=%(objectname)", "refs/tasky/dropped/")).toString().split("\n");
+    const show = async (what: string) => (await repo.git("show", `${commit}:${what}`)).toString();
+    expect([await show("good.txt"), await show("u.txt")]).toEqual(["good\n", "odd"]);
+    expect((await repo.git("show", "--no-patch", "--format=%B", commit)).toString()).toContain('"a.txt"');
+  });
+
+  it("lose the empty files of a killed command's sandbox, and no others", async () => {
+    const repo = await prepared();
+    const put = (name: string, text: string, mode: number) => {
+      mkdirSync(path.dirname(at(name)), { recursive: true });
+      writeFileSync(at(name), text);
+      chmodSync(at(name), mode);
+    };
+    for (const name of [".bashrc", ".vscode", ".claude/skills", ".claude/settings.json"]) put(name, "", 0o444);
+    const kept: [string, string, number][] = [[".nojekyll", "", 0o644], [".private", "", 0o600], [".closed", "", 0o400], [".mcp.json", "{}", 0o444], [".github/x/.gitkeep", "", 0o444], ["public/empty", "", 0o444], ["empty", "", 0o444]];
+    for (const file of kept) put(...file);
+    const head = await repo.commit("Work", WHO);
+    const names = (await repo.git("diff", "--name-only", "refs/remotes/origin/main", head)).toString().trim().split("\n");
+    expect(names.sort()).toEqual(kept.map(([name]) => name).sort());
+  });
+
   it("open thousands of closed files in good time", async () => {
     const repo = await prepared();
     mkdirSync(at("node_modules"));

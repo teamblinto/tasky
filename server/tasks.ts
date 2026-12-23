@@ -16,6 +16,7 @@ import { richTextToPlain, safeUrl, sanitizeRichHtml } from "../lib/richText.ts";
 import { wsSettingsOf } from "../lib/settings.ts";
 import { templateNameTaken } from "../lib/statusEditor.ts";
 import { TASK_SCHEMAS, validStatusList, type TaskResult } from "../lib/taskMutations.ts";
+import { validRepoStages } from "../lib/workflow.ts";
 import {
   asStatusList,
   canNestUnder,
@@ -638,8 +639,14 @@ const statusesSet = defineMutation({
     if (input.placeType === "project") {
       // Held so a workflow.save of this project can't run in between. Never `for update`: a new run takes a key lock on this row.
       await tx.select({ id: schema.projects.id }).from(schema.projects).where(and(eq(schema.projects.id, input.placeId), eq(schema.projects.workspaceId, ctx.workspaceId))).for("no key update");
-      const [workflow] = await tx.select({ enabled: schema.projectWorkflows.enabled }).from(schema.projectWorkflows).where(eq(schema.projectWorkflows.projectId, input.placeId));
+      const [workflow] = await tx.select({ enabled: schema.projectWorkflows.enabled, repoUrl: schema.projectWorkflows.repoUrl }).from(schema.projectWorkflows).where(eq(schema.projectWorkflows.projectId, input.placeId));
       if (workflow?.enabled && !list) throw new HttpError(409, "workflow_on");
+      // A repository's stages must still fit: without its review stage a finished change would complete the task.
+      if (workflow?.enabled && workflow.repoUrl && list) {
+        const stages = await tx.select().from(schema.workflowStages).where(eq(schema.workflowStages.projectId, input.placeId));
+        const kept = stages.filter((s) => list.some((x) => x.id === s.statusId)) as Parameters<typeof validRepoStages>[1];
+        if (!validRepoStages(list, kept)) throw new HttpError(409, "repo_stages");
+      }
     }
     const prior = input.placeType === "workspace" ? w.places.workspaceStatuses : input.placeType === "space" ? w.places.spaces.find((s) => s.id === input.placeId)?.statuses : input.placeType === "folder" ? w.places.folders.find((f) => f.id === input.placeId)?.statuses : w.places.projects.find((p) => p.id === input.placeId)?.statuses;
     const reset = await applyStatuses(tx, ctx, w, { type: input.placeType, id: input.placeId }, list, emit);

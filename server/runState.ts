@@ -107,6 +107,17 @@ const ASKS = {
   input: (stage: string) => `has a question about ${stage}`,
 };
 
+/** A project with a repository is closed to guests: whether one can open it. */
+export function openToGuest(roles: Map<string, Role>, data: PlaceData, projectId: string): boolean {
+  return [...roles].some(([id, role]) => role === "guest" && isProjectMember(role, id, projectId, data));
+}
+
+/** Runs of a project with a repository start for these. */
+export const isManager = (role: Role | undefined) => role === "owner" || role === "manager";
+
+/** A change of this repository that is between "go" and its end. */
+export const mergingIn = (repoUrl: string | SQL) => sql`${t.repo}->>'state' = 'merging' and starts_with(lower(${t.repo}->>'url'), lower(${repoUrl}) || '/pull/')`;
+
 /**
  * Makes the request a run waits with, and tells the person who decides, as
  * Claude: the stage's name only, never what Claude wrote. `mover` moved the
@@ -116,21 +127,23 @@ export async function askPerson(
   tx: Tx,
   emit: Emit,
   w: Pick<World, "roles" | "data">,
-  { run, task, kind, payload = {}, stage, mover }: { run: { id: string; workspaceId: string; startedBy: string | null }; task: Pick<Task, "id" | "projectId" | "pm" | "assignee">; kind: keyof typeof ASKS; payload?: object; stage: string; mover?: string },
+  { run, task, kind, payload = {}, stage, mover, managers }: { run: { id: string; workspaceId: string; startedBy: string | null }; task: Pick<Task, "id" | "projectId" | "pm" | "assignee">; kind: keyof typeof ASKS; payload?: object; stage: string; mover?: string; managers?: boolean },
 ): Promise<void> {
   const { workspaceId } = run;
   const id = createId();
   await tx.insert(q).values({ id, runId: run.id, workspaceId, kind, payload });
   const notify = await notifier(tx, { workspaceId, userId: "" }, w.data, emit, { ai: true });
   const text = ASKS[kind](stage);
-  for (const to of deciders(w.roles, w.data, run, task))
+  // `managers`: only they can decide, so the starter's, the task's manager's or the owner's turn.
+  const roles = managers ? new Map([...w.roles].filter(([, role]) => isManager(role))) : w.roles;
+  for (const to of deciders(roles, w.data, run, managers ? { ...task, assignee: "" } : task))
     if (to !== mover) await notify({ to, kind: "approval", taskId: task.id, projectId: task.projectId, text, parts: { pre: text, hl: "", post: "" }, dedupeKey: requestKey(id) });
 }
 
 /** The stage of a project's status if AI works in it: the workflow is on and the workspace is there. */
-export async function aiStage(tx: Tx, projectId: string, statusId: string): Promise<{ approveBefore: boolean } | undefined> {
+export async function aiStage(tx: Tx, projectId: string, statusId: string): Promise<{ approveBefore: boolean; repoUrl: string | null } | undefined> {
   const [stage] = await tx
-    .select({ approveBefore: g.approveBefore })
+    .select({ approveBefore: g.approveBefore, repoUrl: p.repoUrl })
     .from(g)
     .innerJoin(p, and(eq(p.projectId, g.projectId), eq(p.enabled, true)))
     .innerJoin(schema.workspaces, and(eq(schema.workspaces.id, p.workspaceId), isNull(schema.workspaces.deletedAt)))
@@ -158,13 +171,15 @@ export async function runsAfterStatus(
   await holdWorkflow(tx, workspaceId, after.projectId);
   const stage = await aiStage(tx, after.projectId, after.status);
   if (!stage) return;
-  const wait = stage.approveBefore || by.role === "guest";
+  const repo = !!stage.repoUrl;
+  if (repo && openToGuest(w.roles, w.data, after.projectId)) return;
+  const wait = stage.approveBefore || by.role === "guest" || (repo && !isManager(by.role));
   const [run] = await tx
     .insert(r)
     .values({ id: createId(), workspaceId, projectId: after.projectId, taskId: after.id, statusId: after.status, state: wait ? "awaiting_start" : "queued", startedBy: by.userId })
     .onConflictDoNothing()
     .returning({ id: r.id, workspaceId: r.workspaceId, startedBy: r.startedBy });
-  if (run && wait) await askPerson(tx, emit, w, { run, task: after, kind: "start", stage: stageName(projectStatuses(w.places, after.projectId), after.status), mover: ai ? undefined : by.userId });
+  if (run && wait) await askPerson(tx, emit, w, { run, task: after, kind: "start", stage: stageName(projectStatuses(w.places, after.projectId), after.status), mover: ai ? undefined : by.userId, managers: repo });
 }
 
 /**
