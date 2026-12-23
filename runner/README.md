@@ -219,7 +219,7 @@ To sign in again, when the login has ended, run the same `auth login`. Runs that
 
 Set the hash as `RUNNER_TOKEN_HASH` in Tasky and deploy (`docs/deploy.md`, "AI runner"); on a rebuilt server it replaces the old one. The runner's log then says `claim works again`.
 
-To see that a run works, make a test project from the "Workflow" template and move a task into a stage that the AI does. The task shows the run, and it ends with a result.
+To see that a run works, make a test project, apply the "Workflow" status template, open "Stage settings" of the "Plan" status, set it to "AI", and move a test task there. The task shows the run, and it ends with a result.
 
 ## Daily work on the server
 
