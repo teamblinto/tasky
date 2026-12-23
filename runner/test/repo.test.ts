@@ -651,6 +651,25 @@ describe.skipIf(windows)("the files", () => {
     expect((await repo.prepare(BRANCH, WHO)).refused).toBeUndefined();
   });
 
+  it("are set aside with what GitHub doesn't have, unless the branch is the same", async () => {
+    const repo = await prepared();
+    const kept = async () => (await repo.git("for-each-ref", "--format=%(objectname)", "refs/tasky/dropped/")).toString().split("\n").filter(Boolean);
+    await repo.setAside(WHO);
+    expect(await kept()).toEqual([]);
+    writeFileSync(at("a.txt"), "half\n");
+    await repo.setAside(WHO, BRANCH);
+    expect(await kept()).toEqual([]);
+    const head = await repo.rev(`refs/heads/${BRANCH}`);
+    await repo.setAside(WHO);
+    const [commit] = await kept();
+    expect((await repo.git("show", `${commit}:a.txt`)).toString()).toBe("half\n");
+    expect([await repo.rev(`refs/heads/${BRANCH}`), read("a.txt")]).toEqual([head, "half\n"]);
+    // Without files there is nothing to keep, and no commit that removes all.
+    rmSync(repo.files, { recursive: true });
+    await repo.setAside(WHO);
+    expect(await kept()).toEqual([commit]);
+  });
+
   it("open thousands of closed files in good time", async () => {
     const repo = await prepared();
     mkdirSync(at("node_modules"));
