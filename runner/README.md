@@ -37,7 +37,7 @@ It refuses to start when one of these is set, also to nothing:
 
 ## Processes
 
-Each run is a systemd scope of its own, `tasky-run-<run id>-<attempt>.scope` in `tasky-runs.slice`, with limits for memory, CPU and processes. When a run ends, everything in its scope is killed. If the runner itself is killed, a run's process that left its process group stays until the runner starts again and empties the slice. So use one runner per user.
+Each run is a systemd scope of its own, `tasky-run-<run id>-<attempt>.scope` in `tasky-runs.slice`, with limits for memory, CPU and processes. When a run ends, everything in its scope is killed. If the runner itself is killed, a run's process that left its process group stays until the runner starts again and empties the slice. So use one runner per user. After a merge only one runner on a computer follows the change to its end; another one with the same folder says in its log that it leaves that alone.
 
 ## How a run ends
 
