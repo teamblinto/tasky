@@ -22,7 +22,7 @@ export const SILENCE = 5_000;
 const MAX_WAITING = 256;
 /** A refused token may be a mistake that someone is just correcting. */
 export const TOKEN_RETRY = 30_000;
-export const TOKEN_PATIENCE = 600_000;
+const TOKEN_PATIENCE = 600_000;
 
 export type Outbox = ReturnType<typeof createOutbox>;
 
@@ -68,16 +68,16 @@ export function createOutbox(o: {
     forRoom = [];
   };
 
+  /** What waited when it ended early. */
+  let unsent: RunEvent[] = [];
   const abandon = () => {
+    if (accepted && !over.signal.aborted) unsent = waiting.map((w) => w.event);
     over.abort();
     waiting = [];
     wake();
     tellRoom();
   };
-  /** What waited when the lease was lost. */
-  let unsent: RunEvent[] = [];
   const lost = () => {
-    unsent = waiting.map((w) => w.event);
     abandon();
     o.onLost();
   };

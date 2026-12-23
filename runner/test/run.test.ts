@@ -531,8 +531,8 @@ describe("a finish that Tasky doesn't take at once", () => {
   });
 
   /** The first attempt ends with `steps`, but its lease is lost with its finish. Then this runner claims the run again. */
-  async function claimedAgain(steps: Step[], next: Partial<RunJob>, lostWith = "finish") {
-    const job = newJob();
+  async function claimedAgain(steps: Step[], next: Partial<RunJob>, lostWith = "finish", was: Partial<RunJob> = {}) {
+    const job = newJob(was);
     const refuse = (call: Call, what: string) => call.headers["x-lease-token"] === job.lease && (what === "finish" || (what === lostWith && call.body.includes("last words")));
     let tries = 0;
     // Events are refused at the second try only, a second later: Claude is done by then.
@@ -569,11 +569,39 @@ describe("a finish that Tasky doesn't take at once", () => {
   it.each<[string, Step[], Partial<RunJob>]>([
     ["it was taken after all, and a person asked for changes", [["say", "Hm"], ["done"]], { attempt: 1, next: { kind: "changes", text: "More" } }],
     ["it only asked for another try", [["say", "Hm"], ["exit", 1]], {}],
+    // The first claim after the decision never got here, so this is the second.
+    ["a person asked for changes and a claim was lost", [["say", "Hm"], ["done"]], { next: { kind: "changes", text: "Make it blue" } }],
+    ["a person answered and a claim was lost", [["say", "Hm"], ["done", { outcome: "needs_input", questions: ["Which?"] }]], { next: { kind: "answer", text: "Blue" } }],
+    ["a person asked for the same changes once more", [["say", "Hm"], ["done"]], { next: { kind: "changes", text: "Shorter" } }],
   ])("is dropped when %s", async (_, steps, next) => {
-    const r = await claimedAgain(steps, next);
+    const r = await claimedAgain(steps, next, "finish", { next: { kind: "changes", text: "Shorter" } });
     expect(r.finish).toMatchObject([{ outcome: "completed", summary: "Twice" }]);
     expect(r.said).toBe(2);
   });
+});
+
+describe("an end that Tasky can never take", () => {
+  it.each([
+    ["the finish", (_: Call, what: string) => what === "finish"],
+    ["the last events", (call: Call, what: string) => what === "events" && call.body.includes("last words")],
+  ])("is given up after a while with %s, and tried once more by the next attempt", async (what, refuse) => {
+    let on = true;
+    const t = await setup({ times: { deliver: 1500 }, answer: (call, name) => (on && refuse(call, name) ? { status: 500 } : undefined) });
+    const r = t.start([["say", "last words"], ["done"]]);
+    await r.done;
+    await vi.waitFor(() => expect(t.runs.isRunning(r.job.taskId)).toBe(false));
+    const calls = r.seen().length;
+    await new Promise((done) => setTimeout(done, 1200));
+    // No call that would renew the lease.
+    expect(r.seen().length).toBe(calls);
+
+    on = false;
+    const again = t.start([["done", { summary: "Twice" }]], { ...r.job, lease: "new-lease", attempt: 2, nextSeq: what === "the finish" ? 2 : 1, next: { kind: "resume", text: "" } });
+    await again.done;
+    const seen = again.seen().slice(calls);
+    expect(seen.flatMap((s) => (s.what === "finish" ? [s.body] : []))).toMatchObject([{ outcome: "completed", summary: "All done." }]);
+    expect(seen.flatMap((s) => (s.what === "events" ? s.body.events : [])).map((e) => e.seq)).toEqual(what === "the finish" ? [] : [1]);
+  }, 10_000);
 });
 
 describe("runs side by side", () => {

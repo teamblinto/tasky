@@ -7,7 +7,7 @@ import { query, type Query, type SDKUserMessage } from "@anthropic-ai/claude-age
 import type { FinishBody, RunEvent, RunJob, TaskForRun, UsageReport, UsedReport } from "../../lib/runner.ts";
 import { queryOptions } from "./claude.ts";
 import { claudeEnv, launchClaude, type ScopeLimits } from "./launch.ts";
-import { createOutbox, SILENCE, TOKEN_PATIENCE, TOKEN_RETRY, type NewEvent } from "./outbox.ts";
+import { createOutbox, SILENCE, TOKEN_RETRY, type NewEvent } from "./outbox.ts";
 import { nextMessage } from "./prompt.ts";
 import { cleaner, createReader } from "./reader.ts";
 import type { Redactor } from "./redact.ts";
@@ -33,6 +33,8 @@ export const TIMES = {
   /** Between two tries to stop a scope, and for how long. */
   stopAgain: 5_000,
   stopFor: 5 * 60_000,
+  /** For Tasky to take the last events and the finish. */
+  deliver: 10 * 60_000,
   /** For an earlier run of the same task to be gone. */
   earlier: 5 * 60_000,
   memoryAgain: 1_000,
@@ -112,9 +114,13 @@ export function createRuns(deps: RunDeps) {
           kept: () => {
             const end = undelivered.get(job.taskId);
             undelivered.delete(job.taskId);
-            // One attempt later means that the lease ran out. Had Tasky taken the end, a run could only
-            // come back after a person's decision, and its attempts would count from 0 again.
-            return end?.runId === job.id && end.attempt + 1 === job.attempt ? end : undefined;
+            // It must belong to this very piece of work. Had Tasky taken it, the run could only come back
+            // after a person's decision, with its attempts counted from 0 again. One attempt later can
+            // still be after a decision, if the first claim since then got lost. Then `next` still has
+            // the decision, since Claude never heard it. It may read like the one before, so nothing is
+            // compared: the work is done again, and never is an old result taken for the new one.
+            const decided = job.next.kind === "answer" || job.next.kind === "changes";
+            return end?.runId === job.id && end.attempt + 1 === job.attempt && !decided ? end : undefined;
           },
         });
       } catch (error) {
@@ -426,31 +432,39 @@ export async function executeRun(job: RunJob, tasky: Tasky, stop: AbortSignal, d
   // Nothing may come after the finish: an upload that still goes on ends here.
   work.abort();
   stop.removeEventListener("abort", pause);
+  // Tasky may never take one of the calls. Then its lease must run out and the place here get free:
+  // Tasky gives the run to the next attempt, or ends it after the third.
+  const late = new AbortController();
+  const deadline = setTimeout(() => {
+    late.abort();
+    outbox.abandon();
+  }, times.deliver);
   await outbox.close();
   if (why === "canceled") outcome = stoppedOutcome("canceled");
   const body: FinishBody = { ...outcome, usage, sessionId, used: used() };
   // It may have been cancelled only while the last events were sent, so this comes after them.
-  if (why === "lost") {
+  if (why === "lost" || late.signal.aborted) {
+    clearTimeout(deadline);
     keep(outbox.unsent());
-    return line("lost its lease");
+    return line(why === "lost" ? "lost its lease" : "its last events were not taken");
   }
   // The outbox is closed. While Tasky doesn't take the finish, these keep the run from being given
   // away. They hold nothing, so it doesn't matter which call arrives first.
-  const beats = new AbortController();
   let beating = false;
   const heart = setInterval(() => {
     if (beating) return;
     beating = true;
     void tasky
-      .sendEvents(job.id, job.lease, { events: [] }, beats.signal)
+      .sendEvents(job.id, job.lease, { events: [] }, late.signal)
       .catch(() => {})
       .finally(() => (beating = false));
   }, times.silence ?? SILENCE);
   try {
     await finish();
   } finally {
+    clearTimeout(deadline);
     clearInterval(heart);
-    beats.abort();
+    late.abort();
   }
 
   /**
@@ -465,17 +479,16 @@ export async function executeRun(job: RunJob, tasky: Tasky, stop: AbortSignal, d
   }
 
   async function finish(): Promise<void> {
-    const until = performance.now() + TOKEN_PATIENCE;
     for (;;) {
       try {
-        const { state } = await tasky.finish(job.id, job.lease, body);
+        const { state } = await tasky.finish(job.id, job.lease, body, late.signal);
         return line(`${body.outcome}${body.outcome === "failed" ? ` (${body.code})` : ""}, now ${state}`);
       } catch (error) {
-        if (!(error instanceof BadToken) || performance.now() >= until) {
+        if (!(error instanceof BadToken) || late.signal.aborted) {
           keep([]);
           return line(`its finish was not taken (${nameOf(error)})`);
         }
-        await sleep(TOKEN_RETRY, new AbortController().signal);
+        await sleep(TOKEN_RETRY, late.signal);
       }
     }
   }

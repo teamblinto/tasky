@@ -248,7 +248,7 @@ describe("the program", () => {
 
   it("carries out a run, and removes a folder that may go", async () => {
     mkdirSync(path.join(home, "projects/project123/tasks/oldtask123"), { recursive: true });
-    const claimed = { id: "run1234567", lease: "lease", attempt: 1, nextSeq: 1, projectId: "project123", taskId: "task123456", sessionId: null, config: { limits: { turns: 1, minutes: 1, usd: 1 } }, used: { turns: 1, seconds: 0, usd: 0 } };
+    const claimed = { id: "run1234567", lease: "lease", attempt: 1, nextSeq: 1, projectId: "project123", taskId: "task123456", sessionId: null, config: { limits: { turns: 1, minutes: 1, usd: 1 } }, used: { turns: 1, seconds: 0, usd: 0 }, next: { kind: "start", text: "" } };
     let given = false;
     const t = await fakeTasky((call) => {
       if (!call.url.endsWith("/claim")) return { json: { state: "failed", cancel: false } };
