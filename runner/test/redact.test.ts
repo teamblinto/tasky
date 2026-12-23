@@ -100,6 +100,24 @@ describe("the GitHub App's key and tokens", () => {
     expect(r.redact("-----BEGIN PRIVATE KEY-----")).toBe("-----BEGIN PRIVATE KEY-----");
   });
 
+  it("replaces the lines of a key file with CRLF ends", async () => {
+    const r = createRedactor({ token: TOKEN, home, secrets: [pem.replaceAll("\n", "\r\n")] });
+    for (const line of lines) {
+      expect(r.redact(`a ${line} b`)).toBe("a [redacted] b");
+      expect(await r.isIn(line)).toBe(true);
+    }
+  });
+
+  it("keeps the login's values however many tokens come, and only the last tokens", async () => {
+    const r = make();
+    // Not read again: a file just written would be, whatever its time says.
+    rmSync(login());
+    for (let n = 0; n < 500; n++) r.keep(`stand-in token number ${n} of many`);
+    expect(r.redact(`${ACCESS} stand-in token number 499 of many`)).toBe("[redacted] [redacted]");
+    expect(await r.isIn("stand-in token number 490 of many")).toBe(true);
+    expect(await r.isIn("stand-in token number 0 of many")).toBe(false);
+  });
+
   it("knows a token that it is told of, also after the login file changed", async () => {
     const r = make();
     r.keep("stand-in-installation-token");

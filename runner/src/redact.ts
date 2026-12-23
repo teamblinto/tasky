@@ -19,6 +19,8 @@ const NOT_SECRET = new Set(["scopes", "subscriptionType", "rateLimitTier"]);
 const MAX_LOGIN_FILE = 1024 * 1024;
 /** Each new sign-in brings a few. The old ones stay valid for a while. */
 const MAX_KNOWN = 200;
+/** Of the secrets told by `keep`, the last ones: a token is dead after an hour, and each slows every search. */
+const MAX_TOLD = 10;
 
 // Each pattern must stay fast on a long text made to slow it down: no match may
 // start at many places of a run that it then reads to its end.
@@ -164,24 +166,13 @@ export type Redactor = {
 export function createRedactor({ token, secrets = [], home = homedir(), log = () => {} }: { token: string; secrets?: string[]; home?: string; log?: (line: string) => void }): Redactor {
   const file = path.join(home, ".claude", ".credentials.json");
   const known = new Set<string>();
+  /** A list of their own: they must not push out the login's values. */
+  const told: string[] = [];
   // Of a key in PEM, each line: a part of it is as secret as the whole.
-  const fixed = [token, ...secrets.flatMap((s) => s.split("\n").filter((line) => !line.startsWith("-----")))];
+  const fixed = [token, ...secrets.flatMap((s) => s.split(/[\r\n]+/).filter((line) => !line.startsWith("-----")))];
   let forms = allForms(fixed);
   let seen = "";
   let trouble = "";
-
-  function remember(values: string[]): void {
-    for (const value of values) {
-      // Again at the end, as the newest.
-      known.delete(value);
-      known.add(value);
-    }
-    for (const value of known) {
-      if (known.size <= MAX_KNOWN) break;
-      known.delete(value);
-    }
-    forms = allForms([...fixed, ...known]);
-  }
 
   function look(): void {
     let now = "missing";
@@ -192,7 +183,16 @@ export function createRedactor({ token, secrets = [], home = homedir(), log = ()
       if (now && now === seen) return;
       const { version, values, whole } = readLogin(file);
       now = version;
-      remember(values);
+      for (const value of values) {
+        // Again at the end, as the newest.
+        known.delete(value);
+        known.add(value);
+      }
+      for (const value of known) {
+        if (known.size <= MAX_KNOWN) break;
+        known.delete(value);
+      }
+      forms = allForms([...fixed, ...told, ...known]);
       if (!whole) problem = "not complete";
     } catch (error) {
       problem = (error as NodeJS.ErrnoException).code ?? "not a login file";
@@ -204,7 +204,11 @@ export function createRedactor({ token, secrets = [], home = homedir(), log = ()
   look();
 
   return {
-    keep: (secret) => remember([secret]),
+    keep(secret) {
+      told.push(secret);
+      if (told.length > MAX_TOLD) told.shift();
+      forms = allForms([...fixed, ...told, ...known]);
+    },
     redact(text) {
       look();
       return redactWith(text, forms);

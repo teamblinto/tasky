@@ -109,7 +109,7 @@ describe("the GitHub settings", () => {
   const github = { GITHUB_APP_ID: "1234", GITHUB_APP_KEY_FILE: write("key.pem", PEM), REPO_ALLOWLIST: "acme/app, acme/other.js", REPO_APPROVERS: "alice:7, bob-2:8" };
 
   it("reads them", () => {
-    expect(load(github).github).toEqual({ appId: "1234", keyPem: PEM, repos: ["acme/app", "acme/other.js"], approvers: [{ login: "alice", id: 7 }, { login: "bob-2", id: 8 }] });
+    expect(load({ ...github, REPO_ALLOWLIST: "Acme/App, acme/Other.js" }).github).toEqual({ appId: "1234", keyPem: PEM, repos: ["acme/app", "acme/other.js"], approvers: [{ login: "alice", id: 7 }, { login: "bob-2", id: 8 }] });
   });
 
   it("is as before without them, also when they are empty", () => {
@@ -134,6 +134,7 @@ describe("the GitHub settings", () => {
     ["GITHUB_APP_KEY_FILE", path.join(dir, "no-such-file")],
     ["GITHUB_APP_KEY_FILE", dir],
     ["GITHUB_APP_KEY_FILE", write("text.pem", "hunter2")],
+    ["GITHUB_APP_KEY_FILE", write("ec.pem", generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ type: "pkcs8", format: "pem" }) as string)],
   ])("refuses %s=%j and does not repeat it", (name, value) => {
     expect(() => load({ ...github, [name]: value })).toThrow(name);
     expect(() => load({ ...github, [name]: value })).not.toThrow(/hunter2|no-such-file/);

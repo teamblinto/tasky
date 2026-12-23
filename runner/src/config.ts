@@ -9,7 +9,7 @@ export type GitHubSettings = {
   appId: string;
   /** The key itself, read once. */
   keyPem: string;
-  /** `owner/name`. No other repository is ever called. */
+  /** `owner/name` in lower case. No other repository is ever called. */
   repos: string[];
   /** Whose approval on GitHub counts, by `id`; `login` is for mentions. */
   approvers: { login: string; id: number }[];
@@ -84,7 +84,8 @@ function githubSettings(env: NodeJS.ProcessEnv): GitHubSettings | undefined {
     return { login, id: Number(id) };
   });
   if (!approvers.length) throw new Error("REPO_APPROVERS must name somebody.");
-  return { appId, keyPem: readKey(keyFile), repos, approvers };
+  // GitHub doesn't tell capitals apart.
+  return { appId, keyPem: readKey(keyFile), repos: repos.map((r) => r.toLowerCase()), approvers };
 }
 
 /** No message of this quotes the path or what is in the file. */

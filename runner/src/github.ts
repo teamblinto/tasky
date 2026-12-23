@@ -3,8 +3,12 @@
 // error says whether that could help (`passing`), and each step has its own time
 // limit. No error holds the key or a token.
 //
-// What callers must do themselves: remove secrets from a text before it gets
-// here, and from a log that comes back.
+// What callers must do themselves:
+// - remove secrets from a text before it gets here, and from a log that comes back;
+// - know that a write (create, merge, comment, rerun) which failed as `passing`
+//   with status 0, 2xx or 5xx may have happened. Look before doing it again;
+//   there is no call to list comments, so save that one was sent;
+// - after a merge refused with 405 or 409, start over: `main` or the head moved.
 import { createPrivateKey, sign } from "node:crypto";
 import type { GitHubSettings } from "./config.ts";
 import { redactor as redactorOf, type Redactor } from "./redact.ts";
@@ -26,28 +30,51 @@ export class GitHubError extends Error {
   readonly status: number;
   /** Whether the same call can work later. Otherwise it is refused for good. */
   readonly passing: boolean;
-  constructor(status: number, passing: boolean, message: string) {
+  /** How long GitHub asks to wait, in ms. */
+  readonly retryAfter?: number;
+  constructor(status: number, passing: boolean, message: string, retryAfter?: number) {
     super(message);
     this.status = status;
     this.passing = passing;
+    this.retryAfter = retryAfter;
   }
+}
+
+/** Control and direction characters, and ones nobody sees. */
+const UNSEEN = /[^\P{Cc}\t\n]|[\p{Bidi_Control}\u200b\u2060\ufeff]/gu;
+const CLOSING =
+  /\b(close[sd]?|fix(?:es|ed)?|resolve[sd]?)([\s:*_~`]+)<?(?:[\w.-]+\/[\w.-]+#|#|&#35;|&#x23;|&num;|GH-|https?:\/\/(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/)(\d+)>?/gi;
+
+function cleanOnce(text: string): string {
+  return text
+    .replace(UNSEEN, "")
+    .replaceAll("<!--", "")
+    .replace(/&#0*64;|&#x0*40;|&commat;/gi, "")
+    .replace(/(?<![A-Za-z0-9])@+(?=[A-Za-z0-9])/g, "")
+    .replace(/\[\s*((?:skip|no)[\s_-]*(?:ci|actions)|(?:ci|actions)[\s_-]*skip)\s*\]/gi, "($1)")
+    .replace(/(skip-checks)\s*:\s*(true)/gi, "$1 = $2")
+    .replace(CLOSING, "$1$2issue $3");
 }
 
 /**
  * Claude's words, before they go to GitHub: nothing in them skips CI, mentions
- * somebody or closes an issue.
+ * somebody, closes an issue or hides from who reads them.
  */
 export function clean(text: string): string {
-  return text
-    .replace(/\[\s*((?:skip|no)[\s_-]*(?:ci|actions)|(?:ci|actions)[\s_-]*skip)\s*\]/gi, "($1)")
-    .replace(/(skip-checks)\s*:\s*(true)/gi, "$1 = $2")
-    .replace(/(?<![A-Za-z0-9])@+(?=[A-Za-z0-9])/g, "")
-    .replace(/\b(close[sd]?|fix(?:es|ed)?|resolve[sd]?)([\s:*_~`]+)(?:[\w.-]+\/[\w.-]+#|#|GH-|https?:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/)(\d+)/gi, "$1$2issue $3");
+  // Until nothing changes: what one rule takes out can leave what another looks for.
+  for (;;) {
+    const next = cleanOnce(text);
+    if (next === text) return text;
+    text = next;
+  }
 }
 
+/** Not through the middle of a character. */
+const cut = (text: string, max: number) => (text.length <= max ? text : Array.from(text).slice(0, max).join(""));
+
 /** One line, never empty. */
-export const cleanTitle = (title: string) => clean(title.replace(/\s+/g, " ").trim()).slice(0, MAX_TITLE) || "Change";
-const cleanText = (text: string) => clean(text).slice(0, MAX_TEXT);
+export const cleanTitle = (title: string) => cut(clean(title.replace(/\s+/g, " ").trim()), MAX_TITLE) || "Change";
+const cleanText = (text: string) => cut(clean(text), MAX_TEXT);
 
 export type User = { id: number; login: string };
 export type Pull = {
@@ -67,7 +94,20 @@ export type Pull = {
 export type Review = { id: number; user: User | null; state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED" | "PENDING"; body: string; commit_id: string; submitted_at?: string };
 export type ReviewComment = { id: number; pull_request_review_id: number | null; user: User | null; path: string; line: number | null; body: string };
 export type CheckRun = { id: number; name: string; status: string; conclusion: string | null; started_at: string | null; app: { slug: string } | null };
-export type WorkflowRun = { id: number; name: string; path: string; head_sha: string; head_branch: string | null; event: string; status: string; conclusion: string | null; run_attempt: number; created_at: string };
+export type WorkflowRun = {
+  id: number;
+  name: string;
+  path: string;
+  head_sha: string;
+  head_branch: string | null;
+  event: string;
+  status: string;
+  conclusion: string | null;
+  run_attempt: number;
+  /** Of the first try; `run_started_at` of the last. */
+  created_at: string;
+  run_started_at: string;
+};
 export type Job = { id: number; name: string; status: string; conclusion: string | null; started_at: string | null; completed_at: string | null };
 export type Rule = { type: string; parameters?: Record<string, unknown> };
 export type Environment = { deployment_branch_policy: { protected_branches: boolean; custom_branch_policies: boolean } | null };
@@ -75,7 +115,8 @@ export type BranchPolicy = { name: string; type?: "branch" | "tag" };
 
 export type GitHub = ReturnType<typeof createGitHub>;
 
-type Call = { method?: "POST" | "PATCH" | "PUT"; body?: unknown };
+/** `redirect`: a 302 is the answer wanted. */
+type Call = { method?: "POST" | "PATCH" | "PUT"; body?: unknown; redirect?: boolean };
 
 export function createGitHub(o: {
   settings: GitHubSettings;
@@ -124,7 +165,7 @@ export function createGitHub(o: {
     } finally {
       clearTimeout(timer);
     }
-    if (res.ok || (res.status === 302 && res.headers.has("location"))) return { res, text };
+    if (res.ok || (c.redirect && res.status === 302 && res.headers.has("location"))) return { res, text };
     let said = "";
     try {
       const body = JSON.parse(text) as { message?: string; errors?: ({ message?: string } | string)[] };
@@ -132,13 +173,21 @@ export function createGitHub(o: {
     } catch {}
     const passing =
       [408, 429].includes(res.status) || res.status >= 500 || (res.status === 403 && (res.headers.get("x-ratelimit-remaining") === "0" || res.headers.has("retry-after") || /rate limit/i.test(said)));
-    const safe = redactorOf([bearer ?? "", ...settings.keyPem.split("\n")])(said).slice(0, 500);
-    throw new GitHubError(res.status, passing, `GitHub answered ${res.status} to ${name}${safe ? `: ${safe}` : ""}`);
+    const safe = redactorOf([bearer ?? "", ...settings.keyPem.split(/[\r\n]+/)])(said).slice(0, 500);
+    throw new GitHubError(res.status, passing, `GitHub answered ${res.status} to ${name}${safe ? `: ${safe}` : ""}`, waitAsked(res));
+  }
+
+  function waitAsked(res: Response): number | undefined {
+    const after = Number(res.headers.get("retry-after") ?? NaN);
+    if (after >= 0) return after * 1000;
+    if (res.headers.get("x-ratelimit-remaining") !== "0") return undefined;
+    const reset = Number(res.headers.get("x-ratelimit-reset") ?? NaN);
+    return reset >= 0 ? Math.max(0, reset * 1000 - now()) : undefined;
   }
 
   function parse<T>(name: string, res: Response, text: string): T {
     try {
-      return (text ? JSON.parse(text) : null) as T;
+      return JSON.parse(text) as T;
     } catch {
       // A sign-in page or a proxy's.
       throw new GitHubError(res.status, true, `GitHub's answer to ${name} can't be read`);
@@ -235,30 +284,38 @@ export function createGitHub(o: {
         body: { title: p.title === undefined ? undefined : cleanTitle(p.title), body: p.body === undefined ? undefined : cleanText(p.body), state: p.state },
       }),
     /** A squash of exactly `sha`. */
-    merge: (repo: string, number: number, p: { sha: string; title: string; message: string }) =>
-      call<{ sha: string; merged: boolean }>(repo, "merge", `/pulls/${number}/merge`, {
+    async merge(repo: string, number: number, p: { sha: string; title: string; message: string }) {
+      // Without it GitHub merges whatever the head is by now.
+      if (!/^[0-9a-f]{40}$/.test(p.sha)) throw new GitHubError(0, false, "A merge needs the exact commit.");
+      return call<{ sha: string; merged: boolean }>(repo, "merge", `/pulls/${number}/merge`, {
         method: "PUT",
         body: { sha: p.sha, merge_method: "squash", commit_title: cleanTitle(p.title), commit_message: cleanText(p.message) },
-      }),
-    /** `approvers`: mentions them under the text. */
+      });
+    },
+    /** `approvers`: mentions them above the text, where nothing in it can hide them. */
     comment: (repo: string, number: number, text: string, to: { approvers?: boolean } = {}) =>
       call<{ id: number }>(repo, "comment", `/issues/${number}/comments`, {
         method: "POST",
-        body: { body: `${cleanText(text)}${to.approvers ? `\n\n${settings.approvers.map((a) => `@${a.login}`).join(" ")}` : ""}` },
+        body: { body: `${to.approvers ? `${settings.approvers.map((a) => `@${a.login}`).join(" ")}\n\n` : ""}${cleanText(text)}` },
       }),
     reviews: (repo: string, number: number) => list<Review>(repo, "reviews", `/pulls/${number}/reviews`),
     /** The comments on lines. */
     reviewComments: (repo: string, number: number) => list<ReviewComment>(repo, "review comments", `/pulls/${number}/comments`),
 
     checkRuns: (repo: string, sha: string) => list<CheckRun>(repo, "check runs", `/commits/${part(sha)}/check-runs`, "check_runs"),
-    workflowRuns: (repo: string, by: { head_sha?: string; branch?: string }) => list<WorkflowRun>(repo, "workflow runs", `/actions/runs?${new URLSearchParams(by)}`, "workflow_runs"),
+    workflowRuns: (repo: string, by: { head_sha?: string; branch?: string; event?: string; created?: string }) => list<WorkflowRun>(repo, "workflow runs", `/actions/runs?${new URLSearchParams(by)}`, "workflow_runs"),
     jobs: (repo: string, runId: number) => list<Job>(repo, "jobs", `/actions/runs/${runId}/jobs?filter=latest`, "jobs"),
     /** The end of one job's log. It is at an address of its own, which gets no token. */
     async jobLog(repo: string, jobId: number): Promise<string> {
-      const { res } = await request(repo, "job log", `/actions/jobs/${jobId}/logs`);
+      const { res } = await request(repo, "job log", `/actions/jobs/${jobId}/logs`, { redirect: true });
       const at = res.headers.get("location");
       if (!at || !(at.startsWith("https:") || at.startsWith(`${api}/`))) throw new GitHubError(res.status, false, "job log: no address to read it at");
-      return (await send("job log", at, null)).text;
+      try {
+        return (await send("job log", at, null)).text;
+      } catch (error) {
+        const { status, message } = error as GitHubError;
+        throw new GitHubError(status, true, message);
+      }
     },
     rerunFailedJobs: async (repo: string, runId: number): Promise<void> => {
       await request(repo, "rerun", `/actions/runs/${runId}/rerun-failed-jobs`, { method: "POST" });

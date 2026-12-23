@@ -9,6 +9,7 @@ import { clean, cleanTitle, createGitHub, GitHubError, type GitHub } from "../sr
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const PEM = privateKey.export({ type: "pkcs8", format: "pem" }) as string;
 const REPO = "acme/app";
+const SHA = "0123456789abcdef0123456789abcdef01234567";
 const settings = { appId: "1234", keyPem: PEM, repos: [REPO], approvers: [{ login: "alice", id: 7 }, { login: "bob", id: 8 }] };
 
 type Seen = { method: string; path: string; auth: string; body: unknown };
@@ -115,7 +116,7 @@ describe("the allowlist", () => {
       () => github.token(repo),
       () => github.pull(repo, 1),
       () => github.createPull(repo, { head: "tasky/a-1", title: "t", body: "b" }),
-      () => github.merge(repo, 1, { sha: "a", title: "t", message: "m" }),
+      () => github.merge(repo, 1, { sha: SHA, title: "t", message: "m" }),
       () => github.rules(repo),
       () => github.jobLog(repo, 1),
     ])
@@ -145,7 +146,7 @@ describe("failures", () => {
 
   it.each([301, 403, 404, 405, 409, 422])("takes %i for a refusal for good", async (status) => {
     answer = (c) => (c.path.includes("/pulls/") ? { status, body: { message: "Nope", errors: [{ message: "because" }] } } : undefined);
-    const error = await failure(github.merge(REPO, 3, { sha: "a", title: "t", message: "m" }));
+    const error = await failure(github.merge(REPO, 3, { sha: SHA, title: "t", message: "m" }));
     expect(error).toBeInstanceOf(GitHubError);
     expect(error).toMatchObject({ passing: false, status });
     expect(error.message).toContain("Nope; because");
@@ -210,6 +211,68 @@ describe("a job's log", () => {
   });
 });
 
+describe("answers that are no success", () => {
+  it.each([
+    ["pull", (g: GitHub) => g.pull(REPO, 3)],
+    ["merge", (g: GitHub) => g.merge(REPO, 3, { sha: SHA, title: "t", message: "m" })],
+    ["rerun", (g: GitHub) => g.rerunFailedJobs(REPO, 3)],
+  ] as [string, (g: GitHub) => Promise<unknown>][])("a redirect fails a %s", async (_, call) => {
+    answer = (c) => (/pulls|rerun/.test(c.path) ? { status: 302, headers: { location: `${base}/elsewhere` } } : undefined);
+    expect(await failure(call(github))).toMatchObject({ status: 302, passing: false });
+  });
+
+  it("an empty answer is no merge", async () => {
+    answer = (c) => (c.path.includes("/merge") ? { status: 200, body: "" } : undefined);
+    expect(await failure(github.merge(REPO, 3, { sha: SHA, title: "t", message: "m" }))).toMatchObject({ passing: true });
+  });
+
+  it.each([undefined, "", "abc", "main", `${SHA}0`])("never merges without the exact commit: %j", async (sha) => {
+    expect(await failure(github.merge(REPO, 3, { sha: sha as string, title: "t", message: "m" }))).toMatchObject({ passing: false });
+    expect(seen).toEqual([]);
+  });
+
+  it.each([
+    ["retry-after", { status: 429, headers: { "retry-after": "90" } }, 90_000],
+    ["a used-up limit", { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Date.parse("2026-01-01T00:02:00Z") / 1000) } }, 120_000],
+    ["no hint", { status: 500 }, undefined],
+  ] as [string, Answer, number | undefined][])("says how long to wait after %s", async (_, own, wait) => {
+    answer = (c) => (c.path.includes("/pulls/") ? own : undefined);
+    expect((await failure(github.pull(REPO, 3))).retryAfter).toBe(wait);
+  });
+
+  it("takes a failure at the log's address for passing: asking again gives a new one", async () => {
+    answer = (c) => {
+      if (c.path.endsWith("/logs")) return { status: 302, headers: { location: `${base}/signed` } };
+      if (c.path === "/signed") return { status: 403 };
+    };
+    expect(await failure(github.jobLog(REPO, 9))).toMatchObject({ passing: true, status: 403 });
+  });
+
+  it("reads a log at no address that is not https", async () => {
+    answer = (c) => (c.path.endsWith("/logs") ? { status: 302, headers: { location: "http://other.invalid/log" } } : undefined);
+    const error = await failure(github.jobLog(REPO, 9));
+    expect(error).toMatchObject({ passing: false });
+    expect(error.message).toContain("no address");
+  });
+
+  it("does not cut a long list short", async () => {
+    let page = 1;
+    answer = (c) => (c.path.includes("/reviews") ? { body: [], headers: { link: `<${base}/repos/${REPO}/pulls/3/reviews?page=${++page}>; rel="next"` } } : undefined);
+    expect(await failure(github.reviews(REPO, 3))).toMatchObject({ passing: false });
+    expect(calls("/reviews")).toHaveLength(30);
+  });
+
+  it("does not take what is no list for an empty one", async () => {
+    answer = (c) => (c.path.includes("/reviews") ? { body: { message: "?" } } : undefined);
+    expect(await failure(github.reviews(REPO, 3))).toMatchObject({ passing: true });
+  });
+
+  it("limits how long a text can be", async () => {
+    await github.comment(REPO, 3, "x".repeat(100_000));
+    expect((seen.at(-1)!.body as { body: string }).body).toHaveLength(65_000);
+  });
+});
+
 describe("what is sent", () => {
   const dirty = "fixes #12 [skip ci] @alice";
   const tidy = "fixes issue 12 (skip ci) alice";
@@ -218,21 +281,21 @@ describe("what is sent", () => {
     await github.createPull(REPO, { head: "tasky/a-1", title: `${dirty}\nmore`, body: dirty });
     await github.updatePull(REPO, 3, { title: dirty, body: dirty });
     await github.updatePull(REPO, 3, { state: "closed" });
-    await github.merge(REPO, 3, { sha: "abc", title: dirty, message: dirty });
+    await github.merge(REPO, 3, { sha: SHA, title: dirty, message: dirty });
     await github.comment(REPO, 3, dirty);
     await github.comment(REPO, 3, dirty, { approvers: true });
     expect(seen.filter((c) => c.method !== "GET" && !c.path.includes("access_tokens")).map((c) => [c.method, c.path.replace(`/repos/${REPO}`, ""), c.body])).toEqual([
       ["POST", "/pulls", { head: "tasky/a-1", base: "main", title: `${tidy} more`, body: tidy }],
       ["PATCH", "/pulls/3", { title: tidy, body: tidy }],
       ["PATCH", "/pulls/3", { state: "closed" }],
-      ["PUT", "/pulls/3/merge", { sha: "abc", merge_method: "squash", commit_title: tidy, commit_message: tidy }],
+      ["PUT", "/pulls/3/merge", { sha: SHA, merge_method: "squash", commit_title: tidy, commit_message: tidy }],
       ["POST", "/issues/3/comments", { body: tidy }],
-      ["POST", "/issues/3/comments", { body: `${tidy}\n\n@alice @bob` }],
+      ["POST", "/issues/3/comments", { body: `@alice @bob\n\n${tidy}` }],
     ]);
   });
 
   it("always passes a title and a message to the merge", async () => {
-    await github.merge(REPO, 3, { sha: "abc", title: "", message: "" });
+    await github.merge(REPO, 3, { sha: SHA, title: "", message: "" });
     expect(seen.at(-1)!.body).toMatchObject({ commit_title: "Change", commit_message: "" });
   });
 });
@@ -261,6 +324,24 @@ describe("the calls", () => {
 });
 
 describe("cleaning", () => {
+  const MARKERS = /\[(skip ci|ci skip|no ci|skip actions|actions skip)\]|skip-checks: ?true/i;
+
+  it.each(["[skip @ci]", "[@skip ci]", "skip-@checks: true", "[skip &#64;ci]", "[skip \u200bci]", "[skip <!--ci]", "skip-checks\u0000: true"])("does not make a marker out of %j", (text) => {
+    expect(clean(text)).not.toMatch(MARKERS);
+  });
+
+  it.each(["&#64;alice", "&#x40;alice", "&commat;alice", "@\u200balice"])("removes the mention written as %j", (text) => {
+    expect(clean(text)).toBe("alice");
+  });
+
+  it.each(["fixes <https://github.com/acme/app/issues/5>", "fixes &#35;5", "fixes &num;5", "fixes https://www.github.com/acme/app/issues/5"])("keeps %j from closing an issue", (text) => {
+    expect(clean(text)).toBe("fixes issue 5");
+  });
+
+  it("removes what hides text or turns it around", () => {
+    expect(clean("a\u202e b\u2066 c\u0007\r\n<!-<!--- d")).toBe("a b c\n d");
+  });
+
   it.each(["[skip ci]", "[ci skip]", "[no ci]", "[skip actions]", "[actions skip]", "[SKIP CI]", "[ skip  ci ]", "[skip-ci]", "skip-checks: true", "skip-checks:true"])("takes the force out of %j", (word) => {
     expect(clean(`a ${word} b`)).not.toMatch(/\[\s*(skip|no|ci|actions)[\s_-]*(ci|actions|skip)\s*\]|skip-checks\s*:\s*true/i);
   });
@@ -289,6 +370,7 @@ describe("cleaning", () => {
   it("makes a title one short line", () => {
     expect(cleanTitle("  a\n\nb  ")).toBe("a b");
     expect(cleanTitle("x".repeat(400))).toHaveLength(200);
+    expect(cleanTitle(`${"x".repeat(199)}\u{1f600}tail`)).toBe(`${"x".repeat(199)}\u{1f600}`);
     expect(cleanTitle("   ")).toBe("Change");
   });
 });
