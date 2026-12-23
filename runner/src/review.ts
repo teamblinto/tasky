@@ -4,11 +4,11 @@
 // with the merge: what follows is ship.ts's, from the moment a question to Tasky
 // or to GitHub has no certain answer.
 import { FEEDBACK_MAX, repoName, type RepoReply, type RepoReport, type RiskReason } from "../../lib/runner.ts";
-import { blocked, botWho, judge, keepTrying, unfit, type Begun, type Change, type Completed } from "./change.ts";
+import { blocked, botWho, judge, keepTrying, setAside, unfit, type Begun, type Change, type Completed } from "./change.ts";
 import type { openChange } from "./change.ts";
 import { EMPTY, gate, isDatabase, isEmpty, isOurs, type GateGitHub } from "./gate.ts";
 import { GitHubError, type GitHub, type Pull, type WorkflowRun } from "./github.ts";
-import { GitError, openRepo, PushRefused, type Repo, type Who } from "./repo.ts";
+import { openRepo, PushRefused, type Repo, type Who } from "./repo.ts";
 import { fail, stoppedOutcome, type Outcome } from "./result.ts";
 import { checksOf, type Ship, type Ships } from "./ship.ts";
 import { sleep, TaskyError } from "./tasky.ts";
@@ -379,14 +379,9 @@ export function openReview(o: Parameters<typeof openChange>[0]): Change {
       return judged(signal, async () => {
         repo = (deps.open ?? openRepo)({ home: o.home, dir, taskId: job.taskId, repo: name });
         who = await tries(signal, () => botWho(github));
-        try {
-          // Before the branch or the files change. The next code run is told of it, and starts from the branch.
-          await repo.setAside(who);
-          repo.release();
-        } catch (error) {
-          if (error instanceof GitError) return block(`The unfinished files of an earlier run could not be kept, so nothing was done. ${error.message}`);
-          throw error;
-        }
+        // Before the branch or the files change. The next code run is told of it, and starts from the branch.
+        await setAside(repo, who, o);
+        repo.release();
         return proceed(signal);
       });
     },

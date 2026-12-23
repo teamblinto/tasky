@@ -1,14 +1,15 @@
 // The review stage around Claude: a real git, and stand-ins for GitHub, Tasky
 // and ship.json (test/fake-github.ts). What Claude says is the `answer` here.
+import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RepoReply, RepoReport } from "../../lib/runner.ts";
-import type { Begun } from "../src/change.ts";
+import type { RepoReply, RepoReport, RunJob, TaskForRun } from "../../lib/runner.ts";
+import { openChange, type Begun } from "../src/change.ts";
 import { GitHubError } from "../src/github.ts";
 import { GitError, PushRefused, type Repo } from "../src/repo.ts";
 import type { Outcome } from "../src/result.ts";
-import { createShips, REQUIRED_CHECKS } from "../src/ship.ts";
+import { createShips, REQUIRED_CHECKS, type Ship } from "../src/ship.ts";
 import { TaskyError } from "../src/tasky.ts";
 import { BOB, done, EVE, NAME, never, reviewRun, SECRET, TASK, world, type World } from "./fake-github.ts";
 
@@ -177,11 +178,46 @@ describe.skipIf(windows)("the review stage", () => {
     expect(existsSync(path.join(repo.files, "ui/z.ts"))).toBe(true);
   });
 
-  it("is blocked, and touches nothing, when those files can't be kept", async () => {
+  it("goes on when git can't keep one of them, says which, and so does the next code run", async () => {
     start();
-    const wrap = (r: Repo) => ({ ...r, setAside: async () => Promise.reject(new GitError("git add failed")), checkout: async () => expect.unreachable() });
-    expect((await run({ wrap })).end).toMatchObject({ outcome: "blocked", reason: expect.stringContaining("could not be kept") });
+    const who = { name: "app[bot]", email: "app@example.com" };
+    const repo = w.clone();
+    await repo.fetch("t");
+    await repo.prepare(B1, who);
+    writeFileSync(path.join(repo.files, "ui/unfinished.ts"), "export {};\n");
+    rmSync(path.join(repo.files, "ui/a.ts"));
+    execFileSync("mkfifo", [path.join(repo.files, "ui/a.ts")]);
+    const review = await run({}, () => "changes");
+    expect(review.end).toMatchObject({ outcome: "changes" });
+    expect(review.log).toContainEqual('git could not keep 1 unfinished files of an earlier run: "ui/a.ts"');
+
+    const dir = path.join(w.home, "projects/project123/tasks", TASK);
+    const job = { id: "run2345678", attempt: 1, taskId: TASK, projectId: "project123", sessionId: null, config: { repo: { url: `https://github.com/${NAME}`, step: "code" } } } as RunJob;
+    const code = openChange({ job, task: { name: "x", repo: w.change() } as TaskForRun, dir, home: w.home, tasky: { report: w.report }, redactor: { isIn: async () => false }, clean: (text) => text, log: () => {}, deps: { github: w.github, repos: [NAME], open: () => w.clone() } });
+    const begun = await code.begin(never());
+    expect("outcome" in begun ? begun : begun.task.repo!.feedback).toContain('are gone: "ui/a.ts"');
+  });
+
+  it("is tried again, and touches nothing, when those files can't be kept at all", async () => {
+    start();
+    const wrap = (r: Repo) => ({ ...r, setAside: async () => Promise.reject(new GitError("git commit-tree failed")), release: () => expect.unreachable(), mergeMain: async () => expect.unreachable(), checkout: async () => expect.unreachable() });
+    expect((await run({ wrap })).end).toMatchObject({ outcome: "failed", retryable: true });
     nothingMerged();
+  });
+
+  it("takes what a killed command's sandbox left for no work", async () => {
+    start();
+    const repo = w.clone();
+    await repo.fetch("t");
+    await repo.prepare(B1, { name: "app[bot]", email: "app@example.com" });
+    const leave = (dir: string) => {
+      for (const name of [".bashrc", ".vscode"]) writeFileSync(path.join(dir, name), "", { mode: 0o444 });
+    };
+    leave(repo.files);
+    const review = await run({}, (_, dir) => (leave(path.join(dir, "repo")), "ready"));
+    expect(review.end.outcome).toBe("completed");
+    expect(existsSync(path.join(repo.files, ".bashrc"))).toBe(false);
+    expect((await repo.git("for-each-ref", "refs/tasky/dropped/")).toString()).toBe("");
   });
 
   it("needs the shell", async () => {
@@ -743,6 +779,8 @@ describe.skipIf(windows)("the review stage", () => {
       });
     });
     await killed;
+    // So the lock is free, as the kernel makes it.
+    first.handOver({} as Ship);
     await first.follow(AbortSignal.abort());
 
     const second = runner();

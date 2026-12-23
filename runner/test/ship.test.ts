@@ -687,6 +687,14 @@ describe.skipIf(windows)("the deploy", () => {
     expect(w.comments).toHaveLength(2);
   });
 
+  it("is told to them also when the review's comment names a file like these words", async () => {
+    const w = world();
+    w.deploys = ["cancelled late"];
+    w.comments.push({ id: 1, user: { id: 1, login: BOT }, body: "@alice\n\nThis change needs an approving review.\n\n- `This change was merged, but its deploy did not succeed.`: it is new" });
+    await ship(w);
+    expect(w.comments).toHaveLength(2);
+  });
+
   it("waits as long as GitHub asks before it tries the comment again", async () => {
     const w = world();
     w.deploys = ["cancelled late"];

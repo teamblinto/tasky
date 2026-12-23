@@ -1062,6 +1062,7 @@ describe("a run in a repository", () => {
       const t = await setup({ deps: stand({ end }) });
       const same = await t.run(READY, { ...repoJob({ step: "review" }), sessionId: SESSION });
       expect(argsOf(same)[0]).toContain(SESSION);
+      expect(first(same).env).toMatchObject({ TMPDIR: `${path.join(home, TASK_DIR)}/run` });
       const fresh = await setup({ deps: stand({ end, begin: async () => ({ ...again, fresh: true }) }) });
       const other = await fresh.run([["say", "Hm"], ["done", { review: "changes" }]], { ...repoJob({ step: "review" }), sessionId: SESSION });
       expect(argsOf(other)[0]).not.toContain(SESSION);
@@ -1188,6 +1189,14 @@ describe("a run in a repository", () => {
       const t = await setup({ deps: stand() });
       const r = await t.run([["call", "c1", "Bash", { command: "rm -r ../repo" }], ["done", { title: "t" }]], repoJob({ shell: true }));
       expect(r.body).toMatchObject({ outcome: "failed", code: "claude_error", retryable: true });
+    });
+
+    it("hands on no review when it can't clear that away", async () => {
+      const end = vi.fn<Change["end"]>();
+      const t = await setup({ deps: stand({ end }) });
+      const r = await t.run([["call", "c1", "Bash", { command: "rm -r ../repo" }], ["done", { review: "ready" }]], repoJob({ shell: true, step: "review" }));
+      expect(r.body).toMatchObject({ outcome: "failed", code: "claude_error", retryable: true });
+      expect(end).not.toHaveBeenCalled();
     });
 
     it.each<[string, Step[], object]>([

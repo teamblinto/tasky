@@ -4,7 +4,7 @@
 // made here. A run can be killed after any step and comes back as the same run,
 // so each step first asks what is there.
 import path from "node:path";
-import type { RepoReport, RunJob, TaskChange, TaskForRun } from "../../lib/runner.ts";
+import { repoName, type RepoReport, type RunJob, type TaskChange, type TaskForRun } from "../../lib/runner.ts";
 import { clean, cleanTitle, GitHubError, type GitHub, type Pull } from "./github.ts";
 import type { Redactor } from "./redact.ts";
 import { GitError, openRepo, PushRefused, type Repo, type Who } from "./repo.ts";
@@ -76,6 +76,12 @@ export function judge(error: unknown, words: string, o: { clean: (text: string) 
 export async function botWho(github: Pick<GitHub, "botLogin">): Promise<Who> {
   const name = await github.botLogin();
   return { name, email: `${name}@users.noreply.github.com` };
+}
+
+/** Work an earlier run left in the files must outlast their next use. `next`: the branch that goes on with them, if one does. */
+export async function setAside(repo: Repo, who: Who, o: { clean: (text: string) => string; log: (line: string) => void }, next?: string): Promise<void> {
+  const lost = await repo.setAside(who, next);
+  if (lost.length) o.log(o.clean(`git could not keep ${lost.length} unfinished files of an earlier run: ${lost.slice(0, 20).join(", ")}`));
 }
 
 /**
@@ -162,7 +168,7 @@ export function openChange(o: {
 }) {
   const { job, task, dir, tasky, redactor, deps } = o;
   const { url, step } = job.config.repo!;
-  const name = /^https:\/\/github\.com\/([^/]+\/[^/]+)$/i.exec(url)?.[1].toLowerCase() ?? "";
+  const name = repoName(url) ?? "";
   const github = deps?.github as RepoDeps["github"];
   const { time = TIME, again } = deps ?? {};
   const was = task.repo;
@@ -227,13 +233,6 @@ export function openChange(o: {
     if (commit && !(await repo.git("merge-base", "--is-ancestor", commit, pull.head.sha).then(() => true, () => false))) await keep(commit);
   }
 
-  /** Work an earlier run left in the files must outlast their next use. */
-  async function setAside(signal: AbortSignal, next?: string): Promise<void> {
-    who = await tries(signal, () => botWho(github));
-    const lost = await repo.setAside(who, next);
-    if (lost.length) o.log(o.clean(`git could not keep ${lost.length} unfinished files of an earlier run: ${lost.slice(0, 20).join(", ")}`));
-  }
-
   /** Puts the branch back. A merge of main alone can't be taken back, and stays. */
   async function takeBack(): Promise<void> {
     await repo.undo(branch).catch((error: unknown) => {
@@ -249,9 +248,10 @@ export function openChange(o: {
     return judged(signal, "The files of the repository could not be prepared.", async () => {
       repo = (deps.open ?? openRepo)({ home: o.home, dir, taskId: job.taskId, repo: name });
       await fetch(signal);
+      who = await tries(signal, () => botWho(github));
       const agents = (await repo.git("cat-file", "blob", `${MAIN}:AGENTS.md`).catch(() => "")).toString();
       if (step !== "code") {
-        await setAside(signal);
+        await setAside(repo, who, o);
         await repo.checkout(MAIN);
         return { task, agents };
       }
@@ -268,7 +268,7 @@ export function openChange(o: {
         if (known) await reportClosed(known, signal);
         known = null;
       }
-      await setAside(signal, branch);
+      await setAside(repo, who, o, branch);
       signal.throwIfAborted();
       const prepared = await repo.prepare(branch, who);
       conflicts = prepared.conflicts;

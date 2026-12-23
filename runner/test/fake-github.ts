@@ -105,9 +105,12 @@ export function world() {
   /** The task's change, as a code run left it. */
   function open(files: Record<string, string | null>, { task = TASK, ...more }: Partial<Pull> & { task?: string } = {}): Pull {
     const ref = `tasky/${task}-1`;
-    const sha = push(ref, files, "main");
+    push(ref, files, "main");
+    return create(ref, more);
+  }
+  function create(ref: string, more: Partial<Pull>): Pull {
     const number = pulls.length + 1;
-    pulls.push({ number, html_url: `https://github.com/${NAME}/pull/${number}`, state: "open", title: "feat: a", body: "What it does.", user: { id: 1, login: "app[bot]" }, head: { ref, sha, repo: { full_name: "Acme/App" } }, base: { ref: "main", sha: "" }, merged: false, merged_at: null, merge_commit_sha: null, ...more });
+    pulls.push({ number, html_url: `https://github.com/${NAME}/pull/${number}`, state: "open", title: "feat: a", body: "What it does.", user: { id: 1, login: "app[bot]" }, head: { ref, sha: headOf(ref), repo: { full_name: "Acme/App" } }, base: { ref: "main", sha: "" }, merged: false, merged_at: null, merge_commit_sha: null, ...more });
     return pulls.at(-1)!;
   }
   /** As GitHub's squash. */
@@ -131,7 +134,10 @@ export function world() {
     token: async () => "github-token",
     botLogin: async () => "app[bot]",
     pulls: async (_, branch) => pulls.filter((p) => p.head.ref === branch),
-    createPull: async () => Promise.reject(new Error("not here")),
+    createPull: async (_, { head, title, body }) => {
+      calls.push("create");
+      return structuredClone(create(head, { title, body }));
+    },
     updatePull: async (_, number, more) => {
       calls.push(`update ${number} ${JSON.stringify(more)}`);
       return Object.assign(pulls.find((p) => p.number === number)!, more);
@@ -173,7 +179,9 @@ export function world() {
       if (pull.head.sha !== p.sha) throw new GitHubError(409, false, "GitHub answered 409 to merge: Head branch was modified");
       // The ruleset: branches must be up to date.
       if (inRemote("rev-list", "main", `^${p.sha}`)) throw new GitHubError(405, false, "GitHub answered 405 to merge: not up to date");
-      return { sha: squash(number), merged: true };
+      const sha = squash(number);
+      Object.assign(pulls.find((p) => p.number === number)!, { merged_by: { id: 1, login: "app[bot]" } });
+      return { sha, merged: true };
     },
   };
 
@@ -183,7 +191,8 @@ export function world() {
   const report = async (body: RepoReport, signal?: AbortSignal): Promise<RepoReply> => {
     signal?.throwIfAborted();
     const r = repoReport.parse(body);
-    const change = saved.get(r.taskId)!;
+    const change = saved.get(r.taskId) ?? { state: "none", n: 0, number: null, url: null, commit: null, ready: null, feedback: "" };
+    saved.set(r.taskId, change);
     calls.push(r.state);
     if (r.state === "merging") {
       if (change.state !== "open" && !r.byPerson) throw new TaskyError(409, "bad_state");
@@ -193,7 +202,8 @@ export function world() {
       return reply;
     }
     change.state = r.state;
-    if (r.state === "open") Object.assign(change, { commit: r.commit, ready: r.ready ?? change.ready });
+    if (r.state === "open") Object.assign(change, { n: r.n, number: r.number, url: r.url, commit: r.commit, ready: r.ready ?? change.ready });
+    if (r.state === "reverted") change.feedback = r.feedback ?? "";
     reports.push(r);
     return { answer: "taken" };
   };
