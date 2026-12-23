@@ -272,6 +272,12 @@ const after = (w: World, name: keyof World["github"], act: (answer: never, ...ar
     return answer;
   } };
 };
+/** Until the runner has had time for several whole looks. */
+const looks = async (w: World) => {
+  let calls = 0;
+  w.github = Object.assign(w.github, { workflowRuns: after(w, "workflowRuns", () => calls++).workflowRuns });
+  await until(() => calls > 8);
+};
 const later = () => new Promise((done) => setTimeout(done, 60));
 
 /** Merged by the runner, then followed until the file is gone. */
@@ -700,6 +706,19 @@ describe.skipIf(windows)("the deploy", () => {
     expect(tries).toBe(1);
   });
 
+  it("ends without the comment after 20 tries", async () => {
+    const w = world();
+    w.deploys = ["cancelled late"];
+    let tries = 0;
+    w.github.comment = async () => {
+      tries++;
+      throw new GitHubError(502, true, "GitHub answered 502 to comment");
+    };
+    const { end } = await ship(w);
+    expect(end.state).toBe("stopped");
+    expect(tries).toBe(20);
+  });
+
   it("is taken back while GitHub limits comments, and told once it doesn't", async () => {
     const w = world();
     w.deploys = ["deploy"];
@@ -942,12 +961,6 @@ describe.skipIf(windows)("the revert", () => {
       await until(() => w.runs.some((run) => run.path === CI));
       return r;
     };
-    /** Until the runner has had time for several whole looks. */
-    const looks = async (w: World) => {
-      let calls = 0;
-      w.github = Object.assign(w.github, { workflowRuns: after(w, "workflowRuns", () => calls++).workflowRuns });
-      await until(() => calls > 8);
-    };
     const untouched = (w: World) => {
       expect(w.asked).toEqual([]);
       expect(show("main:a.txt")).toBe("one\nTWO");
@@ -1108,6 +1121,19 @@ describe.skipIf(windows)("the revert", () => {
       expect(w.asked).toEqual([]);
     });
 
+    it("decides also when the change was live before", async () => {
+      const w = world();
+      const s = change(w);
+      const r = runner(w);
+      await r.ships.begin(s);
+      w.merge(w.pulls[0]);
+      w.deploy(push("main", back), "ok");
+      r.ships.handOver(s);
+      r.go();
+      await until(() => !existsSync(file()));
+      expect(ends(w)).toMatchObject([{ state: "stopped", reason: expect.stringContaining("took it back") }]);
+    });
+
     it("isn't the last word while a newer one that brings it again is being deployed", async () => {
       const w = world();
       w.deploys = ["deploy"];
@@ -1195,6 +1221,21 @@ describe.skipIf(windows)("the revert", () => {
       expect(ends(w)).toMatchObject([{ state: "reverted" }]);
     });
 
+    it.each(["production", "${{ inputs.environment || 'test' }}"])("isn't run again when it ended before its job began: Deploy (%s)", async (to) => {
+      const w = world();
+      w.deploys = ["deploy"];
+      const s = change(w);
+      const r = runner(w);
+      await r.ships.begin(s);
+      w.merge(w.pulls[0]);
+      w.dispatch("ci", to);
+      r.ships.handOver(s);
+      r.go();
+      await until(() => !existsSync(file()));
+      expect(ends(w)).toMatchObject([{ state: "reverted" }]);
+      expect(w.acts).toEqual(["comment", "create", "merge"]);
+    });
+
     it("that failed waits for an older one that a person runs again", async () => {
       const w = world();
       w.deploys = ["waiting"];
@@ -1206,7 +1247,7 @@ describe.skipIf(windows)("the revert", () => {
       r.ships.handOver(s);
       r.go();
       await until(() => w.reports.length);
-      await later();
+      await looks(w);
       expect(w.acts).toEqual([]);
       w.end(own, "ok");
       await until(() => !existsSync(file()));
