@@ -11,6 +11,7 @@ await start(loadConfig(env), {
   stop: stopOnSignals(process, process.exit, log),
   log,
   slice,
+  readLogin: async () => ({ ok: true, endsAt: null }),
   deps: {
     scope: (job) => `tasky-test-${job.id}-${job.attempt}`,
     launch: (o, ...rest) =>

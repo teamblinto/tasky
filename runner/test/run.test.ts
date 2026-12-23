@@ -321,6 +321,38 @@ describe("a run that Claude ends", () => {
     expect(JSON.stringify([r.body, r.events()])).not.toContain("/home/x");
   });
 
+  it("tells the meter the usage, and of a refused login", async () => {
+    const meter = { event: vi.fn(), read: vi.fn(async () => {}), refused: vi.fn() };
+    const t = await setup({ deps: { meter } });
+    await t.run([["limit", { status: "allowed", rateLimitType: "five_hour", utilization: 0.5 }], ["sleep", 100], ["done"]]);
+    expect(meter.event).toHaveBeenCalledWith(expect.objectContaining({ rateLimitType: "five_hour", utilization: 0.5 }));
+    // At the start and at the end.
+    expect(meter.read).toHaveBeenCalledTimes(2);
+    expect(meter.refused).not.toHaveBeenCalled();
+    await t.run([["refused", "authentication_failed"], ["result", { is_error: true, api_error_status: 401 }]]);
+    expect(meter.refused).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not let the last reading of the usage hold up a stop", async () => {
+    let stop = () => {};
+    let reads = 0;
+    // The second one, at the end, never answers, and the runner is stopped while it waits.
+    const read = () => (++reads < 2 ? Promise.resolve() : new Promise<void>(() => stop()));
+    const t = await setup({ deps: { meter: { event: () => {}, read, refused: () => {} } } });
+    const r = t.start([["say", "Working"], ["sleep", 100], ["done"]]);
+    stop = () => r.stop.abort();
+    await r.done;
+    expect(reads).toBe(2);
+    expect(r.finishes()[0].body.outcome).toBe("completed");
+  });
+
+  it("reads the usage again while a run goes on", async () => {
+    const meter = { event: () => {}, read: vi.fn(async () => {}), refused: () => {} };
+    const t = await setup({ deps: { meter }, times: { usage: 50 } });
+    await t.run([["say", "Working"], ["sleep", 400], ["done"]]);
+    expect(meter.read.mock.calls.length).toBeGreaterThan(3);
+  });
+
   it("waits for a usage limit, and names its end in no text", async () => {
     const resetsAt = Math.round(Date.now() / 1000) + 3600;
     const t = await setup();
