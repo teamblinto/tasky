@@ -4,9 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { RUN_STATES, type UsageReport } from "../../lib/runner.ts";
 import { applyTemplate, BUILTIN_TEMPLATES } from "../../lib/statusEditor.ts";
 import { DEFAULT_STATUSES, normalizeStatusList } from "../../lib/tasks.ts";
-import { ACTIVE_STATES, addUsage, defaultStages, nextStage, WORKFLOW_SCHEMAS, type StageMode, type WorkflowStage } from "../../lib/workflow.ts";
+import { ACTIVE_STATES, addUsage, defaultStages, nextStage, repoName, WORKFLOW_SCHEMAS, type StageMode, type WorkflowStage } from "../../lib/workflow.ts";
 import type { Snapshot } from "@/server/snapshot";
-import { StageLine } from "@/ui/places/StageSettings";
+import { ProjectSettings, StageLine } from "@/ui/places/StageSettings";
 import { loadWorkflow, openStatusEditor, sedDirty, statusEditorValues } from "@/ui/places/statusEditorValues";
 import type { UiState } from "@/ui/shell/viewModel";
 import { DEFAULT_TASK_UI, LIST_FILTERS } from "@/lib/selectors/tasks";
@@ -126,7 +126,20 @@ describe("workflow.save", () => {
     expect(staged({ limits: { other: 1 } })).toBe(false);
   });
 
-  it("takes the default workflow, and refuses shell, a repository, unknown models and keys", () => {
+  it("takes a GitHub address only, and a shell or a repository step only with one", () => {
+    const b = body();
+    const repo = (repoUrl: string | null, over: object = {}) => ok({ ...b, project: { ...b.project, repoUrl, ...over } });
+    expect(["https://github.com/acme/site", "https://github.com/Acme-1/a.b_c-d"].map((x) => repo(x, { shell: true }))).toEqual([true, true]);
+    const bad = ["http://github.com/a/b", "https://github.com/a", "https://github.com/a/b/", "https://github.com/a/b.git", "https://github.com/a/..", "https://github.com/a/b?x=1", "https://github.com.evil.com/a/b", "https://u@github.com/a/b", `https://github.com/a/${"b".repeat(200)}`];
+    expect(bad.map((x) => repo(x))).toEqual(bad.map(() => false));
+    expect(repoName("https://github.com/Acme/Site")).toBe("acme/site");
+    const step = { ...b.stages[2], repoStep: "code" };
+    expect(ok({ ...b, stages: [step] })).toBe(false);
+    expect(ok({ ...b, project: { ...b.project, repoUrl: "https://github.com/a/b" }, stages: [step] })).toBe(true);
+    expect(ok({ ...b, project: { ...b.project, repoUrl: "https://github.com/a/b" }, stages: [{ ...step, repoStep: "ship" }] })).toBe(false);
+  });
+
+  it("takes the default workflow, and refuses a shell without a repository, unknown models and keys", () => {
     const b = body();
     expect(ok(b)).toBe(true);
     expect(ok({ ...b, project: { ...b.project, shell: true } })).toBe(false);
@@ -168,7 +181,10 @@ describe("status editor: workflow", () => {
         sent.push({ url, body: JSON.parse(init.body) });
         return Response.json({ result: {} });
       }
-      return Response.json({ workflow: saved[url.split("/").at(-2)!] ?? null });
+      const found = saved[url.split("/").at(-2)!] as { guest?: boolean } | undefined;
+      if (!found) return Response.json({ workflow: null });
+      const { guest, ...workflow } = found;
+      return Response.json({ workflow, guest });
     });
     const v = () => {
       const vals = statusEditorValues(snapshot, ui, act);
@@ -256,9 +272,75 @@ describe("status editor: workflow", () => {
     }
   });
 
+  const repoUrl = "https://github.com/acme/site";
+  const withRepo = { enabled: true, project: { ...project, shell: true, repoUrl }, stages: [stage("progress", { mode: "ai", repoStep: "code", approveAfter: true }), stage("review", { mode: "ai", repoStep: "review" })] };
+
+  it("saves the repository, the shell and the steps, and none of them without a repository", async () => {
+    const e = editor({ own: [...DEFAULT_STATUSES], saved: { a: withRepo } });
+    await e.open();
+    expect(sedDirty(e.ui().sed)).toBe(false);
+    await e.v().save();
+    const sent = () => e.sent.at(-1)!.body as { project: object; stages: { statusId: string; repoStep: string | null }[] };
+    expect(sent().project).toMatchObject({ shell: true, repoUrl });
+    expect(sent().stages.map((s) => s.repoStep)).toEqual([null, "code", "review", null, null]);
+    expect(WORKFLOW_SCHEMAS["workflow.save"].safeParse(sent()).success).toBe(true);
+    await e.open();
+    e.v().wf!.setProject({ repoUrl: "" });
+    await e.v().save();
+    expect(sent().project).toMatchObject({ shell: false, repoUrl: null });
+    expect(sent().stages.map((s) => s.repoStep)).toEqual([null, null, null, null, null]);
+    expect(WORKFLOW_SCHEMAS["workflow.save"].safeParse(sent()).success).toBe(true);
+  });
+
+  it("says what is wrong with an address before it sends anything", async () => {
+    const e = editor({ own: [...DEFAULT_STATUSES], saved: { a: withRepo } });
+    await e.open();
+    e.v().wf!.setProject({ repoUrl: "github.com/acme/site" });
+    expect(await e.v().save()).toBe(false);
+    expect(e.v().wf!.error).toContain("https://github.com/owner/name");
+    expect(e.sent).toEqual([]);
+  });
+
+  it("copying another workflow keeps this project's repository and shell", async () => {
+    const e = editor({ own: [...DEFAULT_STATUSES], saved: { a: withRepo, b: { enabled: true, project, stages: [] } } });
+    await e.open();
+    await e.v().wf!.sources[0].pick();
+    expect(e.v().wf!.project).toMatchObject({ shell: true, repoUrl, instruction: "Be brief" });
+  });
+
+  it("shows why the queue is stopped and resumes it, and says when a guest is in the way", async () => {
+    const e = editor({ own: [...DEFAULT_STATUSES], saved: { a: { ...withRepo, repoStopped: "A deploy failed", guest: true } } });
+    await e.open();
+    expect(e.v().wf!).toMatchObject({ stopped: "A deploy failed", guest: true });
+    expect(renderToStaticMarkup(createElement(ProjectSettings, { wf: e.v().wf! }))).toContain("A guest can open this project");
+    await e.v().wf!.resume();
+    expect(e.sent[0]).toEqual({ url: "/api/w/w/m/workflow.resume", body: { projectId: "a" } });
+    expect(e.v().wf!.stopped).toBeNull();
+    expect(sedDirty(e.ui().sed)).toBe(false);
+  });
+
+  it("says what open web with a shell means", async () => {
+    const e = editor({ own: [...DEFAULT_STATUSES], saved: { a: withRepo } });
+    await e.open();
+    const html = () => renderToStaticMarkup(createElement(ProjectSettings, { wf: e.v().wf! }));
+    expect(html()).toContain("commands can reach only the package registry");
+    e.v().wf!.setProject({ shell: false });
+    expect(html()).not.toContain("commands can reach only the package registry");
+  });
+
+  it("warns where a stage of a repository still has approval after, without opening it", async () => {
+    const e = editor({ own: [...DEFAULT_STATUSES], saved: { a: withRepo } });
+    await e.open();
+    const line = (name: string) => renderToStaticMarkup(createElement(StageLine, { name, aiOff: false, stage: row(e.v(), name).stage! }));
+    expect(line("In Progress")).toContain("Turn off approval after");
+    expect(line("In Review")).not.toContain("Turn off approval after");
+    e.v().wf!.setProject({ repoUrl: null });
+    expect(line("In Progress")).not.toContain("Turn off approval after");
+  });
+
   it("without a runner, a stage can't be set to AI, and says why", () => {
     const stageLine = (aiOff: boolean) =>
-      renderToStaticMarkup(createElement(StageLine, { name: "Plan", aiOff, stage: { value: stage("progress") as WorkflowStage, canOpen: true, open: true, toggle: () => {}, set: () => {} } }));
+      renderToStaticMarkup(createElement(StageLine, { name: "Plan", aiOff, stage: { value: stage("progress") as WorkflowStage, repo: false, canOpen: true, open: true, toggle: () => {}, set: () => {} } }));
     expect(stageLine(true)).toMatch(/<option value="ai" disabled="">AI<\/option>/);
     expect(stageLine(true)).toContain("Available once the AI runner is connected");
     expect(stageLine(false)).toContain('<option value="ai">AI</option>');

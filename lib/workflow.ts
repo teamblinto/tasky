@@ -3,7 +3,7 @@
 // status template. Pure; docs/ai-workflow-implementation-plan.md.
 import { z } from "zod";
 import { ID_PATTERN } from "./ids.ts";
-import { RUN_STATES, type RiskReason, type RunEvent, type RunState, type TaskChange, type UsageReport, type UsageWindow } from "./runner.ts";
+import { REPO_STEPS, RUN_STATES, type RepoStep, type RiskReason, type RunEvent, type RunState, type TaskChange, type UsageReport, type UsageWindow } from "./runner.ts";
 import { statusSchema } from "./taskMutations.ts";
 import type { Status } from "./tasks.ts";
 
@@ -14,9 +14,15 @@ export const MODELS = ["opus", "sonnet", "haiku"] as const;
 export const DEFAULT_MODEL = "sonnet";
 export type StageLimits = { turns?: number; minutes?: number; usd?: number };
 export const DEFAULT_LIMITS = { turns: 60, minutes: 30, usd: 5 };
-export type WorkflowStage = { statusId: string; mode: StageMode; instruction: string; approveBefore: boolean; approveAfter: boolean; model: string | null; limits: StageLimits };
+export type WorkflowStage = { statusId: string; mode: StageMode; instruction: string; approveBefore: boolean; approveAfter: boolean; model: string | null; limits: StageLimits; repoStep?: RepoStep | null };
 export type WorkflowProject = { instruction: string; model: string | null; dailyRunLimit: number; shell: boolean; network: "restricted" | "open"; repoUrl: string | null };
-export type Workflow = { enabled: boolean; project: WorkflowProject; stages: WorkflowStage[] };
+/** `repoStopped`: why the repository's queue is stopped, until a Resume. */
+export type Workflow = { enabled: boolean; project: WorkflowProject; stages: WorkflowStage[]; repoStopped?: string };
+
+/** Only this form. No `.git` and no `.` or `..` as a name. */
+export const REPO_URL = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/(?!\.{1,2}$)(?![\w.-]*\.git$)[\w.-]+$/i;
+/** "owner/name" in lower case, as a runner's `repos` are compared with it. */
+export const repoName = (url: string) => url.slice("https://github.com/".length).toLowerCase();
 
 /** `tasks.repo`. `at` and `runId`: the last report and its run. */
 export type TaskRepo = TaskChange & { at: string; runId: string; reasons: RiskReason[]; rounds: { review: number; failed: number } };
@@ -86,10 +92,9 @@ export const WORKFLOW_SCHEMAS = {
           instruction,
           model,
           dailyRunLimit: z.number().int().min(1).max(500),
-          // No shell and no repository yet (Phase 3).
-          shell: z.literal(false),
+          shell: z.boolean(),
           network: z.enum(["restricted", "open"]),
-          repoUrl: z.literal(null),
+          repoUrl: z.string().max(200).regex(REPO_URL).nullable(),
         })
         .strict(),
       stages: z
@@ -106,13 +111,18 @@ export const WORKFLOW_SCHEMAS = {
                 .object({ turns: z.number().int().min(1).max(500), minutes: z.number().int().min(1).max(240), usd: z.number().min(0.1).max(100) })
                 .partial()
                 .strict(),
+              repoStep: z.enum(REPO_STEPS).nullable().optional(),
             })
             .strict(),
         )
         .max(50),
     })
-    .strict(),
-  /** 409 `active`, `not_ai_stage` or `runner_off`. */
+    .strict()
+    // Both need a repository.
+    .refine((x) => !!x.project.repoUrl || (!x.project.shell && !x.stages.some((s) => s.repoStep))),
+  /** Lets a stopped repository queue go on. */
+  "workflow.resume": z.object({ projectId: z.string().min(1).max(64) }).strict(),
+  /** 409 `active`, `not_ai_stage`, `runner_off` or `guest_access`. */
   "run.start": z.object({ taskId: id }).strict(),
   /** 409 `not_active`. */
   "run.cancel": z.object({ runId: id }).strict(),

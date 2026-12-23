@@ -52,6 +52,8 @@ const REFUSED: Record<string, string> = {
   already_decided: "Someone else already decided",
   too_many_rounds: "No rounds of changes are left",
   runner_off: "The AI runner is offline",
+  guest_access: "A guest can open this project, so Claude can't work here",
+  forbidden: "Only the owner or a manager can do that",
 };
 
 export function RunPanel({ v }: { v: RunPanelVals }) {

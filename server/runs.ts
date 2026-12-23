@@ -15,13 +15,13 @@
 // login is a transaction of its own that holds nothing else: it takes only the
 // workspace, through the notification's foreign key.
 import { randomBytes } from "node:crypto";
-import { and, asc, desc, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, lte, max, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, lte, max, ne, notExists, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { createId, isValidId } from "../lib/ids.ts";
 import { isRichTextEmpty, markdownToHtml, richTextToPlain } from "../lib/richText.ts";
-import type { ClaimBody, ClaimReply, EventsBody, EventsReply, FinishBody, FinishReply, RunConfig, RunEvent, RunJob, RunState, TaskForRun, UsageWindow } from "../lib/runner.ts";
+import type { ClaimBody, ClaimReply, EventsBody, EventsReply, FinishBody, FinishReply, RepoStep, RunConfig, RunEvent, RunJob, RunState, TaskForRun, UsageWindow } from "../lib/runner.ts";
 import { formatDate } from "../lib/dateFormat.ts";
 import { personalOf } from "../lib/settings.ts";
 import { AI_NAME } from "../lib/taskDetail.ts";
@@ -35,7 +35,7 @@ import { notifyRunner, readRequestNotes } from "./notify.ts";
 import { canRun, HttpError, loadAccessData, type MemberCtx, type RunAction } from "./policy.ts";
 import { requireRunner } from "./runnerAuth.ts";
 import { runnerConfigured } from "./runnerConfig.ts";
-import { aiStage, askPerson, cancelRuns, holdWorkflow, holdWorkspace, runsAfterStatus, stageName, starterMayContinue } from "./runState.ts";
+import { aiStage, askPerson, cancelRuns, holdWorkflow, holdWorkspace, isManager, mergingIn, openToGuest, runsAfterStatus, stageName, starterMayContinue } from "./runState.ts";
 import { runText } from "./runText.ts";
 import { TASK_COLUMNS } from "./snapshot.ts";
 import { actorOf, dayStart, loadWorld, lockTasks, todayIn, writeTaskChange, type World } from "./tasks.ts";
@@ -174,16 +174,16 @@ export async function claimRun(body: ClaimBody, now = new Date()): Promise<Claim
   // Before a run is taken: nothing is held while this waits.
   await tellAboutLogin(body.login, now);
   return {
-    run: body.want > 0 && status.state === "ok" ? await nextRun(now) : null,
+    run: body.want > 0 && status.state === "ok" ? await nextRun(now, (body.repos ?? []).map((x) => x.toLowerCase())) : null,
     pausedUntil: status.pausedUntil?.toISOString() ?? null,
     // After the claim, so the claimed task's folder stays.
     remove: body.folders?.length ? await unusedFolders(body.folders, now) : [],
   };
 }
 
-async function nextRun(now: Date): Promise<RunJob | null> {
+async function nextRun(now: Date, repos: string[]): Promise<RunJob | null> {
   for (;;) {
-    const took = await getDb().transaction((tx) => takeRun(tx, now));
+    const took = await getDb().transaction((tx) => takeRun(tx, now, repos));
     if (!took) return null;
     // Emits: task upd and run upd, for the claimed run and for each one the daily limit holds back.
     runChanged(took.workspaceId, took);
@@ -191,9 +191,40 @@ async function nextRun(now: Date): Promise<RunJob | null> {
   }
 }
 
+/** The projects with a repository and a waiting run that a guest can open. */
+async function closedToRuns(tx: Tx): Promise<string[]> {
+  const rows = await tx
+    .selectDistinct({ projectId: r.projectId, workspaceId: r.workspaceId })
+    .from(r)
+    .innerJoin(p, and(eq(p.projectId, r.projectId), isNotNull(p.repoUrl)))
+    .where(eq(r.state, "queued"));
+  const closed: string[] = [];
+  for (const { projectId, workspaceId } of rows) {
+    const w = await loadWorld(tx, { workspaceId });
+    if (openToGuest(w.roles, w.data, projectId)) closed.push(projectId);
+  }
+  return closed;
+}
+
 /** Takes the next due run: claims it, or puts it off when its project is at its daily limit (`job` null). Null when none is due. */
-async function takeRun(tx: Tx, now: Date): Promise<{ runId: string; workspaceId: string; projectId: string; taskId: string; job: RunJob | null } | null> {
+async function takeRun(tx: Tx, now: Date, repos: string[]): Promise<{ runId: string; workspaceId: string; projectId: string; taskId: string; job: RunJob | null } | null> {
   const at = sql`${now.toISOString()}::timestamptz`;
+  // One claim for a repository at a time, so two review runs are never handed out together. Only claims take this, and before anything else.
+  if (repos.length) await tx.execute(sql`select pg_advisory_xact_lock(hashtext('repo-claim'))`);
+  // A runner that lists no repository (an older one too) gets no repository run.
+  const listed = and(
+    inArray(sql`lower(substr(p.repo_url, 20))`, repos),
+    sql`p.repo_stopped is null`,
+    repos.length ? notInArray(sql`r.project_id`, await closedToRuns(tx)) : undefined,
+    or(
+      sql`g.repo_step is distinct from 'review'`,
+      and(
+        sql`not exists (select 1 from ai_runs o join workflow_stages og on og.project_id = o.project_id and og.status_id = o.status_id and og.repo_step = 'review'
+          where o.project_id = r.project_id and o.state = 'running' and o.id <> r.id)`,
+        notExists(tx.select({ id: t.id }).from(t).where(mergingIn(sql`p.repo_url`))),
+      ),
+    ),
+  );
   // The workflow is held too: the settings read below stay as they are, and a
   // save that raises the limit doesn't miss a run that is just being put off.
   const { rows } = await tx.execute<{ id: string }>(sql`
@@ -204,6 +235,8 @@ async function takeRun(tx: Tx, now: Date): Promise<{ runId: string; workspaceId:
       join workflow_stages g on g.project_id = r.project_id and g.status_id = r.status_id and g.mode = 'ai'
     where r.state = 'queued' and r.next_at <= ${at}
       and not exists (select 1 from ai_runs o where o.task_id = r.task_id and o.id <> r.id and o.lease_until > ${at})
+      and t.repo->>'state' is distinct from 'merging'
+      and (p.repo_url is null or ${listed})
     order by array_position(array['Urgent','High','Medium','Normal','Low'], t.priority) nulls last, r.created_at
     limit 1 for no key update of r skip locked for key share of p skip locked`);
   if (!rows.length) return null;
@@ -238,7 +271,7 @@ async function takeRun(tx: Tx, now: Date): Promise<{ runId: string; workspaceId:
   const saved = run.config as RunConfig | null;
   // A run keeps what it started with, but a permission tightened since then holds for it too.
   const config: RunConfig = saved
-    ? { ...saved, ...(workflow.network === "restricted" && { network: "restricted" as const }) }
+    ? { ...saved, ...(workflow.network === "restricted" && { network: "restricted" as const }), ...(!workflow.shell && { shell: false }) }
     : {
         stage: { id: run.statusId, name: stageName(statuses, run.statusId) },
         projectInstruction: workflow.instruction,
@@ -247,7 +280,8 @@ async function takeRun(tx: Tx, now: Date): Promise<{ runId: string; workspaceId:
         limits: { ...DEFAULT_LIMITS, ...(stage.limits as Partial<RunConfig["limits"]>) },
         approveAfter: stage.approveAfter,
         network: workflow.network as RunConfig["network"],
-        shell: false,
+        shell: !!workflow.repoUrl && workflow.shell,
+        ...(workflow.repoUrl && { repo: { url: workflow.repoUrl, step: stage.repoStep as RepoStep | null } }),
       };
   const lease = randomBytes(32).toString("base64url");
   const attempt = run.attempt + 1;
@@ -312,7 +346,8 @@ async function unheard(tx: Tx, run: typeof r.$inferSelect): Promise<typeof q.$in
       )}`,
     })
     .from(q)
-    .where(and(eq(q.runId, run.id), isNotNull(q.decidedAt)))
+    // A start's approval says nothing to Claude, and may come after what a retry took along.
+    .where(and(eq(q.runId, run.id), isNotNull(q.decidedAt), ne(q.kind, "start")))
     .orderBy(desc(q.decidedAt))
     .limit(1);
   return last && !last.heard && ["changes", "answered"].includes(last.request.state) ? last.request : null;
@@ -424,9 +459,18 @@ export function filesOfTask({ workspaceId, taskId }: Pick<HeldRun, "workspaceId"
   const live = and(eq(c.taskId, taskId), isNull(c.deletedAt));
   const comments = db.select({ id: c.id }).from(c).where(live);
   const url = sql`'/api/files/' || ${f.id}`;
+  const m = schema.memberships;
+  // In a project with a repository, nothing a guest attached.
+  const byGuest = db
+    .select({ id: t.id })
+    .from(t)
+    .innerJoin(p, and(eq(p.projectId, t.projectId), isNotNull(p.repoUrl)))
+    .innerJoin(m, and(eq(m.workspaceId, t.workspaceId), eq(m.userId, f.uploadedBy), eq(m.role, "guest")))
+    .where(eq(t.id, taskId));
   return and(
     eq(f.workspaceId, workspaceId),
     isNull(f.deletedAt),
+    notExists(byGuest),
     or(and(inArray(f.ownerType, ["task", "taskdesc"]), eq(f.ownerId, taskId)), and(eq(f.ownerType, "comment"), inArray(f.ownerId, comments))),
     or(
       // An attachment. A description's file is a picture in its text, whatever `inline` says.
@@ -456,12 +500,14 @@ export async function loadTaskForRun(runId: string): Promise<TaskForRun> {
       due: t.due,
       links: t.links,
       repo: t.repo,
+      repoUrl: p.repoUrl,
       project: schema.projects.name,
       statuses: schema.projects.statuses,
     })
     .from(r)
     .innerJoin(t, eq(t.id, r.taskId))
     .innerJoin(schema.projects, eq(schema.projects.id, t.projectId))
+    .leftJoin(p, eq(p.projectId, t.projectId))
     .where(eq(r.id, runId));
   const c = schema.comments;
   const m = schema.memberships;
@@ -470,7 +516,8 @@ export async function loadTaskForRun(runId: string): Promise<TaskForRun> {
     .from(c)
     .leftJoin(schema.user, eq(schema.user.id, c.authorId))
     .leftJoin(m, and(eq(m.workspaceId, c.workspaceId), eq(m.userId, c.authorId)))
-    .where(and(eq(c.taskId, task.taskId), isNull(c.deletedAt)))
+    // In a project with a repository, nothing a guest wrote (Claude's own comments have no author).
+    .where(and(eq(c.taskId, task.taskId), isNull(c.deletedAt), task.repoUrl ? or(isNull(m.role), ne(m.role, "guest")) : undefined))
     .orderBy(desc(c.createdAt), desc(c.seq))
     .limit(MAX_COMMENTS);
   const author = (x: (typeof comments)[number]) => {
@@ -956,9 +1003,14 @@ const runStart = defineMutation({
   scope: "workspace",
   schema: WORKFLOW_SCHEMAS["run.start"],
   run: ({ ctx, input, tx, emit }): Promise<RunResult> =>
-    onTask(tx, ctx, emit, "start", eq(t.id, input.taskId), async ({ tx, emit, task }) => {
+    onTask(tx, ctx, emit, "start", eq(t.id, input.taskId), async ({ tx, emit, w, task }) => {
       if (!runnerConfigured()) throw new HttpError(409, "runner_off");
-      if (task.parent || !(await aiStage(tx, task.projectId, task.status))) throw new HttpError(409, "not_ai_stage");
+      const stage = task.parent ? undefined : await aiStage(tx, task.projectId, task.status);
+      if (!stage) throw new HttpError(409, "not_ai_stage");
+      const repo = !!stage.repoUrl;
+      if (repo && openToGuest(w.roles, w.data, task.projectId)) throw new HttpError(409, "guest_access");
+      // In a project with a repository anyone else's start waits for a manager or the owner.
+      const state = repo && !isManager(ctx.role) ? "awaiting_start" : "queued";
       const old = await retried(tx, { taskId: task.id, projectId: task.projectId, statusId: task.status });
       const id = createId();
       const made = await tx
@@ -969,7 +1021,7 @@ const runStart = defineMutation({
           projectId: task.projectId,
           taskId: task.id,
           statusId: task.status,
-          state: "queued",
+          state,
           startedBy: ctx.userId,
           // Not when this began: a run that ended while it waited for the task is older.
           createdAt: sql`clock_timestamp()`,
@@ -981,8 +1033,10 @@ const runStart = defineMutation({
       const said = old && (await unheard(tx, old));
       // The first claim checks again: the old runner may still show that Claude had it. The time as Postgres has it, to the microsecond (`unheard`).
       if (said && !isPastProof(said)) await tx.insert(q).values({ ...said, id: createId(), runId: id, decidedAt: sql`(select ${q.decidedAt} from ${q} where ${q.id} = ${said.id})` });
+      if (state === "awaiting_start")
+        await askPerson(tx, emit, w, { run: { id, workspaceId: ctx.workspaceId, startedBy: ctx.userId }, task, kind: "start", stage: stageName(projectStatuses(w.places, task.projectId), task.status), mover: ctx.userId, managers: true });
       emitRun(emit, task, id);
-      return { run: { id, state: "queued" } };
+      return { run: { id, state } };
     }),
 });
 
@@ -1041,6 +1095,12 @@ const runDecide = defineMutation({
       };
       if (decision === "stop") return save("canceled", { finishedAt: now });
       if (kind === "start") {
+        if ((await aiStage(tx, task.projectId, task.status))?.repoUrl) {
+          if (!isManager(ctx.role)) throw new HttpError(403, "forbidden");
+          if (openToGuest(w.roles, w.data, task.projectId)) throw new HttpError(409, "guest_access");
+          // Whoever approves the start stands for the run from then on.
+          return save("queued", { startedBy: ctx.userId });
+        }
         // Someone has to stand for the run: a guest can't, nor who left since.
         const stays = starterMayContinue(w.roles, w.data, { startedBy: run.startedBy, projectId: task.projectId });
         return save("queued", stays ? {} : { startedBy: ctx.userId });
