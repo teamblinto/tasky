@@ -84,8 +84,8 @@ A test stack runs at https://tasky.blinto.co on a single Docker host
   (below), migrate, add
   `CREATOR_EMAILS` to the creator allow-list, start the app and wait for its
   health check, then check `https://<APP_HOST>/healthz`. A run for the same
-  commit with the same settings leaves the running app as it is: only a new
-  image or changed settings restart it. Nothing is seeded;
+  commit with the same settings usually leaves the running app as it is: only a
+  new image or changed settings restart it. Nothing is seeded;
   data lives in the `tasky-test_db` and `tasky-test_files` volumes and
   survives deploys.
 - **Backups:** a `pg_dump` is taken before every migration, into
@@ -162,7 +162,8 @@ test`), then deploy.
 The first time, in this order: finish the runner's server (the "Server
 checklist" in [the plan](ai-workflow-implementation-plan.md#server-checklist),
 [runner/README.md](../runner/README.md#server-setup)), set the secret, deploy,
-start the runner, then turn on a workflow in a project. A runner that was
+check a claim from that server (401 with a wrong token; before the deploy it is
+404), start the runner, then turn on a workflow in a project. A runner that was
 started earlier logs `claim failed` until the deploy.
 
 To change the token without a gap, set both hashes, separated by a comma, and
@@ -173,7 +174,7 @@ If a token leaked, replace the hash with the new one instead of adding it, and
 deploy: the old token works until then. A value that isn't 64 hex characters is
 ignored without an error, so a mistyped hash also leaves AI runs off.
 
-To stop runs for a while, stop the runner (on its server, as `tasky`):
+To stop runs for a while, stop the runner (on its server, as `tasky`: `machinectl shell tasky@`):
 `systemctl --user stop tasky-runner`. Its running runs are paused and go back to
 the queue, and they go on when it starts again. A reboot or `update.sh` starts it
 again; `systemctl --user disable --now tasky-runner` keeps it off over a reboot.
