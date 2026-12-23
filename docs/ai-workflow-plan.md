@@ -486,7 +486,7 @@ Claude Code's documentation says the shell sandbox is not a complete security bo
 | Runner token | Stored as a hash in Tasky, can be rotated, and works only for runs the runner currently holds |
 | System user | `tasky` is not root, has no `sudo` and is not in the `docker` group. The VPS runs nothing else |
 | Processes | Memory, CPU and process limits per run; environment built from a short allowed list |
-| Network | Web and shell access use an allowlist of sites by default. The server's firewall blocks private addresses for the `tasky` user |
+| Network | Web access is open by default; "Restricted" limits it to an allowlist of sites. Shell access uses an allowlist. The server's firewall blocks private addresses for the `tasky` user |
 | Prompt injection | Assume it will happen. A run's tools are limited to its own task, and it can't approve itself |
 | Git | The runner clones, commits and pushes. Git credentials are passed only to those commands and are hidden from Claude's shell |
 | Repository URLs | Checked against an allowlist on the runner |
