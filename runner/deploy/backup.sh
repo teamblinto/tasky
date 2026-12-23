@@ -5,5 +5,7 @@
 set -euo pipefail
 : "${RESTIC_REPOSITORY:?}" "${RESTIC_PASSWORD:?}"
 
-restic backup /home/tasky/projects /home/tasky/.claude --exclude .credentials.json
+# A killed backup leaves its lock behind. This removes stale locks only.
+restic unlock
+restic backup /home/tasky/projects /home/tasky/.claude --exclude '.credentials.json*'
 restic forget --keep-daily 14 --prune

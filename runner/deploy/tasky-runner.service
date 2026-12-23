@@ -15,7 +15,6 @@ RestartSec=5
 KillMode=mixed
 TimeoutStopSec=60
 OOMPolicy=continue
-MemoryLow=512M
 
 [Install]
 WantedBy=default.target

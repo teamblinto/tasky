@@ -6,7 +6,7 @@ It claims runs and carries them out, but it is not ready for a real server yet. 
 
 - It always reports the login as fine and no usage, so Tasky neither warns before the login ends nor waits when the usage limit is near.
 - Runs can't be opened in the Claude app (Remote Control).
-- There is no service file, firewall or setup for the server, and no complete trial there.
+- It has had no complete trial on a server.
 
 ## Requirements
 
@@ -108,7 +108,9 @@ The tests that need systemd are left out where `systemd-run --user` doesn't work
 
 ## Server setup
 
-For a new server with Ubuntu 24.04, about 4 vCPU, 8 GB of memory and 100 GB of disk, used for nothing else. Words in `<...>` are yours to fill in. The files are in `deploy/`.
+For a new server with Ubuntu 24.04, about 4 vCPU, 8 GB of memory and 100 GB of disk, used for nothing else. Words in `<...>` are yours to fill in. The files are in `deploy/`. You also need admin rights on the repository (a deploy key, and Tasky's secrets).
+
+`<commit>` is the commit your Tasky runs: the one of the last successful Deploy run on GitHub. The runner and Tasky share types, so keep them on the same one.
 
 ### 1. SSH and packages (as root)
 
@@ -127,6 +129,7 @@ npm install -g pnpm@10.34.9
 adduser --disabled-password --gecos "" tasky     # no sudo group, no docker group
 loginctl enable-linger tasky
 id tasky                                          # only its own group, and "users"
+sed -i '/^tasky:/d' /etc/subuid /etc/subgid        # no other user ids, which the firewall would not know
 git clone <repository URL> /root/tasky-src        # root's own copy of the files below
 git -C /root/tasky-src checkout <commit>
 ```
@@ -164,13 +167,13 @@ It drops everything that comes in but SSH (port 22) and what the network itself 
 /root/tasky-src/runner/deploy/firewall.sh keep
 ```
 
-Without `keep`, the rules are removed after 3 minutes, so a mistake can't lock you out. On a server that had these rules already, `systemctl reload nftables` then brings the old ones back. To remove them by hand: `nft delete table inet tasky` and `systemctl disable nftables`.
+Without `keep`, the rules of before come back after 3 minutes (none on a new server), so a mistake can't lock you out. To remove them by hand: `nft delete table inet tasky` and `systemctl disable nftables`.
 
 `nft list table inet tasky` counts what was refused. If a run fails only with the firewall on, and the counter of the `fib daddr type local` line goes up, something needs this server's own addresses: find out what before you loosen that line.
 
 ### 4. The runner
 
-Make a key, add its public half to the repository as a **read-only** deploy key, then clone:
+Make a key and add its public half to the repository on GitHub: Settings, Deploy keys, Add deploy key, with "Allow write access" left off. Then clone:
 
 ```sh
 machinectl shell tasky@
@@ -214,7 +217,9 @@ To sign in again, when the login has ended, run the same `auth login`. Runs that
 
 ### 6. Turn it on
 
-Set the hash as `RUNNER_TOKEN_HASH` in Tasky and deploy (`docs/deploy.md`, "AI runner"). The runner's log then says `claim works again`.
+Set the hash as `RUNNER_TOKEN_HASH` in Tasky and deploy (`docs/deploy.md`, "AI runner"); on a rebuilt server it replaces the old one. The runner's log then says `claim works again`.
+
+To see that a run works, make a test project from the "Workflow" template and move a task into a stage that the AI does. The task shows the run, and it ends with a result.
 
 ## Daily work on the server
 
@@ -240,7 +245,7 @@ The service starts again after 5 seconds. After 5 starts within 5 minutes system
 
 ## Backups
 
-Every night at 03:00 root copies `/home/tasky/projects` and `/home/tasky/.claude`, without the Claude login, to an S3 bucket with restic, and keeps 14 daily copies. Without a bucket, leave this out: everything else works.
+Every night at 03:00 (the server's time) root copies `/home/tasky/projects` and `/home/tasky/.claude`, without the Claude login, to an S3 bucket with restic, and keeps 14 daily copies. Without a bucket, leave this out: everything else works.
 
 ### Turn them on (as root)
 
@@ -284,4 +289,10 @@ restic restore latest --target /root/restore      # or a snapshot's id
 ls /root/restore/home/tasky/projects
 ```
 
-To put it back, stop the runner, copy what you need from `/root/restore/home/tasky/` to the same place in `/home/tasky/` with `cp -a`, run `chown -R tasky:tasky /home/tasky/projects /home/tasky/.claude` and start the runner. On a new server, do the setup above first, and sign in again. Delete `/root/restore` afterwards.
+To put it back, stop the runner and let `tasky` write the files, never root: a link that a run left behind could lead root anywhere.
+
+```sh
+tar -C /root/restore/home/tasky -c projects .claude | runuser -u tasky -- tar -C /home/tasky -x
+```
+
+Then start the runner and delete `/root/restore`. On a new server, do the setup above first, and sign in again.

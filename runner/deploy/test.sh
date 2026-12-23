@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Checks the server files. For CI: a throwaway Ubuntu with sudo, never a server.
-# It adds the user tasky, and loads the firewall in a network namespace of its own.
+# It adds the user tasky, writes /etc/nftables.conf, and loads the firewall in
+# network namespaces of its own.
 set -euo pipefail
+[ "${CI:-}" = true ] || { echo "test.sh changes the machine it runs on: for CI only" >&2; exit 1; }
 cd "$(dirname "$0")"
 
 shellcheck ./*.sh
@@ -21,32 +23,126 @@ verify() {
 verify --user verify --recursive-errors=no ./tasky-runner.service ./tasky-runs.slice
 verify verify --recursive-errors=no ./tasky-backup.service ./tasky-backup.timer
 
+sudo apparmor_parser -Q -K apparmor-bwrap
 sudo nft -c -f nftables.conf
 
 ns=tasky-test
+peer=tasky-test-peer
+tmp=$(mktemp -d)
 in_ns() { sudo ip netns exec "$ns" "$@"; }
+cleanup() {
+	sudo ip netns pids "$ns" | xargs -r sudo kill
+	sudo ip netns del "$ns"
+	sudo ip netns del "$peer"
+	rm -rf "$tmp"
+}
 sudo ip netns add "$ns"
-trap 'sudo ip netns pids "$ns" | xargs -r sudo kill; sudo ip netns del "$ns"' EXIT
+sudo ip netns add "$peer"
+trap cleanup EXIT
+
+# firewall.sh, with stand-ins for what would reach outside the namespace. The
+# stand-in for systemd-run only notes the undo, and 'undo' below runs it.
+mkdir "$tmp/bin" "$tmp/other"
+cat >"$tmp/bin/systemd-run" <<STUB
+#!/bin/sh
+[ ! -e $tmp/undo ] || exit 1
+while case \$1 in --*) true ;; *) false ;; esac; do shift; done
+echo "\$@" >$tmp/undo
+STUB
+cat >"$tmp/bin/systemctl" <<STUB
+#!/bin/sh
+case \$1 in
+is-active) [ -e $tmp/undo ] ;;
+stop) rm -f $tmp/undo ;;
+esac
+STUB
+printf '#!/bin/sh\necho port 22\n' >"$tmp/bin/sshd"
+chmod +x "$tmp"/bin/*
+firewall() { in_ns env "PATH=$tmp/bin:$PATH" "$@"; }
+undo() {
+	local command
+	read -ra command <"$tmp/undo"
+	in_ns "${command[@]}"
+	rm -f "$tmp/undo"
+}
+loaded() { in_ns nft -s list ruleset; }
+fail() { echo "$1"; exit 1; }
+
+# A first 'apply' that is not kept leaves no rules.
+firewall ./firewall.sh apply
+grep -q 'dport 22' <<<"$(loaded)" || fail "apply loaded nothing"
+undo
+[ -z "$(loaded)" ] || fail "the undo left rules"
+
+# Kept, then changed rules that are not kept: the kept ones come back.
+firewall ./firewall.sh apply
+firewall ./firewall.sh keep
+cmp nftables.conf /etc/nftables.conf || fail "keep did not save the rules"
+kept=$(loaded)
+cp firewall.sh "$tmp/other/"
+sed 's/tcp dport 22 accept/tcp dport 2222 accept/' nftables.conf >"$tmp/other/nftables.conf"
+firewall "$tmp/other/firewall.sh" apply
+grep -q 'dport 2222' <<<"$(loaded)" || fail "the second apply loaded nothing"
+if firewall ./firewall.sh apply; then fail "apply ran while an undo waited"; fi
+undo
+[ "$(loaded)" = "$kept" ] || fail "the undo did not restore the rules of before"
+if firewall ./firewall.sh keep; then fail "keep worked after the undo"; fi
+
+# What the loaded rules let through.
+ipv6=
+if [ -e /proc/net/if_inet6 ]; then ipv6=1; fi
 in_ns ip link set lo up
 in_ns ip link add d0 type dummy
 in_ns ip addr add 10.0.0.2/24 dev d0
 in_ns ip link set d0 up
 in_ns ip route add default dev d0
-in_ns python3 -m http.server 8000 >/dev/null 2>&1 &
-in_ns curl -sS -o /dev/null --retry 10 --retry-connrefused http://127.0.0.1:8000/
-in_ns nft -f nftables.conf
+sudo ip link add v0 netns "$ns" type veth peer name v1 netns "$peer"
+in_ns ip addr add 10.9.0.1/24 dev v0
+in_ns ip link set v0 up
+sudo ip netns exec "$peer" ip addr add 10.9.0.2/24 dev v1
+sudo ip netns exec "$peer" ip link set v1 up
+if [ "$ipv6" ]; then
+	in_ns ip addr add fd00::2/64 dev d0 nodad
+	in_ns ip -6 route add default dev d0
+fi
+# listen <port> <address>. '::' takes IPv4 too.
+listen() {
+	in_ns python3 -m http.server "$1" --bind "$2" >/dev/null 2>&1 &
+}
+all=0.0.0.0
+if [ "$ipv6" ]; then all=::; fi
+listen 8000 "$all"
+listen 22 0.0.0.0
+listen 53 127.0.0.53
+for url in http://127.0.0.1:8000/ http://127.0.0.1:22/ http://127.0.0.53:53/; do
+	in_ns curl -sS -o /dev/null --noproxy '*' --retry 10 --retry-connrefused "$url"
+done
 
-# expect <curl's exit code> <user> <url>: 7 is refused at once, 28 is let out and never answered.
+# expect <curl's exit code> <namespace> <user> <url>: 7 is refused at once, 28 gets no answer.
 expect() {
 	local code=0
-	in_ns runuser -u "$2" -- curl -s -o /dev/null --max-time 3 "$3" || code=$?
-	[ "$code" = "$1" ] || { echo "$2 -> $3: exit $code, expected $1"; exit 1; }
+	sudo ip netns exec "$2" runuser -u "$3" -- curl -s -o /dev/null --noproxy '*' --max-time 3 "$4" || code=$?
+	[ "$code" = "$1" ] || fail "$2: $3 -> $4: exit $code, expected $1"
 }
-expect 0 root http://127.0.0.1:8000/
-expect 7 tasky http://127.0.0.1:8000/
-expect 7 tasky http://10.0.0.2:8000/
-expect 7 tasky http://10.0.0.1/
-expect 7 tasky http://169.254.169.254/
-expect 28 root http://10.0.0.1/
-expect 28 tasky http://192.0.2.1/
+expect 0 "$ns" root http://127.0.0.1:8000/
+expect 0 "$ns" tasky http://127.0.0.53:53/
+expect 7 "$ns" tasky http://127.0.0.1:8000/
+expect 7 "$ns" tasky http://10.0.0.2:8000/
+expect 7 "$ns" tasky http://10.0.0.1/
+expect 7 "$ns" tasky http://169.254.169.254/
+expect 28 "$ns" root http://10.0.0.1/
+expect 28 "$ns" tasky http://192.0.2.1/
+# From outside: SSH's port only.
+expect 0 "$peer" root http://10.9.0.1:22/
+expect 28 "$peer" root http://10.9.0.1:8000/
+if [ "$ipv6" ]; then
+	expect 0 "$ns" root "http://[::1]:8000/"
+	expect 7 "$ns" tasky "http://[::1]:8000/"
+	expect 7 "$ns" tasky "http://[fd00::2]:8000/"
+	expect 7 "$ns" tasky "http://[fd00::1]/"
+	expect 28 "$ns" root "http://[fd00::1]/"
+	expect 28 "$ns" tasky "http://[2001:db8::1]/"
+else
+	echo "no IPv6 here: its rules were not tried"
+fi
 echo "server files: OK"
