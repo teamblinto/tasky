@@ -46,7 +46,7 @@ export function openStatusEditor(s: Snapshot, place: StatusPlace, { turnOn = fal
   return { place, ...start, kept: null, tplOpen: false, tplDel: "", tplName: null, addG: null, nn: "", nc: "", cp: null, wf, base: baseOf({ ...start, wf }) };
 }
 
-const NEW_PROJECT: Workflow["project"] = { instruction: "", model: null, dailyRunLimit: 20, shell: false, network: "restricted", repoUrl: null };
+const NEW_PROJECT: Workflow["project"] = { instruction: "", model: null, dailyRunLimit: 20, shell: false, network: "open", repoUrl: null };
 
 /** A status's stage as it is shown and saved: manual when it has none, and always for To Do and Complete. */
 function stageOf(stages: Record<string, WorkflowStage>, statusId: string): WorkflowStage {

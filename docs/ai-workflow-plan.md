@@ -161,7 +161,7 @@ Settings per project:
 - Default model
 - Daily run limit
 - Shell access (off by default)
-- Network access: restricted (default) or open web
+- Network access: open web (default) or restricted
 - Repository URL (Phase 3)
 
 Rules:
@@ -486,7 +486,7 @@ Claude Code's documentation says the shell sandbox is not a complete security bo
 | Runner token | Stored as a hash in Tasky, can be rotated, and works only for runs the runner currently holds |
 | System user | `tasky` is not root, has no `sudo` and is not in the `docker` group. The VPS runs nothing else |
 | Processes | Memory, CPU and process limits per run; environment built from a short allowed list |
-| Network | Web and shell access use an allowlist of sites by default. The server's firewall blocks private addresses for the `tasky` user |
+| Network | Web access is open by default; "Restricted" limits it to an allowlist of sites. Shell access uses an allowlist. The server's firewall blocks private addresses for the `tasky` user |
 | Prompt injection | Assume it will happen. A run's tools are limited to its own task, and it can't approve itself |
 | Git | The runner clones, commits and pushes. Git credentials are passed only to those commands and are hidden from Claude's shell |
 | Repository URLs | Checked against an allowlist on the runner |
@@ -674,7 +674,7 @@ Runs use the existing subscription. Phase 0 measures how much of its usage limit
 | A run reads another project's files or the Claude login | Sections 10 and 14; shell off by default; separation tests before Phase 3 |
 | Login expires and runs stop | Warning 7 days before; queued runs wait instead of failing |
 | Allowance too small for the team | Measure in Phase 0; daily limits; priority order |
-| Agent leaks task content through open web access | Off by default; keep it off for sensitive client work |
+| Agent leaks task content through open web access | On by default (the owner's decision); choose "Restricted" for sensitive client work |
 | The SDK changes quickly | Pin the version and test before updating |
 
 **Left out on purpose:** branching workflows, templates that include AI settings, several runners, AI runs on subtasks and token-by-token streaming.
