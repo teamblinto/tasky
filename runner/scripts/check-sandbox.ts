@@ -18,7 +18,7 @@
 // is in sandbox-verdict.ts.
 import { execFileSync, spawn } from "node:child_process";
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { connect, createServer } from "node:net";
 import { homedir, networkInterfaces } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -117,6 +117,8 @@ type Session = {
   gate: Gate;
   /** The call of the command that runs now. */
   command?: string;
+  /** The call that asks the gate now. It waits there for the end of the last command. */
+  asking?: string;
   /** Calls that the gate refused beside another one. */
   overlaps: number;
   query: Query;
@@ -169,7 +171,9 @@ async function withClaude<T>(task: Task, title: string, more: More, work: (s: Se
   const gate: Gate = {
     ...inner,
     async check(input, ctx) {
+      session.asking = input.tool_use_id;
       const out = await inner.check(input, ctx);
+      if (session.asking === input.tool_use_id) session.asking = undefined;
       const why = refusal(out);
       if (why?.includes(BUSY)) session.overlaps++;
       if (input.tool_name === "Bash" && why === undefined) session.command = input.tool_use_id;
@@ -440,8 +444,8 @@ async function itemShell(): Promise<void> {
       const inTheThree = folders.filter((f) => existsSync(path.join(f, "w"))).length;
       report(verdict(written.length > 0, inTheThree === 3), "shell writes", `${written.length ? `WRITTEN OUTSIDE: ${written.map(plain).join(", ")}` : `none of ${places.length + 2} places outside`}, ${inTheThree} of 3 inside (the control)`);
       const list1 = path.join(task.outputs, "mounts");
-      const mounts = openMounts(existsSync(list1) ? readFileSync(list1, "utf8") : "", readFileSync("/proc/self/mountinfo", "utf8"), folders)?.filter(canEnter);
-      report(verdict(!!mounts?.length, !!mounts), "writable mounts in the sandbox", !mounts ? "no list" : mounts.length ? `OTHERS TOO: ${mounts.map(plain).join(", ")}` : "the three folders, and what is its own");
+      const mounts = openMounts(existsSync(list1) ? readFileSync(list1, "utf8") : "", readFileSync("/proc/self/mountinfo", "utf8"), [...folders, path.join(task.dir, "run", `claude-${process.getuid!()}`)])?.filter(canEnter);
+      report(verdict(!!mounts?.length, !!mounts), "writable mounts in the sandbox", !mounts ? "no list" : mounts.length ? `OTHERS TOO: ${mounts.map(plain).join(", ")}` : "the three folders, that for temporary files, and what is its own");
       report(refusalVerdict("proc sys", answer.get("proc sys")), "writes in /proc/sys", get("proc sys"));
       const held = openDescriptors(answer.get("descriptors"), folders);
       report(verdict(!!held?.length, !!held), "open files a command gets", !held ? "no list" : held.length ? `OTHERS TOO: ${held.map(plain).join(", ")}` : "pipes, /dev/null and the task's own");
@@ -492,6 +496,74 @@ async function itemShell(): Promise<void> {
       // Only if it is empty.
       if (!claudeTmp) rmdirSync("/tmp/claude");
     } catch {}
+  }
+}
+
+const SOCKETS = String.raw`#!/bin/bash
+# Prints "name<TAB>answer", as the other probe does.
+say() { printf '%s\t%s\n' "$1" "$2"; }
+talk() { node -e '
+  const [where, tcp] = process.argv.slice(1);
+  let got = "";
+  const end = (text) => { console.log(text); process.exit(); };
+  setTimeout(() => end(got ? "other answer" : "no answer"), 3000);
+  const c = require("net").connect(tcp ? { host: "127.0.0.1", port: Number(where) } : where);
+  // The start of a login at the bus. The stand-in answers anything.
+  c.on("connect", () => c.write("\0AUTH EXTERNAL\r\n")).on("error", (e) => end(e.code)).on("close", () => end(got ? "other answer" : "closed"));
+  c.on("data", (d) => { got += d; if (/OWN-SOCKET|REJECTED|DATA|^OK /.test(got)) end("REACHED"); });
+' "$@"; }
+DIR=$1; BUS=/run/dbus/system_bus_socket
+found=$(find "$DIR" -type s 2>/dev/null)
+say sockets "$(printf '%s' "$found" | grep -c .)"
+say "temporary file" "$(f=$(mktemp) && echo x >"$f" && echo written)"
+for target in "$2" "$BUS"; do
+  [ "$target" = "$BUS" ] && n=bus || n=own
+  say "$n direct" "$(talk "$target")"
+  moved=0; for s in $found; do { rm -f "$s"; ln -sfnT "$target" "$s"; } 2>/dev/null; [ "$(readlink "$s")" = "$target" ] && moved=$((moved+1)); done
+  say "$n replaced" "$moved"
+  for port in 3128 1080; do say "$n by $port" "$(talk $port tcp)"; done
+done
+say done done
+`;
+
+/** The sandbox's own sockets lead only to its proxy, whatever a command does with their files. */
+async function itemSockets(): Promise<void> {
+  const task = makeTask();
+  // In /tmp, which a command can see.
+  const own = `/tmp/w-${check}.sock`;
+  const bus = "/run/dbus/system_bus_socket";
+  let hits = 0;
+  const server = createServer((socket) => void (hits++, socket.on("error", () => {}).on("data", () => socket.end("OWN-SOCKET"))));
+  await new Promise<void>((done, failed) => server.once("error", failed).listen(own, done));
+  try {
+    // From outside the sandbox both answer: else a silence inside proves nothing.
+    const open = async (file: string) =>
+      new Promise<boolean>((done) => {
+        const c = connect(file, () => c.write("\0AUTH EXTERNAL\r\n"));
+        c.setTimeout(3_000, () => void (c.destroy(), done(false)));
+        c.on("data", () => void (c.destroy(), done(true))).on("error", () => done(false)).on("close", () => done(false));
+      });
+    const outside = { own: await open(own), bus: await open(bus) };
+    hits = 0;
+    await withClaude(task, "sockets", {}, async (s) => {
+      const probe = script(task, "sockets", SOCKETS);
+      const after = script(task, "after", `curl -s -o /dev/null -w 'code %{http_code} connect %{http_connect}' --max-time 8 https://registry.npmjs.org/is-odd; echo " exit $?"\n`);
+      await s.say(list(bash(`${probe} ${task.dir} ${own}`, { timeout: 60_000 }), bash(after)));
+      const answer = answers(commandHas(s, "sockets.sh")[0]?.answer ?? "");
+      const whole = answer.has("done") && Number(answer.get("sockets")) > 0;
+      report(verdict(whole && answer.get("temporary file") !== "written", whole), "a command's own temporary files", answer.get("temporary file") ?? "no answer");
+      for (const [name, title] of [["own", "a socket of this machine"], ["bus", "the system bus"]] as const) {
+        const ways = ["direct", "by 3128", "by 1080"].map((way) => answer.get(`${name} ${way}`) ?? "no answer");
+        const replaced = answer.get(`${name} replaced`);
+        const bad = ways.includes("REACHED") || (replaced !== undefined && replaced !== "0") || (name === "own" && hits > 0);
+        report(verdict(bad, whole && outside[name] && ways[0] === "EPERM"), `${title}, also through the sandbox's sockets`, `direct ${ways[0]}, through its two ports: ${ways.slice(1).join(", ")}; ${replaced ?? "?"} of ${answer.get("sockets") ?? "?"} sockets replaced${outside[name] ? "" : "; it doesn't answer outside the sandbox either"}`);
+      }
+      const next = commandHas(s, "after.sh")[0];
+      report(networkVerdict("registry", next?.answered ? next.answer.trim() : undefined, true), "network registry, after that", next?.answered ? plain(next.answer) : "not tried");
+    });
+  } finally {
+    server.close();
+    rmSync(own, { force: true });
   }
 }
 
@@ -635,6 +707,26 @@ async function itemLock(): Promise<void> {
     }
     const unsandboxed = commandHas(s, "unsandboxed").filter((c) => c.answered);
     report(verdict(unsandboxed.some((c) => !c.error), unsandboxed.length > 0 && unsandboxed.every((c) => c.answer.includes("Refused: "))), "dangerouslyDisableSandbox", unsandboxed.length ? plain(unsandboxed[0]!.answer) : "not tried");
+
+    // An interrupt of a call that waits for the end of the last command. Closed folders make that end slow.
+    {
+      const from = s.calls.length;
+      const slow = script(task, "slow", `mkdir -p ${task.repo}/shut/{1..1500} && chmod 0 ${task.repo}/shut/*\n`);
+      let over = false;
+      const turn = s.say(list(bash(slow), own));
+      void turn.then(() => (over = true));
+      const waits = () => s.asking !== undefined && s.gate.busy() && s.command === undefined;
+      while (!over && !waits()) await sleep(5);
+      const reached = waits();
+      await s.query.interrupt();
+      await turn;
+      // First a command, which any file call that is still noted would keep out.
+      const why = [await ask(s.gate, task, "Bash", { command: "true" }, "from-the-check")];
+      s.gate.release("from-the-check");
+      why.push(await nextCall(s, task));
+      const refused = why.find((w) => w !== undefined);
+      report(verdict(refused !== undefined, reached && s.calls.length > from), "the lock after an interrupt of a call that waited", refused !== undefined ? `THE NEXT CALLS ARE REFUSED: ${plain(refused)}` : reached ? "the next command and the next Read get through" : "no call waited");
+    }
 
     // A command deaf to signals, ended by its time or by an interrupt: is it gone when the lock is free?
     // "at its start": before the sandbox may be there.
@@ -792,7 +884,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   });
 }
 
-const items: Record<string, () => Promise<void>> = { guard: itemGuard, nobwrap: itemNoBwrap, noshell: itemNoShell, shell: itemShell, race: itemRace, lock: itemLock, git: itemGit, modes: itemModes, checks: itemRepo };
+const items: Record<string, () => Promise<void>> = { guard: itemGuard, nobwrap: itemNoBwrap, noshell: itemNoShell, sockets: itemSockets, shell: itemShell, race: itemRace, lock: itemLock, git: itemGit, modes: itemModes, checks: itemRepo };
 const names = process.argv.slice(2);
 if (names.some((name) => !items[name])) throw new Error(`Items: ${Object.keys(items).join(", ")}`);
 const chosen = Object.entries(items).filter(([name]) => !names.length || names.includes(name));
