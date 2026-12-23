@@ -461,7 +461,7 @@ Severity assumes the prototype's behaviour carried into v2 as is. Each finding g
 - Test it table-driven: one test per §5 row × persona (owner, manager, member, guest, manager taken off a project, removed user).
 
 ### 8.2 Validation (zod at every boundary)
-Every boundary has a zod schema with `.strict()`, so unknown fields are rejected:
+Every boundary has a zod schema with `.strict()`, so unknown fields are rejected. Only the runner's requests differ: their unknown fields are dropped (8.15):
 - HTTP bodies and query strings
 - route params
 - document names
