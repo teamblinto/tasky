@@ -47,6 +47,8 @@ const play = {
     note({ tool: name, answer: mcp_response.result });
     answer(id, mcp_response.result?.content ?? "", !!mcp_response.result?.isError);
   },
+  /** The same, without waiting for the answer. */
+  ask: (name, args) => void play.tasky(name, args),
   write: (path, text) => writeFileSync(path, text),
   refused: (error, text = "") => assistant([{ type: "text", text }], { error }),
   limit: (rate_limit_info) => emit({ type: "rate_limit_event", rate_limit_info }),

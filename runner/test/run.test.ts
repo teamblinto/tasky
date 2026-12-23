@@ -199,6 +199,13 @@ describe("a run that Claude ends", () => {
     expect(calls.slice(at + 1).some((c) => c.events.length)).toBe(true);
   });
 
+  it("tells what it has used while it works, not only at the end", async () => {
+    const t = await setup();
+    const r = await t.run([["say", "one"], ["sleep", 150], ["say", "two"], ["sleep", 150], ["done"]], newJob({ used: { turns: 4, seconds: 60, usd: 1 } }));
+    expect(r.calls().flatMap((c) => c.used?.turns ?? [])).toEqual([5, 6]);
+    expect(r.body.used!.turns).toBe(6);
+  });
+
   it("asks its questions", async () => {
     const t = await setup();
     const r = await t.run([["say", "Hm"], ["done", { outcome: "needs_input", summary: "Stuck", questions: ["Which colour?", " "] }]]);
@@ -494,6 +501,31 @@ describe("runs side by side", () => {
     expect(second.finishes().map((f) => f.body)).toMatchObject([{ outcome: "failed", code: "start_failed", retryable: true }]);
     expect(second.notes()).toEqual([]);
     free = true;
+  });
+
+  it.each<[string, Step[]]>([
+    ["Claude's process ends", [["exit", 1]]],
+    ["the run is stopped", [["hang"]]],
+  ])("survives that %s while one of Tasky's tools works for it", async (_, end) => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    process.on("uncaughtException", unhandled);
+    cleanups.push(() => void process.off("unhandledRejection", unhandled).off("uncaughtException", unhandled));
+    let uploads = 0;
+    const t = await setup({ answer: async (_call, what) => {
+      if (what !== "files") return undefined;
+      uploads++;
+      await new Promise((done) => setTimeout(done, 1200));
+      return undefined;
+    } });
+    const r = t.start([["say", "Hm"], ["write", "outputs/a.md", "a"], ["ask", "save_output", { path: "outputs/a.md" }], ["sleep", 300], ...end]);
+    await vi.waitFor(() => expect(uploads).toBe(1), 10_000);
+    r.stop.abort();
+    await r.done;
+    const calls = r.seen().length;
+    await new Promise((done) => setTimeout(done, 1500));
+    expect([r.finishes().length, r.seen().length, r.seen().at(-1)!.what]).toEqual([1, calls, "finish"]);
+    expect(unhandled).not.toHaveBeenCalled();
   });
 
   it("is not harmed by another one's crash", async () => {

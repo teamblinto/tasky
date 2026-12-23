@@ -133,10 +133,11 @@ export async function executeRun(job: RunJob, tasky: Tasky, stop: AbortSignal, d
     if (error instanceof LeaseLost) halt("lost");
   };
 
+  /** Of the sessions that are over, and of the one that goes on. */
   let turns = 0;
   let worked = 0;
-  let launched: number | undefined;
-  const used = (): UsedReport => ({ turns: job.used.turns + turns, seconds: job.used.seconds + (worked + (launched === undefined ? 0 : performance.now() - launched)) / 1000 });
+  let live = { turns: () => 0, ms: () => 0 };
+  const used = (): UsedReport => ({ turns: job.used.turns + turns + live.turns(), seconds: job.used.seconds + (worked + live.ms()) / 1000 });
   let usage: UsageReport | undefined;
   let sessionId: string | undefined;
 
@@ -214,7 +215,7 @@ export async function executeRun(job: RunJob, tasky: Tasky, stop: AbortSignal, d
     let waiting = false;
     let asking = false;
     const began = performance.now();
-    launched = began;
+    live = { turns: () => state.turns, ms: () => performance.now() - began };
 
     const check = () => {
       const time = performance.now();
@@ -291,9 +292,9 @@ export async function executeRun(job: RunJob, tasky: Tasky, stop: AbortSignal, d
       } catch {}
     }
 
-    worked += performance.now() - began;
-    launched = undefined;
-    turns += state.turns;
+    turns += live.turns();
+    worked += live.ms();
+    live = { turns: () => 0, ms: () => 0 };
     const gone = await stopped();
     // An older memory kill may still be on record if nothing was launched.
     const memory = gone && !cannotStart ? await ranOutOfMemory() : false;
