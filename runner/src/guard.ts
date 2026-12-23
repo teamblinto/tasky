@@ -4,8 +4,10 @@
 //
 // Left to others: where a host's name leads (the server's firewall), redirects
 // (WebFetch asks again before it goes to another host), and the inputs of
-// Tasky's own tools (they check them). It looks at a path before the tool opens
-// it, so nothing may make a link in between: a shell needs `createGate`.
+// Tasky's own tools. It looks at a path before the tool opens it, so nothing may
+// make a link in between: a shell needs `createGate`. Tasky's tools run beside a
+// command: one that opens a path has to do it without following a link at any
+// step and look at what it opened, as `readOutput` does.
 import { lstatSync, realpathSync } from "node:fs";
 import { isIP } from "node:net";
 import path from "node:path";
@@ -66,6 +68,8 @@ export function createGate(begin: () => () => Promise<void>, stuck: () => void) 
   let command: { id: string; over: boolean; end: () => Promise<void> } | undefined;
   let ending: Promise<void> | undefined;
   const files = new Set<string>();
+  /** Calls that wait for the end of the last command, and whether they were interrupted meanwhile. */
+  const waiting = new Map<string, boolean>();
   /** One for all calls that wait: a second one could end the next command. */
   const end = (over: NonNullable<typeof command>) => (ending ??= over.end().then(() => void (command = undefined)).finally(() => (ending = undefined)));
 
@@ -74,13 +78,20 @@ export function createGate(begin: () => () => Promise<void>, stuck: () => void) 
     busy: () => command !== undefined,
     async check(input: PreToolUseHookInput, ctx: GuardContext): Promise<HookJSONOutput> {
       const { tool_name: tool, tool_use_id: id } = input;
+      let interrupted: boolean | undefined;
       if (command?.over) {
+        waiting.set(id, false);
         try {
           await end(command);
         } catch {
           stuck();
           return denied("The last command could not be ended.");
+        } finally {
+          interrupted = waiting.get(id);
+          waiting.delete(id);
         }
+        // Nothing would release it any more.
+        if (interrupted) return denied("This call was interrupted.");
       }
       // No await from here on: another call may be waiting too.
       const isCommand = tool === "Bash" && ctx.tools.has(tool);
@@ -102,6 +113,7 @@ export function createGate(begin: () => () => Promise<void>, stuck: () => void) 
     },
     /** The call with this id is over, however it ended. Fine to call twice, or for one that was refused. */
     release(id: string): void {
+      if (waiting.has(id)) waiting.set(id, true);
       files.delete(id);
       if (command?.id === id) command.over = true;
     },

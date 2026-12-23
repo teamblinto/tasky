@@ -391,6 +391,24 @@ describe("the shell", () => {
     expect(log).toEqual([]);
   });
 
+  it.each(["Read", "Bash"])("refuses a %s that was interrupted while it waited, and goes on", async (tool) => {
+    let gone = () => {};
+    end = () => new Promise((done) => (gone = done));
+    expect(await bash("c1")).toBe("passed");
+    gate.release("c1");
+    const waiting = tool === "Bash" ? bash("x") : read("x");
+    const other = read("y");
+    gate.release("x");
+    gone();
+    expect([await waiting, await other]).toEqual(["refused", "passed"]);
+    gate.release("y");
+    expect(log).toEqual(["begin", "end"]);
+    // Nothing of it is remembered either.
+    expect(await read("x")).toBe("passed");
+    gate.release("x");
+    expect(await bash("c2")).toBe("passed");
+  });
+
   it("never runs beside a file tool, in both orders", async () => {
     expect(await bash("c1")).toBe("passed");
     for (const [tool, args] of [["Read", { file_path: "a" }], ["Write", { file_path: "a", content: "" }], ["Edit", { file_path: "a", old_string: "a", new_string: "b" }], ["Glob", { pattern: "*" }], ["Grep", { pattern: "x" }]] as const) expect(await ask("f0", tool, args)).toBe("refused");

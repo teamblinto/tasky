@@ -1,7 +1,7 @@
 // The code stage around Claude: a real git with a folder as its remote, and a
 // stand-in for GitHub's pull requests. `work` is what Claude would leave.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -276,6 +276,48 @@ describe.skipIf(windows)("the code stage", () => {
     expect(inRemote("log", "--format=%s", `main..${B1}`)).toBe("feat: a");
   });
 
+  it("goes on through the Plan stage when git can't keep a file, and tells the next code run", async () => {
+    const w = world();
+    await stage(w).begin(never());
+    work({ "new.txt": "new\n" });
+    rmSync(at("a.txt"));
+    execFileSync("mkfifo", [at("a.txt")]);
+    const plan = await run(w, {}, { job: jobWith({ id: "run2345678", step: null }) });
+    expect(plan.end.outcome).toBe("completed");
+    expect(plan.s.lines).toContainEqual(expect.stringContaining('"a.txt"'));
+    const told = feedback(await stage(w, { job: jobWith({ id: "run3456789" }) }).begin(never()));
+    expect(told).toContain('are gone: "a.txt"');
+    expect(git(path.join(home, "git", `${TASK}.git`), "show", `${/[0-9a-f]{40}/.exec(told)![0]}:new.txt`)).toBe("new");
+  });
+
+  describe("after a command was killed", () => {
+    const leave = () => {
+      work({ ".bashrc": "", ".vscode": "", ".claude/skills": "" });
+      for (const name of [".bashrc", ".vscode", ".claude/skills"]) chmodSync(at(name), 0o444);
+    };
+
+    it.each(["run1234567", "run2345678"])("commits nothing of its sandbox, in run %s", async (id) => {
+      const w = world();
+      await stage(w).begin(never());
+      leave();
+      expect((await run(w, { "b.txt": "b\n" }, { job: jobWith({ id }) })).end.outcome).toBe("completed");
+      expect(inRemote("diff", "--name-only", "main", B1)).toBe("b.txt");
+    });
+
+    it("sees no change, and sets nothing aside, where there is nothing else", async () => {
+      const w = world();
+      const s = stage(w);
+      await s.begin(never());
+      leave();
+      await run(w, {}, { job: jobWith({ id: "run2345678", step: null }) });
+      const next = stage(w, { job: jobWith({ id: "run3456789" }) });
+      expect(feedback(await next.begin(never()))).toBe("");
+      leave();
+      expect(await next.end(done(), "feat: a", never())).toMatchObject({ outcome: "blocked", reason: expect.stringContaining("no change") });
+      expect(w.pulls).toEqual([]);
+    });
+  });
+
   it("no longer asks for a repair that is done when only the push fails", async () => {
     const w = world();
     await run(w, { "b.txt": SECRET });
@@ -375,6 +417,16 @@ describe.skipIf(windows)("the code stage", () => {
       const OTHER = `tskr_${"b2".repeat(21)}c`;
       const PEM = (body: string) => `-----BEGIN ${"PRIVATE"} KEY-----\nMIIEvQIBADAN\n${body}\n-----END ${"PRIVATE"} KEY-----\n`;
 
+      const START = `-----BEGIN ${"PRIVATE"} KEY-----`;
+      const QUOTED = (body: string) => PEM(body).trim().split("\n").map((line) => `  "${line}",\n`).join("");
+
+      it("is no reason beside main's fake key, or in a very long file", async () => {
+        const w = world();
+        const text = `${PEM("main")}words\n${START}\nmore words\n`;
+        push("main", { "p.txt": text });
+        expect((await run(w, { "p.txt": `${text.replace("words", "other words")}and more\n${"a\n".repeat(4 * 1024 ** 2)}` })).end.outcome).toBe("completed");
+      });
+
       it("is no reason if main has it in the same file, in this and in every later run", async () => {
         const w = world();
         push("main", { "t.txt": `fake ${SECRET}\nx\n` });
@@ -386,9 +438,11 @@ describe.skipIf(windows)("the code stage", () => {
         ["the same line in another file", { "u.txt": `fake ${SECRET}\n` }],
         ["a private key", { "k.pem": PEM("abcd") }],
         ["another key where main has one", { "p.txt": PEM("efgh") }],
+        ["another key in quotes where main has one", { "q.ts": QUOTED("efgh") }],
+        ["another key that has no end", { "e.txt": `${START}\n"${"Ab1/".repeat(16)}"\n` }],
       ])("is one: %s", async (_, files) => {
         const w = world();
-        push("main", { "t.txt": `fake ${SECRET}\n`, "p.txt": PEM("main") });
+        push("main", { "t.txt": `fake ${SECRET}\n`, "p.txt": PEM("main"), "q.ts": QUOTED("main"), "e.txt": `${START}\n` });
         expect((await run(w, files)).end).toMatchObject({ outcome: "blocked", reason: expect.stringContaining("secret") });
         nothingOut(w);
       });
@@ -522,6 +576,37 @@ describe.skipIf(windows)("the code stage", () => {
     expect(inRemote("merge-base", B1, theirs)).toBe(theirs);
     // Told once.
     expect(feedback(await stage(w, { job: jobWith({ id: "run4567890" }) }).begin(never()))).toBe("");
+  });
+
+  it.each([
+    ["closed", null],
+    ["merged", "2026-01-01T00:00:00Z"],
+  ])("tells of the commit that someone else's push kept out, also after the pull request was %s", async (_, merged_at) => {
+    const w = world();
+    await run(w, { "a.txt": "1\n" });
+    const s = stage(w, { job: jobWith({ id: "run2345678" }) });
+    await s.begin(never());
+    work({ "b.txt": "b\n" });
+    push(B1, { "p.txt": "person\n" });
+    expect(await s.end(done(), "feat: b", never())).toMatchObject({ reason: expect.stringContaining("Someone else pushed") });
+    Object.assign(w.pulls[0], { state: "closed", merged_at });
+    const next = await stage(w, { job: jobWith({ id: "run3456789" }), task: { repo: change({ state: "none" }) } }).begin(never());
+    const [lost] = /[0-9a-f]{40}/.exec(feedback(next))!;
+    expect(git(path.join(home, "git", `${TASK}.git`), "show", `${lost}:b.txt`)).toBe("b");
+    expect(feedback(next)).toContain("Some may hold what was refused");
+  });
+
+  it("tells of a push that came after the merge, though the run was killed right then", async () => {
+    const w = world();
+    await run(w, { "a.txt": "1\n" });
+    const s = stage(w, { job: jobWith({ id: "run2345678" }), wrap: (r) => ({ ...r, release: () => { r.release(); throw new Error("killed"); } }) });
+    await s.begin(never());
+    work({ "b.txt": "b\n" });
+    await s.end(done(), "feat: b", never());
+    Object.assign(w.pulls[0], { state: "closed", merged_at: "2026-01-01T00:00:00Z" });
+    expect(await stage(w, { job: jobWith({ id: "run2345678" }) }).begin(never())).toMatchObject({ outcome: "blocked" });
+    const next = await stage(w, { job: jobWith({ id: "run3456789" }), task: { repo: change({ state: "live" }) } }).begin(never());
+    expect(feedback(next)).toContain(inRemote("rev-parse", B1));
   });
 
   it("keeps the files when a rule of GitHub refuses the push", async () => {

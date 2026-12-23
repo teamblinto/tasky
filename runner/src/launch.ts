@@ -3,11 +3,10 @@
 //
 // Starts Claude in a process group and a systemd scope of its own, with an
 // environment that holds no secret.
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
-import { promisify } from "node:util";
 import type { SpawnedProcess, SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 import { checkScope, checkSlice, launched, memoryKills, requireScope, RUNS_SLICE, runtimeDir, signalProcessGroup, withoutScope } from "./scope.ts";
 
@@ -36,6 +35,10 @@ const repoEnv = (dir: string, { gitDir, shell }: RepoWork) => ({
   ...{ GIT_DIR: gitDir, GIT_WORK_TREE: path.join(dir, "repo"), GIT_OPTIONAL_LOCKS: "0" },
   // A copy: the guard refuses a file with a second name.
   ...{ npm_config_store_dir: path.join(dir, "tmp/store"), npm_config_package_import_method: "copy", npm_config_userconfig: "/dev/null", XDG_CACHE_HOME: path.join(dir, "tmp/cache") },
+  // For what the sandbox itself needs, its sockets too: no command may write there, so it is
+  // none of WRITABLE. Claude Code gives commands a folder of their own in it. Also without a shell:
+  // a command of an earlier run can have left something in tmp/ that Claude Code refuses.
+  TMPDIR: path.join(dir, "run"),
   ...(shell && {
     // Else a command goes on beside the next calls when its time is over.
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
@@ -142,7 +145,25 @@ export function launchClaude(o: SpawnOptions, scope: string, limits: ScopeLimits
   return child as unknown as SpawnedProcess;
 }
 
-const sh = promisify(execFile);
+/** Runs a command that may start others. After `limit` ms all of them are killed. Settles once none is left. */
+function run(command: string, args: string[], limit: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    // stderr is held by each of them, so "close" comes after the last.
+    const child = spawn(command, args, { stdio: ["ignore", "ignore", "pipe"], detached: true });
+    child.stderr.resume();
+    const timer = setTimeout(() => {
+      try {
+        signalProcessGroup(child.pid ?? 0, "SIGKILL");
+      } catch {}
+    }, limit);
+    child.on("error", reject);
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else reject(new Error(`${command} failed (${code ?? "killed"})`));
+    });
+  });
+}
 
 /** The folder of a running scope in /sys/fs/cgroup, by the process that was launched in it. Never one above: what is killed in it would be the server's. */
 export function scopeFolder(scope: string): string {
@@ -181,8 +202,7 @@ export function processes(folder: string): Map<number, { key: string; sandboxed:
  * For `createGate`: call it as a command begins. What it gives ends all that the command left and
  * waits until it is gone, since a process can be deaf to signals and outlive its time or an
  * interrupt: whatever is newer than this moment, a shell that has no sandbox yet too, and
- * whatever is in a sandbox. Then it removes each .git below the top of `repo`, which Claude
- * Code's own git, outside the sandbox, could find. Throws where the scope can't be seen, and
+ * whatever is in a sandbox. Then `clearNestedGit`. Throws where the scope can't be seen, and
  * rejects if something still runs after `limit` ms.
  */
 export function beginCommand(scope: string, repo: string, limit = 5_000): () => Promise<void> {
@@ -203,8 +223,16 @@ export function beginCommand(scope: string, repo: string, limit = 5_000): () => 
         } catch {}
       }
     }
-    // Neither follows a link. A folder the command closed would hide what is in it.
-    await sh("find", [repo, "-type", "d", "!", "-perm", "-700", "-exec", "chmod", "u+rwx", "{}", ";"]);
-    await sh("find", [repo, "-mindepth", "2", "-name", ".git", "-prune", "-exec", "rm", "-rf", "{}", "+"]);
+    await clearNestedGit(repo);
   };
+}
+
+/**
+ * Removes each .git below the top of `repo`: git outside the sandbox could find it. Only while
+ * no command runs. Rejects if one of its two steps takes longer than `limit` ms.
+ */
+export async function clearNestedGit(repo: string, limit = 30_000): Promise<void> {
+  // Neither follows a link. A folder the command closed would hide what is in it.
+  await run("find", [repo, "-type", "d", "!", "-perm", "-700", "-exec", "chmod", "u+rwx", "{}", ";"], limit);
+  await run("find", [repo, "-mindepth", "2", "-name", ".git", "-prune", "-exec", "rm", "-rf", "{}", "+"], limit);
 }

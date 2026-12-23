@@ -271,9 +271,12 @@ describe("in a repository", () => {
     expect(text).toMatch(/# The repository's AGENTS\.md\n\nUse tabs\./);
     expect(text).toContain("# Project instructions\n\nWrite in British English.");
   });
+  it("takes instructions from no website, package or output", () => {
+    for (const step of ["code", "review", null] as const) expect(told(step)).toMatch(/websites?, .*packages?.*output/);
+  });
   it("speaks of the shell only where there is one", () => {
-    expect(told("code")).toMatch(/Don't empty \/h\/t\/tmp/);
-    expect(told("code", false)).not.toMatch(/sandbox|\/tmp|pnpm/);
+    for (const form of ["`for`", "here-documents", "trailing `&`", "`find -exec`", "`trap`"]) expect(told("code")).toContain(form);
+    expect(told("code", false)).not.toMatch(/sandbox|\/tmp|pnpm|here-documents/);
     expect(told("review")).toContain("git diff origin/main...HEAD");
     expect(told("review", false)).not.toContain("git diff");
   });

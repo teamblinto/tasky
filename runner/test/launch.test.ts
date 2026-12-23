@@ -8,7 +8,7 @@ import path from "node:path";
 import type { SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createId } from "../../lib/ids.ts";
-import { beginCommand, claudeEnv, launchClaude } from "../src/launch.ts";
+import { beginCommand, claudeEnv, clearNestedGit, launchClaude } from "../src/launch.ts";
 import { checkSystemd, launched, scopeName, stopLeftovers, stopScope, wasKilledForMemory } from "../src/scope.ts";
 
 const SLICE = `tasky-test-${createId()}.slice`;
@@ -155,7 +155,7 @@ describe("the environment in a repository", () => {
     // Else Claude Code puts files of its own into repo/.
     CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0",
     GIT_DIR: "/git/t.git", GIT_WORK_TREE: "/t/repo", GIT_OPTIONAL_LOCKS: "0",
-    npm_config_store_dir: "/t/tmp/store", npm_config_package_import_method: "copy", npm_config_userconfig: "/dev/null", XDG_CACHE_HOME: "/t/tmp/cache",
+    npm_config_store_dir: "/t/tmp/store", npm_config_package_import_method: "copy", npm_config_userconfig: "/dev/null", XDG_CACHE_HOME: "/t/tmp/cache", TMPDIR: "/t/run",
   };
 
   it("is as ever without one", () => expect(claudeEnv(from, "/t")).toEqual(today));
@@ -233,7 +233,7 @@ describe("without systemd, when that is allowed", () => {
     let out = "";
     child.stdout.on("data", (d) => (out += d));
     await new Promise((done) => (child as unknown as ChildProcess).on("close", done));
-    expect(out).toBe(`${dir}/repo\n${dir}/tmp\n/git/t.git\n`);
+    expect(out).toBe(`${dir}/repo\n${dir}/run\n/git/t.git\n`);
     expect(existsSync(path.join(dir, "repo/tmp"))).toBe(false);
   });
 
@@ -444,6 +444,23 @@ describe.runIf(works)("in a systemd scope", () => {
       await stopScope(name);
     }, 20_000);
 
+    it("is ended while it starts others", async () => {
+      const name = newName();
+      const c = await claude(name);
+      const end = beginCommand(name, repo());
+      const file = path.join(dir, "forks");
+      await c.start(`echo $$; trap '' TERM; while :; do setsid sh -c 'echo $$ >> ${file}; sleep 60' & sleep 0.005; done`);
+      await vi.waitFor(() => expect(readFileSync(file, "utf8").split("\n").length).toBeGreaterThan(10), 5_000);
+      await end();
+      const started = () => readFileSync(file, "utf8").split("\n").filter(Boolean).map(Number);
+      const last = started();
+      expect(last.filter(alive)).toEqual([]);
+      await new Promise((done) => setTimeout(done, 100));
+      expect(started()).toEqual(last);
+      expect(c.own.every(alive)).toBe(true);
+      await stopScope(name);
+    }, 20_000);
+
     const sandboxes = spawnSync("bwrap", ["--ro-bind", "/", "/", "--unshare-all", "true"]).status === 0;
     if (!sandboxes) console.log("Skipped: a process in another PID namespace (no working bwrap here).");
     it.runIf(sandboxes)("is ended by its namespace too, however old it is", async () => {
@@ -475,6 +492,26 @@ describe.runIf(works)("in a systemd scope", () => {
       for (const gone of ["sub/.git", "shut/deep/.git", "keep/.git"]) expect([gone, existsSync(path.join(repo(), gone))]).toEqual([gone, false]);
       for (const kept of [".git", "sub", "keep/a.ts", "way/.git"]) expect([kept, existsSync(path.join(repo(), kept))]).toEqual([kept, true]);
       await stopScope(name);
+    });
+
+    it("doesn't clear for longer than it may", async () => {
+      for (let n = 0; n < 200; n++) mkdirSync(path.join(repo(), String(n), "a"), { recursive: true, mode: 0o700 });
+      for (let n = 0; n < 200; n++) chmodSync(path.join(repo(), String(n)), 0);
+      const at = performance.now();
+      await expect(clearNestedGit(repo(), 20)).rejects.toThrow();
+      expect(performance.now() - at).toBeLessThan(1_000);
+      await clearNestedGit(repo());
+    });
+
+    it("leaves nothing clearing once its time is over", async () => {
+      mkdirSync(path.join(repo(), "sub/.git"), { recursive: true });
+      // In place of the real one: deaf, and slow.
+      const bin = path.join(dir, "bin");
+      mkdirSync(bin);
+      writeFileSync(path.join(bin, "rm"), `#!/bin/sh\necho $$ > ${dir}/rm\ntrap '' TERM\nwhile :; do sleep 0.1; done\n`, { mode: 0o755 });
+      vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+      await expect(clearNestedGit(repo(), 500)).rejects.toThrow("find");
+      expect(alive(Number(readFileSync(path.join(dir, "rm"), "utf8")))).toBe(false);
     });
 
     it("says so when it doesn't end in time, and when the scope can't be seen", async () => {
