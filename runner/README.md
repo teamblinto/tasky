@@ -28,6 +28,7 @@ node src/main.ts                 # in runner/
 | `MAX_RUNS` | 2 | Runs at once, 1 to 10 |
 | `WEB_ALLOWED_DOMAINS` | empty | Domains for "Restricted" web access, separated by commas. Empty turns the web tools off there. Names of a local network, such as `wiki.internal`, are never fetched |
 | `RUN_MEMORY_MAX` | `2G` | Memory limit of a run |
+| `GITHUB_APP_ID`, `GITHUB_APP_KEY_FILE`, `REPO_ALLOWLIST`, `REPO_APPROVERS` | empty | For stages that work in a repository. All four or none, see "Repositories" |
 | `RUNNER_ALLOW_NO_SCOPE` | off | **Unsafe, for development and tests only.** `1` lets it run without a systemd user manager. Runs then have no memory, CPU or process limit, and stopping a run can miss processes that left its process group |
 
 It refuses to start when one of these is set, also to nothing:
@@ -37,7 +38,7 @@ It refuses to start when one of these is set, also to nothing:
 
 ## Processes
 
-Each run is a systemd scope of its own, `tasky-run-<run id>-<attempt>.scope` in `tasky-runs.slice`, with limits for memory, CPU and processes. When a run ends, everything in its scope is killed. If the runner itself is killed, a run's process that left its process group stays until the runner starts again and empties the slice. So use one runner per user. After a merge only one runner on a computer follows the change to its end; another one with the same folder says in its log that it leaves that alone. If the log says "another runner has the lock on ship.json" and there is no other runner, some other program holds the lock's name (`@tasky-ship-…` in `ss -xl`): nothing merges and no change is followed until that program ends.
+Each run is a systemd scope of its own, `tasky-run-<run id>-<attempt>.scope` in `tasky-runs.slice`, with limits for memory, CPU and processes. When a run ends, everything in its scope is killed. If the runner itself is killed, a run's process that left its process group stays until the runner starts again and empties the slice. So use one runner per user. After a merge only one runner on a computer follows the change to its end; another one with the same folder says in its log that it leaves that alone. If the log says "another runner has the lock on ship.json" and there is no other runner, some other program holds the lock's name (`@tasky-ship-…` in `ss -xl`): nothing merges and no change is followed until that program ends. Find it with `ss -xlp | grep tasky-ship`. If it is a runner that was left behind, stop that one. There is no lock file to delete.
 
 ## How a run ends
 
@@ -58,6 +59,68 @@ Stop in the app ends the run as failed, and it does not start again by itself. R
 What a person types there becomes an event of the run, without secrets. The rules of a run hold for it too: it can't change the task's status, approve anything or give Claude another tool. `verbatimPrompts` in `src/claude.ts` does not reach these messages. The two `block…OutsideWorkingDirectories` settings there are for them: never remove those.
 
 To turn it off, take out the call of `connectRemote` in `src/run.ts`. To leave out only what people type, take out the call of `person` in `src/reader.ts`.
+
+## Repositories
+
+With these settings Claude can work in a repository, and the runner merges its change into `main` and follows it until it is live. Without them, stages that need a repository don't run.
+
+| Variable | Meaning |
+|---|---|
+| `GITHUB_APP_ID` | The App's id, a number |
+| `GITHUB_APP_KEY_FILE` | The full path of the App's private key (`.pem`). Readable by the runner's user only (`chmod 600`), in that user's home folder, but not in `projects/` or `git/` there |
+| `REPO_ALLOWLIST` | The repositories it may work in, as `owner/name`, separated by commas |
+| `REPO_APPROVERS` | Who may approve a risky change, as `login:id` of GitHub users, separated by commas. The id is what counts: `gh api users/<login> --jq .id` |
+
+### Set up
+
+1. On GitHub, a private App with the permissions Contents, Pull requests and Actions (read and write), Checks and Metadata (read), and no others. No webhook. Install it on the one repository.
+2. A ruleset for `main`: a pull request and the three checks of `CI` are required, with "Require branches to be up to date", and no force push or deletion. Nobody is on its bypass list, above all not the App: GitHub could then merge what the rules forbid, and the runner does not check for that. Don't turn on a merge queue: the runner doesn't work with one.
+3. Make a private key in the App's settings and bring the file to the server, as `tasky`:
+
+   ```sh
+   install -d -m 0700 ~/.config/tasky
+   install -m 0600 /dev/null ~/.config/tasky/github-app.pem
+   nano ~/.config/tasky/github-app.pem       # paste the key, then delete the downloaded file
+   nano ~/runner/.env                        # GITHUB_APP_ID=<id>
+                                             # GITHUB_APP_KEY_FILE=/home/tasky/.config/tasky/github-app.pem
+                                             # REPO_ALLOWLIST=<owner>/<repository>
+                                             # REPO_APPROVERS=<login>:<id>
+                                             # RUN_MEMORY_MAX=2560M
+   systemctl --user restart tasky-runner
+   ```
+
+   The memory is for this repository's own type check and tests, which need more than the default.
+4. Rehearse (below), then turn on the workflow (`docs/deploy.md`, "AI runner").
+
+### Stop it
+
+Turn the project's workflow off in Tasky, or stop the runner. After either, nothing new merges. A change that is merged already goes live by itself, since GitHub deploys it: without the runner nobody follows that deploy or reverts it, until the runner runs again.
+
+### When a change is stuck
+
+- **`ship.json can't be read, so nothing merges`** in the log. `~/runner/ship.json` holds the one change on its way. See on GitHub whether the last change of the App is merged and its Deploy run has ended well. If the deploy failed, bring `main` in order first. Then stop the runner, delete the file, and start the runner. The runner knows nothing of that change any more, so move its task by hand.
+- **The project's workflow is stopped**, after a change that didn't go live or was taken back. No run in the repository starts and nothing merges until the owner or a manager has looked at it and pressed Resume in the project's workflow in Tasky. The approvers find the reason in a comment on the pull request. Look at `main` and the site first: Resume checks neither.
+- **Only the task is blocked.** The reason is in the task. Settle it, then move the task back to In Review.
+- **A revert because of harmful code.** The revert takes the code away, not what its CI left in GitHub's caches, which later runs use. Delete them all: `gh cache delete --all --repo <owner>/<repository>`. Also look at what the code could reach, and change those secrets.
+
+### Rehearse
+
+`scripts/check-ship.ts` runs this runner with the real GitHub in a throwaway repository, with stand-ins for Tasky and Claude: a change that goes live, one that fails and is reverted, one that needs approval, a restart in between, and what GitHub answers when it refuses. It refuses every repository that isn't named `tasky-rehearsal` and doesn't have the mark that `scripts/rehearsal-repo.sh` puts there. It leaves the folder and the settings of the runner in service alone, and takes no setting from it.
+
+```sh
+bash runner/scripts/rehearsal-repo.sh create <owner>/tasky-rehearsal   # where gh is signed in as an admin
+```
+
+Install the App on that repository too. Then on the server, as `tasky`, with the code in a folder of its own as in "Updating the Agent SDK":
+
+```sh
+cd ~/runner/try/runner
+export REHEARSAL_REPO=<owner>/tasky-rehearsal REHEARSAL_APP_ID=<id> REHEARSAL_APPROVER=<login>:<id>
+export REHEARSAL_KEY_FILE=/home/tasky/.config/tasky/github-app.pem
+node scripts/check-ship.ts                 # or only some items: node scripts/check-ship.ts lease risky
+```
+
+Lines with DO NOW say what a person must press on GitHub, within 15 minutes each. Every other line must say PASS. NOT RUN means that nothing is proven: run that item again. The script closes its pull requests and deletes its branches. Delete the repository by hand when you are done.
 
 ## Restarts
 
@@ -271,7 +334,7 @@ The service starts again after 5 seconds. After 5 starts within 5 minutes system
 
 ## Backups
 
-Every night at 03:00 (the server's time) root copies `/home/tasky/projects` and `/home/tasky/.claude`, without the Claude login, to an S3 bucket with restic, and keeps 14 daily copies. Without a bucket, leave this out: everything else works.
+Every night at 03:00 (the server's time) root copies `/home/tasky/projects` and `/home/tasky/.claude`, without the Claude login, `node_modules` and the package stores of tasks, to an S3 bucket with restic, and keeps 14 daily copies. Without a bucket, leave this out: everything else works.
 
 ### Turn them on (as root)
 

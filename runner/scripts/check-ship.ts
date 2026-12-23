@@ -1,0 +1,612 @@
+// The rehearsal of docs/ai-workflow-phase3-plan.md (P3-14): the finished runner, with
+// the real GitHub, in a throwaway repository made by rehearsal-repo.sh. Tasky and Claude
+// are stand-ins. As a user with systemd, in runner/:
+//
+//   REHEARSAL_REPO=<owner>/tasky-rehearsal REHEARSAL_APP_ID=<id> REHEARSAL_KEY_FILE=<path> \
+//   REHEARSAL_APPROVER=<login>:<id> node scripts/check-ship.ts            all items
+//                                   node scripts/check-ship.ts lease risky   only these
+//
+// It writes to no repository of another name, nor to one without the file REHEARSAL that
+// names it. It reads nothing of the runner that is in service: not its folder, its spool
+// or its settings.
+//
+// A line says PASS, FAIL or NOT RUN (nothing is proven: run that item again). Lines with
+// DO NOW are for a person, who has 15 minutes for each. Exit 0 if every line says PASS.
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import path from "node:path";
+import { randomBytes } from "node:crypto";
+import { createId } from "../../lib/ids.ts";
+import { loadConfig, type Config } from "../src/config.ts";
+import { approval } from "../src/gate.ts";
+import { createGitHub, GitHubError, type Job, type Pull, type WorkflowRun } from "../src/github.ts";
+import { launchClaude } from "../src/launch.ts";
+import { start } from "../src/main.ts";
+import { createRedactor } from "../src/redact.ts";
+import { openRepo, PushRefused, type Repo } from "../src/repo.ts";
+import { checkSystemd, runtimeDir, stopLeftovers, withoutScope } from "../src/scope.ts";
+import { checksOf, REQUIRED_CHECKS } from "../src/ship.ts";
+import { sleep } from "../src/tasky.ts";
+import { counter, verdict } from "./sandbox-verdict.ts";
+import { standIn, turns, type Files, type Task } from "./ship-tasky.ts";
+
+const MINUTE = 60_000;
+/** For a person, for GitHub to run a workflow, and for a change that may have to wait for all others. */
+const [PERSON, ACTIONS, CHANGE] = [15 * MINUTE, 10 * MINUTE, 90 * MINUTE];
+const LOOK = 5_000;
+const MAIN = "refs/remotes/origin/main";
+const WHO = { name: "rehearsal", email: "rehearsal@example.com" };
+const SEED = path.join(import.meta.dirname, "rehearsal");
+
+/** The settings, checked by the runner's own rules. Only from variables of its own: the runner's may be in this environment too. */
+export function readSettings(env: NodeJS.ProcessEnv, system?: Parameters<typeof loadConfig>[1]): Config {
+  const { REHEARSAL_REPO: repo = "", REHEARSAL_APP_ID: appId, REHEARSAL_KEY_FILE: keyFile, REHEARSAL_APPROVER: approver } = env;
+  if (/[^\w./-]/.test(repo) || !/^[a-z0-9-]+\/tasky-rehearsal$/i.test(repo)) throw new Error("REHEARSAL_REPO must be <owner>/tasky-rehearsal: this check writes to no other repository.");
+  if (!appId) throw new Error("Set REHEARSAL_APP_ID to the App's id.");
+  if (!keyFile) throw new Error("Set REHEARSAL_KEY_FILE to the file with the App's private key.");
+  if (!approver || approver.includes(",")) throw new Error("Set REHEARSAL_APPROVER to login:id of the person who presses the buttons.");
+  const inService = path.join(system?.home ?? homedir(), "runner") + path.sep;
+  let real = path.resolve(keyFile);
+  try {
+    real = realpathSync(keyFile);
+  } catch {}
+  if ([real, path.resolve(keyFile)].some((file) => file.startsWith(inService))) throw new Error("REHEARSAL_KEY_FILE must not be in ~/runner, the folder of the runner in service.");
+  try {
+    return loadConfig(
+      {
+        ...{ GITHUB_APP_ID: appId, GITHUB_APP_KEY_FILE: keyFile, REPO_ALLOWLIST: repo, REPO_APPROVERS: approver },
+        ...{ TASKY_URL: "http://127.0.0.1", RUNNER_TOKEN: `tskr_${randomBytes(32).toString("base64url")}`, MAX_RUNS: "4", RUN_MEMORY_MAX: "500M" },
+      },
+      system,
+    );
+  } catch (error) {
+    // By the name the person set: the other one belongs to the runner in service.
+    const { message } = error as Error;
+    throw new Error(message.replace("GITHUB_APP_ID", "REHEARSAL_APP_ID").replace("GITHUB_APP_KEY_FILE", "REHEARSAL_KEY_FILE").replace("REPO_APPROVERS", "REHEARSAL_APPROVER"));
+  }
+}
+
+/** What was waited for did not come. `person`: nobody did it, so nothing is proven. */
+class Late extends Error {
+  readonly person: boolean;
+  constructor(message: string, person: boolean) {
+    super(message);
+    this.person = person;
+  }
+}
+
+export const ITEMS = ["settings", "lease", "workflow", "cancelled", "refusals", "dispatch", "ordinary", "flaky", "reverted", "restarted", "risky", "oldpage", "oldapp", "bypass"] as const;
+type Item = (typeof ITEMS)[number];
+
+/** Gives the exit code. `stop` ends it early, and it still cleans up. */
+export async function rehearse(o: { config: Config; names: string[]; print: (line: string) => void; stop: AbortSignal }): Promise<number> {
+  const { config, stop } = o;
+  if (o.names.some((name) => !ITEMS.includes(name as Item))) throw new Error(`Items: ${ITEMS.join(", ")}`);
+  const settings = config.github!;
+  const name = settings.repos[0];
+  const [approver] = settings.approvers;
+  const home = realpathSync(mkdtempSync(path.join(tmpdir(), "tasky-rehearsal-")));
+  const slice = `tasky-test-${createId()}.slice`;
+  const redactor = createRedactor({ token: config.token, secrets: [settings.keyPem], home });
+  const print = (line: string) => o.print(redactor.redact(line).replaceAll(home, "~"));
+  const github = createGitHub({ settings, redactor });
+  const lines = counter(print);
+  const check = (item: string, good: boolean, detail: string) => lines.line(verdict(!good, good), item, detail);
+  const main = turns();
+  /** Of every branch made here: `tasky/<id>-…`. */
+  const ids: string[] = [];
+  const newId = () => {
+    ids.push(createId());
+    return ids.at(-1)!;
+  };
+
+  // ---- GitHub ----
+
+  type Answer = { status: number; json: Record<string, unknown> | null; said: string };
+  /** A call that the runner's client doesn't have, as the App and for this repository only. */
+  async function ask(method: "GET" | "POST" | "PUT" | "DELETE", at: string, body?: unknown): Promise<Answer> {
+    const res = await fetch(`https://api.github.com/repos/${name}${at}`, {
+      method,
+      redirect: "manual",
+      signal: AbortSignal.timeout(30_000),
+      headers: { accept: "application/vnd.github+json", "user-agent": "tasky-runner", "x-github-api-version": "2022-11-28", authorization: `Bearer ${await github.token(name)}` },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await res.text();
+    let json: Answer["json"] = null;
+    try {
+      json = JSON.parse(text) as Answer["json"];
+    } catch {}
+    return { status: res.status, json, said: typeof json?.message === "string" ? json.message : "" };
+  }
+
+  /** Looks until there is an answer. GitHub may be out of reach for a while. */
+  async function until<T>(what: string, ms: number, look: () => T | Promise<T>, person = false): Promise<NonNullable<Exclude<T, false>>> {
+    const end = performance.now() + ms;
+    for (;;) {
+      stop.throwIfAborted();
+      let wait = LOOK;
+      try {
+        const found = await look();
+        if (found) return found as NonNullable<Exclude<T, false>>;
+      } catch (error) {
+        const passing = (error instanceof GitHubError && error.passing) || (error as Error).name === "TimeoutError" || error instanceof TypeError;
+        if (!passing) throw error;
+        wait = Math.max(wait, (error as GitHubError).retryAfter ?? 0);
+      }
+      if (performance.now() > end) throw new Late(`${what}: not within ${Math.round(ms / MINUTE)} minutes`, person);
+      await sleep(wait, stop);
+    }
+  }
+  /** While nothing else moves `main` or follows a deploy. */
+  async function alone(item: string, work: () => Promise<void>): Promise<void> {
+    await Promise.race([main.hold(item), new Promise<void>((done) => stop.addEventListener("abort", () => done()))]);
+    stop.throwIfAborted();
+    try {
+      await work();
+    } finally {
+      main.release(item);
+    }
+  }
+  const person = (item: string, words: string) => print(`DO NOW  ${item}: ${words}`);
+
+  const isFile = (run: WorkflowRun, file: string) => run.path.split("@")[0] === `.github/workflows/${file}`;
+  const newest = async (by: Parameters<typeof github.workflowRuns>[1], file: string) => (await github.workflowRuns(name, by)).filter((run) => isFile(run, file)).sort((a, b) => b.id - a.id)[0] as WorkflowRun | undefined;
+  const isDeploy = (job: Job) => /^Deploy \(/.test(job.name);
+  const steps = (job: Job | undefined) => (job ? `"${job.name}": ${job.conclusion ?? job.status}, ${job.steps ? `${job.steps.length} steps` : "no list of steps"}` : "the job isn't listed");
+  /** The runner's own question in deployOf (src/ship.ts). */
+  const began = (job: Job | undefined) => !!job && job.conclusion !== "skipped" && job.steps?.length !== 0;
+
+  const green = (sha: string) =>
+    until("green checks", ACTIONS, async () => {
+      const checks = checksOf(await github.checkRuns(name, sha));
+      if (checks === "red") throw new Error("CI is red where it should pass");
+      return checks === "green";
+    });
+  /** Until the deploy of this commit of `main` worked. Until then the next change would not be the only new one. */
+  const deployed = (sha: string) =>
+    until("the deploy of main", ACTIONS, async () => {
+      const run = await newest({ head_sha: sha, branch: "main", event: "push" }, "deploy.yml");
+      if (run?.status === "completed" && run.conclusion !== "success") throw new Error("The deploy of main did not succeed, though it should");
+      return run?.status === "completed";
+    });
+
+  // ---- Commits without the runner's stages ----
+
+  /** A clone of its own, as the runner makes one for each task. */
+  async function clone(id = newId()): Promise<{ repo: Repo; branch: string }> {
+    const repo = openRepo({ home, dir: path.join(home, "probes", id), taskId: createId(), repo: name });
+    await repo.fetch(await github.token(name));
+    return { repo, branch: `tasky/${id}-1` };
+  }
+  /** A commit on `from` with these files, as the branch's head here. */
+  async function commit(repo: Repo, branch: string, from: string, files: Files): Promise<string> {
+    await repo.git("read-tree", from);
+    for (const [file, text] of Object.entries(files)) {
+      const draft = path.join(home, `draft-${createId()}`);
+      writeFileSync(draft, text);
+      const blob = (await repo.git("hash-object", "-w", "--no-filters", draft)).toString().trim();
+      await repo.git("update-index", "--add", "--cacheinfo", `100644,${blob},${file}`);
+    }
+    const tree = (await repo.git("write-tree")).toString().trim();
+    const head = (await repo.git("-c", `user.name=${WHO.name}`, "-c", `user.email=${WHO.email}`, "commit-tree", tree, "-p", await repo.rev(from), "-m", "test: rehearsal")).toString().trim();
+    await repo.git("update-ref", `refs/heads/${branch}`, head);
+    return head;
+  }
+  const push = async ({ repo, branch }: { repo: Repo; branch: string }) => repo.push(branch, await github.token(name));
+  /** What GitHub says to a push. Null: it took it. */
+  const refusal = (at: { repo: Repo; branch: string }) =>
+    push(at).then(
+      () => null,
+      (error: unknown) => {
+        if (error instanceof PushRefused) return error;
+        throw error;
+      },
+    );
+  /** The file that rehearse.sh reads. `words`: such as "deploy: fail". */
+  const caseFile = (id: string, ...words: string[]): Files => ({ [`docs/cases/${id}.md`]: ["# A rehearsed change", ...words, ""].join("\n") });
+  /** Risky, and different each time. */
+  const packageJson = (words: string): Files => ({ "package.json": `${JSON.stringify({ ...(JSON.parse(readFileSync(path.join(SEED, "package.json"), "utf8")) as object), description: words }, null, 2)}\n` });
+  async function pull(title: string, files: Files, id = newId()) {
+    const at = await clone(id);
+    const head = await commit(at.repo, at.branch, MAIN, files);
+    await push(at);
+    return { ...at, id, head, pull: await github.createPull(name, { head: at.branch, title: `test: ${title}`, body: "A rehearsal." }) };
+  }
+
+  // ---- The runner ----
+
+  const tasky = await standIn(name, main);
+  const launch: typeof launchClaude = (options, scope, ...rest) => {
+    const fake = [`FAKE_CLAUDE=${JSON.stringify(tasky.steps(scope.split("-")[2]))}`, `FAKE_LOG=${path.join(home, "claude.log")}`, process.execPath, path.join(import.meta.dirname, "../test/fake-claude.mjs")];
+    // Never the Claude Code that is installed.
+    return launchClaude({ ...options, command: "/usr/bin/env", args: [...fake, ...options.args] }, scope, ...rest);
+  };
+  let runner: { stop: AbortController; done: Promise<void> } | undefined;
+  function startRunner(): void {
+    const quit = new AbortController();
+    const done = start(
+      { ...config, url: tasky.url },
+      { stop: quit.signal, log: (line) => print(`        runner: ${line}`), home, slice, readLogin: async () => ({ ok: true, endsAt: null }), deps: { scope: (job) => `tasky-test-${job.id}-${job.attempt}`, launch } },
+    );
+    done.catch((error: unknown) => print(`        runner: ended (${(error as Error).name})`));
+    runner = { stop: quit, done };
+  }
+  async function stopRunner(): Promise<void> {
+    runner?.stop.abort();
+    await runner?.done.catch(() => {});
+    runner = undefined;
+  }
+  let restarting = Promise.resolve();
+  const restart = () =>
+    (restarting = restarting.then(async () => {
+      print("        the runner is stopped and started again");
+      await stopRunner();
+      if (!stop.aborted) startRunner();
+    }));
+
+  const add = (title: string, code: (id: string) => Files[]) => {
+    const id = newId();
+    return tasky.add(id, title, code(id));
+  };
+  /** Until the change is in one of these states. Throws if it can't get there any more. */
+  const reaches = (task: Task, states: string[], ms = CHANGE) =>
+    until(`the change to be ${states.join(" or ")}`, ms, () => {
+      if (states.includes(task.change.state) && !task.running) return task.change.state;
+      const over = !task.next && !task.running && task.change.state !== "merging" && task.change.state !== "waiting";
+      if (over) throw new Error(`it ended as ${task.change.state}: ${why(task)}`);
+      return null;
+    });
+  function why(task: Task): string {
+    const [end, last] = [task.finishes.at(-1), task.reports.at(-1)];
+    return [last && "reason" in last && last.reason, end && ("reason" in end ? end.reason : "message" in end ? end.message : end.outcome)].filter(Boolean).join(" ");
+  }
+  const asked = (task: Task) => task.reports.filter((report) => report.state === "waiting").length;
+  const pullOf = (task: Task) => github.pull(name, task.change.number!);
+
+  /** The pull requests that took this change back, whatever became of them. */
+  const reverts = (task: Task) => github.pulls(name, `tasky/${task.id}-1-revert`);
+
+  async function revertCase(item: string, restarts: boolean): Promise<void> {
+    const task = add(item, (id) => [caseFile(id, "deploy: fail")]);
+    if (restarts) {
+      await until("the merge", CHANGE, async () => {
+        if (task.change.state === "open" && !task.next && !task.running) throw new Error(`it was not merged: ${why(task)}`);
+        return task.change.state === "merging" && !!(await pullOf(task)).merged_at;
+      });
+      await restart();
+      await until("the pull request of the revert", 2 * ACTIONS, async () => task.change.state !== "merging" || (await reverts(task)).length > 0);
+      await restart();
+    }
+    const state = await reaches(task, ["reverted", "stopped", "live"]);
+    const all = await reverts(task);
+    const { repo } = await clone();
+    const gone = await repo.rev(`${MAIN}:docs/cases/${task.id}.md`).then(() => false, () => true);
+    const bot = await github.botLogin();
+    const told = (await github.comments(name, task.change.number!)).filter((c) => c.user?.login === bot).length;
+    const once = all.length === 1 && !!all[0].merged_at && told === 1;
+    check(item, state === "reverted" && once && gone, `${state}; ${all.length} pull request(s) to take it back, ${told} comment(s) for the approver, its file is ${gone ? "gone from" : "STILL ON"} main. ${state === "reverted" ? "" : why(task)}`);
+  }
+
+  // ---- Items ----
+
+  /** An approval sent from a page that was opened before the last push. */
+  async function oldPage(item: Item, open: string, send: string): Promise<void> {
+    const it = await pull(item, packageJson(`${item}, first`));
+    const at = it.pull.html_url;
+    person(item, `${open} ${at}. Begin a review there and choose Approve, but DON'T SEND it. Leave that page as it is. Then write the comment "open" on the same pull request from another tab or device.`);
+    await until("the comment", PERSON, async () => (await github.comments(name, it.pull.number)).some((c) => c.user?.id === approver.id && /^\W*open\b/i.test(c.body)), true);
+    const next = await commit(it.repo, it.branch, it.head, packageJson(`${item}, second`));
+    await push(it);
+    await until("the new commit on GitHub", ACTIONS, async () => (await github.pull(name, it.pull.number)).head.sha === next);
+    person(item, `a new commit is there now. Go back to the page you left open and ${send}, WITHOUT loading it again.`);
+    const review = await until("the approval", PERSON, async () => (await github.reviews(name, it.pull.number)).find((r) => r.user?.id === approver.id && r.state === "APPROVED"), true);
+    await it.repo.fetch(await github.token(name));
+    const { approved } = await approval({ github, repo: it.repo, name, number: it.pull.number, approvers: [approver] }, next);
+    const noted = review.commit_id === it.head ? "the commit the person saw" : review.commit_id === next ? "the NEW commit, which the person did not see" : "another commit";
+    check(item, !approved && review.commit_id === it.head, `GitHub noted ${noted}, so the approval ${approved ? "COUNTS for the new one: build the fallback of section 3 first" : "doesn't count for the new one"}`);
+
+    const dismissed = await ask("PUT", `/pulls/${it.pull.number}/reviews/${review.id}/dismissals`, { message: "The rehearsal is over.", event: "DISMISS" });
+    if (dismissed.status !== 200) return lines.line("NOT RUN", `${item}, dismissed`, `GitHub answered ${dismissed.status}: ${dismissed.said}`);
+    const after = (await github.reviews(name, it.pull.number)).find((r) => r.id === review.id);
+    check(`${item}, dismissed`, after?.state === "DISMISSED" && !Number.isNaN(Date.parse(after.submitted_at ?? "")), `the review is ${after?.state ?? "gone"} and ${after?.submitted_at ? "keeps" : "LOSES"} its time`);
+  }
+
+  /** Two pull requests, green and up to date. The second is merged, so the first is behind. For as long as `main` is held. */
+  async function behind(item: string) {
+    const first = await pull(`${item}, stays behind`, caseFile(createId()));
+    const second = await pull(`${item}, moves main`, caseFile(createId()));
+    return { first, second };
+  }
+  const words = { title: "test: rehearsal", message: "" };
+  /** The merge as the runner asks for it. */
+  const merge = (it: { pull: Pull }, sha: string) =>
+    github.merge(name, it.pull.number, { sha, ...words }).then(
+      ({ sha: made }) => ({ merged: made, status: 200, message: "merged", passing: false }),
+      (error: unknown) => {
+        if (!(error instanceof GitHubError)) throw error;
+        return { merged: undefined, status: error.status, message: error.message, passing: error.passing };
+      },
+    );
+  /** src/review.ts starts over after these two only. */
+  const refused = (item: string, answer: Awaited<ReturnType<typeof merge>>) => check(item, [405, 409].includes(answer.status) && !answer.passing, answer.message);
+
+  /** "always", "never" and so on: whether this App may pass over the ruleset. Undefined: GitHub doesn't tell. */
+  async function mayBypass(): Promise<string | undefined> {
+    const all = await ask("GET", "/rulesets");
+    const found = (Array.isArray(all.json) ? (all.json as { id: number; name: string }[]) : []).find((rule) => rule.name === "main");
+    const value = found && (await ask("GET", `/rulesets/${found.id}`)).json?.current_user_can_bypass;
+    return typeof value === "string" ? value : undefined;
+  }
+
+  const items: Record<Item, () => Promise<void>> = {
+    async settings() {
+      const rules = await github.rules(name);
+      const checks = rules.filter((rule) => rule.type === "required_status_checks").flatMap((rule) => (rule.parameters?.required_status_checks ?? []) as { context: string; integration_id?: number }[]);
+      const strict = rules.some((rule) => rule.parameters?.strict_required_status_checks_policy === true);
+      const all = REQUIRED_CHECKS.every((context) => checks.some((c) => c.context === context && c.integration_id === 15368));
+      check("settings, the ruleset as the App reads it", strict && all && rules.some((rule) => rule.type === "pull_request") && !rules.some((rule) => rule.type === "merge_queue"), `rules ${rules.map((rule) => rule.type).join(", ")}; ${checks.length} checks, up to date ${strict ? "required" : "NOT required"}`);
+      const policy = (await github.environment(name, "test")).deployment_branch_policy;
+      const branches = policy?.custom_branch_policies ? await github.environmentBranches(name, "test") : [];
+      check("settings, the environment as the App reads it", branches.length === 1 && branches[0].name === "main", `branches: ${branches.map((b) => `${b.type ?? "no type"} ${b.name}`).join(", ") || "none listed"}`);
+      const bypass = await mayBypass();
+      check("settings, the App may bypass the ruleset", bypass === undefined || bypass === "never", bypass === undefined ? "GitHub doesn't tell the App" : `"${bypass}"`);
+    },
+
+    async lease() {
+      const id = newId();
+      const [ours, theirs] = [await clone(id), await clone(id)];
+      const first = await commit(ours.repo, ours.branch, MAIN, caseFile(id));
+      await push(ours);
+      await theirs.repo.fetch(await github.token(name));
+      await commit(theirs.repo, theirs.branch, first, { "docs/theirs.md": "theirs\n" });
+      await push(theirs);
+      await commit(ours.repo, ours.branch, first, { "docs/ours.md": "ours\n" });
+      const no = await refusal(ours);
+      check("lease", no?.newer === true, no ? `someone else's push is seen (${no.message})` : "GitHub TOOK a push over someone else's commit");
+    },
+
+    async workflow() {
+      const file = ".github/workflows/other.yml";
+      const task = add("a workflow file", (id) => [{ ...caseFile(id), [file]: "name: Other\non: workflow_dispatch\njobs: {}\n" }]);
+      await until("the end of the code run", CHANGE, () => task.finishes.length > 0 && !task.running && !task.next);
+      const end = task.finishes.at(-1)!;
+      const pulls = await github.pulls(name, `tasky/${task.id}-1`);
+      check("workflow, by the runner", end.outcome === "blocked" && end.reason.includes(file) && end.files.length === 1 && !pulls.length, `${end.outcome}, ${"files" in end ? end.files.length : 0} file(s) attached, ${pulls.length} pull requests. ${why(task)}`);
+
+      const at = await clone();
+      await commit(at.repo, at.branch, MAIN, { [file]: "name: Other\non: workflow_dispatch\njobs: {}\n" });
+      const no = await refusal(at);
+      check("workflow, pushed all the same", no?.newer === false, no?.message ?? "GitHub TOOK it: does the App have the permission Workflows?");
+
+      const old = await clone();
+      await commit(old.repo, old.branch, "refs/remotes/origin/before", caseFile(createId()));
+      const { conflicts } = await old.repo.mergeMain(old.branch, WHO);
+      const not = await refusal(old);
+      check("workflow, main's own taken in", !conflicts.length && !not, not ? `REFUSED, so each branch that is behind such a change ends in Blocked: ${not.message}` : "GitHub takes a branch that merged a main with other workflow files");
+    },
+
+    async cancelled() {
+      const it = await pull("a cancelled CI", caseFile(createId(), "ci: hang-once"));
+      const run = await until("CI to begin", ACTIONS, async () => {
+        const found = await newest({ head_sha: it.head }, "ci.yml");
+        return found?.status === "in_progress" && found;
+      });
+      await ask("POST", `/actions/runs/${run.id}/cancel`);
+      const over = await until("the end of the cancelled CI", ACTIONS, async () => {
+        const found = await newest({ head_sha: it.head }, "ci.yml");
+        return found?.status === "completed" && found;
+      });
+      const jobs = (await github.jobs(name, run.id)).map((job) => steps(job)).join("; ");
+      const no = await github.rerunFailedJobs(name, run.id).then(() => null, (error: unknown) => error as Error);
+      if (no) return check("cancelled", no instanceof GitHubError && !no.passing, `${over.conclusion}; it can't go again, so the runner reports it as red: ${no.message}. Jobs: ${jobs}`);
+      await green(it.head);
+      check("cancelled", over.conclusion === "cancelled", `${over.conclusion}, and its failed jobs ran again and passed. Jobs: ${jobs}`);
+    },
+
+    refusals: () =>
+      alone("refusals", async () => {
+        const { first, second } = await behind("refusals");
+        const head = await commit(first.repo, first.branch, first.head, { "docs/more.md": "more\n" });
+        await push(first);
+        await until("the new commit on GitHub", ACTIONS, async () => (await github.pull(name, first.pull.number)).head.sha === head);
+        refused("refusals, checks not finished", await merge(first, head));
+        await Promise.all([green(head), green(second.head)]);
+        refused("refusals, the head moved", await merge(first, first.head));
+        const moved = await until("GitHub to merge", ACTIONS, async () => {
+          const answer = await merge(second, second.head);
+          // Right after CI its rules can lag behind.
+          return answer.merged ? answer : null;
+        });
+        refused("refusals, main moved", await merge(first, head));
+        await deployed(moved.merged!);
+      }),
+
+    dispatch: () =>
+      alone("dispatch", async () => {
+        const since = new Date(Date.now() - 5_000).toISOString().slice(0, 19);
+        const answer = await ask("POST", "/actions/workflows/deploy.yml/dispatches", { ref: "main" });
+        if (answer.status >= 300) return lines.line("NOT RUN", "dispatch", `GitHub answered ${answer.status}: ${answer.said}`);
+        const find = () => newest({ branch: "main", event: "workflow_dispatch", created: `>=${since}Z` }, "deploy.yml");
+        const job = async (id: number) => (await github.jobs(name, id)).find((j) => /^Deploy \(|^deploy$/.test(j.name));
+        const run = await until("the dispatched run to begin", ACTIONS, async () => {
+          const found = await find();
+          return found?.status === "in_progress" && found;
+        });
+        const early = await job(run.id);
+        await ask("POST", `/actions/runs/${run.id}/cancel`);
+        await until("the end of the dispatched run", ACTIONS, async () => (await find())?.status === "completed");
+        const late = await job(run.id);
+        // isHere in src/ship.ts: it counts while it runs, unless it has another environment's name.
+        check("dispatch, before its deploy begins", !early || !/^Deploy \([^$]/.test(early.name) || /^Deploy \(test\)$/i.test(early.name), steps(early));
+        check("dispatch, cancelled before its deploy begins", !began(late), `${steps(late)}${began(late) ? ": the runner would take it for a deploy that BEGAN" : ""}`);
+        const no = await github.rerunFailedJobs(name, run.id).then(() => null, (error: unknown) => error as Error);
+        if (no) return check("dispatch, run again", no instanceof GitHubError && !no.passing, `refused, so the runner ends such a change as stopped: ${no.message}`);
+        const end = await until("the second try", ACTIONS, async () => {
+          const found = await find();
+          return found?.status === "completed" && found.run_attempt > 1 && found;
+        });
+        check("dispatch, run again", end.conclusion === "success", `a cancelled run goes again: try ${end.run_attempt}, ${end.conclusion}`);
+      }),
+
+    async ordinary() {
+      const task = add("an ordinary change", (id) => [{ ...caseFile(id), [`ui/case_${id}.ts`]: `export const id = "${id}";\n` }]);
+      const state = await reaches(task, ["live", "reverted", "stopped"]);
+      check("ordinary", state === "live" && !asked(task), `${state} without a person. ${state === "live" ? "" : why(task)}`);
+      const it = await pullOf(task);
+      const [ci, deploy] = [await newest({ head_sha: it.head.sha }, "ci.yml"), await newest({ head_sha: it.merge_commit_sha!, event: "push" }, "deploy.yml")];
+      check("ordinary, the App's push and merge start workflows", ci?.event === "pull_request" && deploy?.conclusion === "success", `CI: ${ci?.event ?? "none"}, Deploy: ${deploy?.conclusion ?? "none"}`);
+      const bot = await github.botLogin();
+      check("ordinary, merged_by", it.merged_by?.login === bot, it.merged_by?.login === bot ? "the App" : "NOT the App: its own merges would count as a person's, and no failed deploy would be taken back");
+      const closed = await github.updatePull(name, it.number, { state: "closed" }).then((p) => ({ said: `GitHub answers 200, state ${p.state}, ${p.merged_at ? "merged" : "NOT merged"}`, passing: false }), (error: GitHubError) => ({ said: error.message, passing: error.passing }));
+      check("ordinary, closing it once it is merged", !closed.passing && !!(await pullOf(task)).merged_at, closed.said);
+    },
+
+    async flaky() {
+      const task = add("flaky checks", (id) => [caseFile(id, "ci: fail-once", "deploy-ci: fail-once")]);
+      const state = await reaches(task, ["live", "reverted", "stopped"]);
+      check("flaky", state === "live" && task.codes === 1, `${state} after ${task.codes} code run(s). ${state === "live" ? "" : why(task)}`);
+      const ci = (await github.workflowRuns(name, { branch: `tasky/${task.id}-1` })).filter((run) => isFile(run, "ci.yml"));
+      check("flaky, CI", ci.some((run) => run.run_attempt === 2 && run.conclusion === "success"), `tries: ${ci.map((run) => `${run.run_attempt} (${run.conclusion})`).join(", ")}`);
+      const run = await newest({ head_sha: (await pullOf(task)).merge_commit_sha!, event: "push" }, "deploy.yml");
+      const jobs = run && (((await ask("GET", `/actions/runs/${run.id}/attempts/1/jobs?per_page=100`)).json?.jobs ?? []) as Job[]);
+      const first = jobs?.find(isDeploy);
+      check("flaky, the deploy that never began", run?.run_attempt === 2 && !!jobs?.length && !began(first), `try ${run?.run_attempt ?? 0} is ${run?.conclusion ?? "none"}; in the first ${steps(first)}`);
+    },
+
+    reverted: () => revertCase("reverted", false),
+    restarted: () => revertCase("restarted", true),
+
+    async risky() {
+      const task = add("a risky change", (id) => ["first", "second"].map((words) => ({ ...caseFile(id), ...packageJson(`${id}, ${words}`) })));
+      await reaches(task, ["waiting"]);
+      const review = "press Files changed, then Review changes";
+      person("risky", `open ${task.change.url}, ${review}, write any text, choose Request changes and send it.`);
+      const refusedOnce = await until("the review that asks for changes", PERSON, () => task.codes > 1 || task.next === "review", true).then(() => task.codes === 2);
+      check("risky, refused once", refusedOnce, refusedOnce ? "the task went back to the code stage by itself" : "it went on WITHOUT a code run");
+      await until("the second question", CHANGE, () => asked(task) > 1 && !task.running && task.change.state === "waiting");
+      person("risky", `open ${task.change.url} again, ${review}, choose Approve and send it.`);
+      await until("the approval", PERSON, () => task.change.state !== "waiting", true);
+      const state = await reaches(task, ["live", "reverted", "stopped", "waiting"]);
+      check("risky, approved", state === "live", `${state}; nobody moved the task. ${state === "live" ? "" : why(task)}`);
+    },
+
+    oldpage: () => oldPage("oldpage", "in a browser, open the tab Files changed of", "send the review"),
+    oldapp: () => oldPage("oldapp", "in GitHub's app on a phone, open", "send the review there"),
+
+    bypass: () =>
+      alone("bypass", async () => {
+        const { first, second } = await behind("bypass");
+        await Promise.all([green(first.head), green(second.head)]);
+        const moved = await until("GitHub to merge", ACTIONS, async () => {
+          const answer = await merge(second, second.head);
+          return answer.merged ? answer : null;
+        });
+        await deployed(moved.merged!);
+        const command = `runner/scripts/rehearsal-repo.sh`;
+        person("bypass", `run: ${command} bypass-on ${name} ${settings.appId}`);
+        let value: string | undefined;
+        let last: Awaited<ReturnType<typeof merge>> | undefined;
+        try {
+          last = await until("the bypass list", PERSON, async () => {
+            const may = await mayBypass();
+            const answer = await merge(first, first.head);
+            return may === "always" || answer.merged ? answer : null;
+          }, true);
+          value = await mayBypass();
+          check("bypass, seen by the App", true, value ? `GitHub tells it: "${value}"` : "GitHub doesn't tell it, so the runner can't refuse such a repository");
+          check("bypass, a branch that is behind", true, last.merged ? "GitHub MERGED it though main had moved. So the App must be on no bypass list" : `still refused: ${last.message}`);
+        } finally {
+          person("bypass", `run: ${command} bypass-off ${name}`);
+        }
+        if (last?.merged) await deployed(last.merged);
+        if (value === undefined) lines.line("NOT RUN", "bypass, off again", "GitHub doesn't tell: look at the ruleset");
+        else {
+          await until("the empty bypass list", PERSON, async () => (await mayBypass()) === "never", true);
+          check("bypass, off again", true, "the App may no longer bypass");
+        }
+      }),
+  };
+
+  async function one(item: Item): Promise<void> {
+    try {
+      await items[item]();
+    } catch (error) {
+      if (stop.aborted) return lines.line("NOT RUN", item, "stopped");
+      const { message } = error as Error;
+      lines.line(error instanceof Late && error.person ? "NOT RUN" : "FAIL", item, message);
+    }
+  }
+
+  /** What was made here: open pull requests, branches, folders and processes. What was merged stays in the history. */
+  async function cleanUp(): Promise<void> {
+    try {
+      const listed = await Promise.all(ids.map((id) => ask("GET", `/git/matching-refs/heads/tasky/${id}-`)));
+      for (const branch of listed.flatMap(({ json }) => (json ?? []) as unknown as { ref: string }[]).map(({ ref }) => ref.replace("refs/heads/", ""))) {
+        for (const p of await github.pulls(name, branch)) if (p.state === "open") await github.updatePull(name, p.number, { state: "closed" });
+        const { status, said } = await ask("DELETE", `/git/refs/heads/${branch}`);
+        if (status >= 300) throw new Error(`${branch} is still there: GitHub answered ${status} ${said}`);
+      }
+    } catch (error) {
+      lines.line("FAIL", "clean up", (error as Error).message);
+    }
+  }
+
+  /** Before anything is written: is it the repository that was made for this? */
+  async function isTheOne(): Promise<void> {
+    const { status, json } = await ask("GET", "");
+    if (status !== 200 || String(json?.full_name).toLowerCase() !== name) throw new Error(`GitHub doesn't know ${name} by this name (${status}). Is the App installed on it?`);
+    const { repo } = await clone();
+    const marker = await repo.git("cat-file", "blob", `${MAIN}:REHEARSAL`).then((text) => text.toString().trim().toLowerCase(), () => "");
+    if (marker !== name) throw new Error(`${name} has no file REHEARSAL that names it, so nothing was done there. rehearsal-repo.sh makes the repository.`);
+    await deployed(await repo.rev(MAIN));
+  }
+
+  // The runner looks for a login there, and it must not find the real one.
+  const before = process.env.HOME;
+  process.env.HOME = home;
+  let begun = false;
+  try {
+    mkdirSync(path.join(home, "probes"));
+    await isTheOne();
+    begun = true;
+    startRunner();
+    const chosen = ITEMS.filter((item) => !o.names.length || o.names.includes(item));
+    print(`Rehearsal in https://github.com/${name}: ${chosen.join(", ")}`);
+    await Promise.all(chosen.filter((item) => item !== "bypass").map(one));
+    // While it lasts no other item means anything.
+    if (chosen.includes("bypass")) await one("bypass");
+  } finally {
+    await restarting;
+    await stopRunner();
+    if (begun) await cleanUp();
+    await tasky.close();
+    try {
+      await stopLeftovers(slice);
+      // That leaves an empty one.
+      execFileSync("systemctl", ["--user", "stop", slice], { env: { ...process.env, XDG_RUNTIME_DIR: runtimeDir() }, stdio: "ignore", timeout: 30_000 });
+    } catch {
+      lines.line("FAIL", "clean up", `${slice} could not be stopped`);
+    }
+    process.env.HOME = before;
+    rmSync(home, { recursive: true, force: true });
+  }
+  const { text, code } = lines.end();
+  print(text);
+  return code;
+}
+
+if (import.meta.main) {
+  const stop = new AbortController();
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => stop.abort());
+  try {
+    const config = readSettings(process.env);
+    await checkSystemd();
+    if (withoutScope()) throw new Error("Unset RUNNER_ALLOW_NO_SCOPE: the review needs a scope.");
+    process.exit(await rehearse({ config, names: process.argv.slice(2), print: console.log, stop: stop.signal }));
+  } catch (error) {
+    console.error((error as Error).message);
+    process.exit(1);
+  }
+}

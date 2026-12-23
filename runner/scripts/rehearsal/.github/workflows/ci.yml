@@ -1,0 +1,39 @@
+# As in the real repository: the same names, events and order, but the jobs only do what rehearse.sh says.
+name: CI
+
+on:
+  workflow_call:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    name: typecheck, lint, unit + DB/bucket tests, audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: ./rehearse.sh ${{ github.event_name == 'pull_request' && 'ci' || github.event_name == 'workflow_dispatch' && 'dispatch' || 'deploy-ci' }} ${{ github.run_attempt }}
+
+  runner:
+    name: runner typecheck, tests, audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo fine
+
+  e2e:
+    name: Playwright (guards, spikes, live)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo fine

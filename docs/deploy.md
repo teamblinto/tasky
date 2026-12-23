@@ -207,6 +207,17 @@ To stop runs for a while, stop the runner (on its server, as `tasky`: `machinect
 the queue, and they go on when it starts again. A reboot or `update.sh` starts it
 again; `systemctl --user disable --now tasky-runner` keeps it off over a reboot.
 
+Work in a repository, up to the merge into `main`, needs a GitHub App and its
+settings on the runner: [runner/README.md](../runner/README.md#repositories).
+Set those up and rehearse them first. Then turn the workflow on for one project:
+the repository and the shell are in its workflow settings. The App must be on no
+bypass list of the rules for `main`, and the repository uses no merge queue.
+
+To stop only that, turn the workflow off in the project, or stop the runner as
+above. A change that is merged already is still deployed by GitHub. What to do
+with a change that is stuck, a damaged `ship.json` or after a revert for harmful
+code (delete the Actions caches) is in "When a change is stuck" there.
+
 To stop everything, also `gh secret delete RUNNER_TOKEN_HASH --env test`, then
 deploy. Active runs are cancelled within a minute, AI stages act as manual ones,
 and no new run is created. A runner that still runs is refused and keeps asking.
