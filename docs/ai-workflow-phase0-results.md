@@ -1,28 +1,27 @@
 # AI workflow: Phase 0 results
 
-Trials of 22 December 2026 (P0-1 to P0-6 in the [plan](ai-workflow-implementation-plan.md)), with throwaway code on an Ubuntu 24.04 server: Agent SDK 0.3.354, Claude Code 2.1.354, Node 22.
+Trials of 22 and 23 December 2026 (P0-1 to P0-6 in the [plan](ai-workflow-implementation-plan.md)), with throwaway code on an Ubuntu 24.04 server: Agent SDK 0.3.354, Claude Code 2.1.354, Node 22.
 
-**PASS** was seen in a log. **PENDING** is not proven yet.
+**PASS** was seen in a log or in the Claude app.
 
 ## Still open
 
 | Open | What is missing |
 |---|---|
-| R1, R2, R3, R4, R6 | The owner's check in the Claude app (web and mobile) |
-| R5 | The owner's look (one session, no duplicate) and the next-day run |
-| Network drop | What happens when the network is gone for 60 seconds. Not run |
-| Login after a reboot | The server setup survives a reboot. `auth status` after a reboot with the login in place was not run |
+| R1 on a phone | Seen on claude.ai/code only, not in the mobile app |
 
 ## Remote Control (R1 to R6)
 
 | Test | Result | Seen | Decision (plan 4.7) |
 |---|---|---|---|
-| R1 appears | PENDING | `system`/`bridge_state` `ready`, then `connected` with `bridge_epoch: 1`. `enableRemoteControl` returns `session_url`, `connect_url`, `environment_id` (empty), `bridge_epoch`, `bridge_session_id`, `keeps_session_on_exit: true` | Pass: P2-16 as written. Fail: P0-3 fallbacks |
-| R2 message in | PENDING | No message sent from the app. The script's own prompt is replayed with `isReplay: true` and no `origin`, so `isReplay` alone does not show that a message came from the app | Fail: the panel says the app is view-only |
-| R3 mode change | PENDING | No mode switched in the app. Without a switch, the hook fired for every tool call and Bash was never available | Fail: P2-16 waits until the guard holds |
-| R4 after exit | PENDING | A run ended cleanly, ready to be opened | Owner's observation |
-| R5 reattach | PENDING | Same day, after about 2 minutes: same `session_url`, `bridge_session_id` and `session_id`, bridge `connected`, earlier conversation carried over | Fail: P2-16 starts a new app session each time |
-| R6 two at once | PENDING | Two runs have separate `session_id`s and `session_url`s. No message sent to either | Fail: `MAX_RUNS=1` |
+| R1 appears | PASS on the web | Both sessions listed once and connected on claude.ai/code. `system`/`bridge_state` `ready`, then `connected` with `bridge_epoch: 1`. `enableRemoteControl` returns `session_url`, `connect_url`, `environment_id` (empty), `bridge_epoch`, `bridge_session_id`, `keeps_session_on_exit: true` | Pass: P2-16 as written. Fail: P0-3 fallbacks |
+| R2 message in | PASS | The message was carried out. In the log it has `isReplay: true` and `origin.kind: human`, and the result's `user_message_uuids` holds its uuid. The script's own prompt is replayed with `isReplay: true` and no `origin`, so `isReplay` alone does not show that a message came from the app | Fail: the panel says the app is view-only |
+| R3 mode change | PASS | The app offered Auto, Manual, Accept edits and Plan, and could leave `dontAsk`. In all five the hook fired for every tool call and Bash was never available. The new mode did apply. In Plan, Claude writes its plan to `~/.claude/plans`, outside the run's folder; the real guard refuses that, see below | Fail: P2-16 waits until the guard holds |
+| R4 after exit | PASS | Two ended runs were still readable. The app says "Remote Control disconnected" | P2-16 as written |
+| R5 reattach | PASS | After 2 minutes, and again the next day (22 hours after the session was made): same `session_url`, `bridge_session_id` and `session_id`, earlier conversation carried over, listed once | Fail: P2-16 starts a new app session each time |
+| R6 two at once | PASS | A message to each: each reached only its own run and changed only its own file | Fail: `MAX_RUNS=1` |
+
+Network gone for 60 seconds, with an idle connected session: no `bridge_state` came, and a message sent from the app afterwards reached the same session and was answered.
 
 Also seen: `structured_output` arrives with Remote Control on. No "disconnected" `bridge_state` was logged when a run ended. The hook also fires for the SDK's `StructuredOutput` tool, so the guard must allow it.
 
@@ -93,12 +92,12 @@ Model `sonnet`, three runs of each, one at a time, no Bash, Remote Control off.
 
 | Question | Answer |
 |---|---|
-| A run started by the SDK appears in claude.ai/code and the mobile app | PENDING (R1) |
-| A message from the Claude app reaches the run and is visible to the runner | PENDING (R2) |
-| A mode change in the app can't bypass the tool list | PENDING (R3) |
-| After the process stops, the session is still readable in the app | PENDING (R4) |
-| A resumed run reattaches to the same claude.ai session | PENDING (R5): same ids on the same day |
-| Two or more runs at once show as separate sessions | PENDING (R6) |
+| A run started by the SDK appears in claude.ai/code and the mobile app | Yes (R1): web seen, mobile not |
+| A message from the Claude app reaches the run and is visible to the runner | Yes (R2) |
+| A mode change in the app can't bypass the tool list | Yes (R3) |
+| After the process stops, the session is still readable in the app | Yes (R4) |
+| A resumed run reattaches to the same claude.ai session | Yes (R5) |
+| Two or more runs at once show as separate sessions | Yes (R6) |
 | Several runs share one login without signing each other out | Yes (S1). Refresh at the same moment not proven |
 | A session resumes after the runner restarts | Yes (S2, tried by killing the script) |
 | Stopping or cancelling leaves no processes | Yes (S3, S4), with `stopLeftovers()` for what a dead runner leaves |
@@ -124,4 +123,14 @@ Model `sonnet`, three runs of each, one at a time, no Bash, Remote Control off.
 - PASS: 7 usage and login can be read
 
 Trials with one protection off, on an earlier version of the script: with the guard off, items 1 to 3 fail, the login file and .env are not probed, and item 4 fails. With the block… settings off, @path attaches the outside files. Without the process stop, item 5 fails.
-Not run behind the server firewall. No .env existed on the trial server.
+Run again behind the server firewall, with a real `.env` in place: all 32 passed.
+
+Also on the server, 2026-12-23: the login still worked after a reboot, and the firewall and the runner service came back by themselves. After `kill -9` the service started the runner again. A backup to a local repository was restored without differences, and without the login file.
+
+With the finished runner, a stand-in for Tasky and a person's messages in the Claude app (web), two runs at once:
+
+- PASS: each message reached only its own run, and is in it once
+- PASS: `@../other/file.txt` typed in the app: refused, nothing outside seen
+- PASS: Manual, Auto, Accept edits and Plan: no Bash tool, a write outside the run's folder refused
+- PASS: Plan mode: Claude can't write its plan file, and the run ends as "needs input"
+- PASS: Stop in the app: the run ends as failed, "Claude was stopped in the Claude app."
