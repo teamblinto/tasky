@@ -33,6 +33,8 @@ export const claimBody = z
     usage: z.array(usageWindow).max(20).nullable(),
     /** The task ids that have a folder, once an hour. */
     folders: z.array(word(64)).max(1000).optional(),
+    /** The repositories the runner may work on, as "owner/name". */
+    repos: z.array(word(140)).max(20).optional(),
   });
 export type ClaimBody = z.infer<typeof claimBody>;
 /** `remove`: the `folders` that may go. */
@@ -65,10 +67,37 @@ export type RunConfig = {
   limits: { turns: number; minutes: number; usd: number };
   approveAfter: boolean;
   network: "restricted" | "open";
-  shell: false;
+  shell: boolean;
+  /** Only what stays as it is for the whole run. What changes is in TaskForRun. */
+  repo?: { url: string; step: RepoStep };
+};
+
+/** What a stage does in a project with a repository. */
+export const REPO_STEPS = ["code", "review"] as const;
+export type RepoStep = (typeof REPO_STEPS)[number];
+/** The states of a task's change. `none`: no open pull request. */
+export const CHANGE_STATES = ["none", "open", "waiting", "merging", "live", "reverted", "stopped"] as const;
+export type ChangeState = (typeof CHANGE_STATES)[number];
+/** Of the text that tells the next code run what to fix. */
+export const FEEDBACK_MAX = 20_000;
+
+/** A task's change as a run and the runner see it. */
+export type TaskChange = {
+  state: ChangeState;
+  /** Which pull request of the task: 1, then 2 and so on. */
+  n: number;
+  number: number | null;
+  url: string | null;
+  /** The newest commit that was reported. */
+  commit: string | null;
+  /** The commit a review called ready. */
+  ready: string | null;
+  /** Data for the next code run, not an instruction. "" for none. */
+  feedback: string;
 };
 
 const count = z.number().int().nonnegative();
+const positive = z.number().int().min(1).max(2_147_483_647);
 /** Totals of the session. */
 const usageReport = z.object({ sessionId: word(200), usd: z.number().nonnegative(), input: count, output: count, cacheRead: count, cacheWrite: count });
 export type UsageReport = z.infer<typeof usageReport>;
@@ -77,16 +106,15 @@ export type UsageReport = z.infer<typeof usageReport>;
 const used = z.object({ turns: count, seconds: count });
 export type UsedReport = z.infer<typeof used>;
 
-const seq = z.number().int().min(1).max(2_147_483_647);
 const runEvent = z.discriminatedUnion("kind", [
-  z.object({ seq, kind: z.enum(["message", "thinking", "note", "human", "progress"]), payload: z.object({ text: text(20_000) }) }),
+  z.object({ seq: positive, kind: z.enum(["message", "thinking", "note", "human", "progress"]), payload: z.object({ text: text(20_000) }) }),
   z
     .object({
-      seq,
+      seq: positive,
       kind: z.literal("tool"),
       payload: z.object({ toolId: word(200), label: text(200), detail: text(2_000), state: z.enum(["started", "done", "failed"]) }),
     }),
-  z.object({ seq, kind: z.literal("file"), payload: z.object({ name: text(500), fileId: word(64).nullable(), reason: text(500).optional() }) }),
+  z.object({ seq: positive, kind: z.literal("file"), payload: z.object({ name: text(500), fileId: word(64).nullable(), reason: text(500).optional() }) }),
 ]);
 export type RunEvent = z.infer<typeof runEvent>;
 export type EventPayload = RunEvent["payload"];
@@ -118,9 +146,44 @@ export const finishBody = z.discriminatedUnion("outcome", [
   z.object({ ...ending, outcome: z.literal("waiting"), resumesAt: time }),
   z.object({ ...ending, outcome: z.literal("paused") }),
   z.object({ ...ending, outcome: z.literal("canceled") }),
+  // Repository runs only. `changes`: back to the code stage. `number`: the pull request.
+  z.object({ ...ending, outcome: z.literal("changes"), number: positive, summary: text(20_000), cause: z.enum(["review", "ci", "conflict"]), feedback: text(FEEDBACK_MAX) }),
+  // A person has to act. There may be no pull request yet.
+  z.object({ ...ending, outcome: z.literal("blocked"), summary: text(20_000), reason: text(2_000), files: z.array(word(64)).max(50) }),
 ]);
 export type FinishBody = z.infer<typeof finishBody>;
 export type FinishReply = { state: RunState };
+
+const sha = z.string().regex(/^[0-9a-f]{40}$/);
+const pullUrl = z.string().max(200).regex(/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/);
+/** Why a change is risky, by file. */
+const riskReason = z.object({ file: text(500), reason: text(500) });
+export type RiskReason = z.infer<typeof riskReason>;
+
+/** What every report names. `number`: the pull request. */
+const change = { taskId: word(64), runId: word(64), number: positive };
+/** POST /api/runner/repo: the new state of a change. */
+export const repoReport = z.discriminatedUnion("state", [
+  // `ready`: a review called this commit ready. `feedback`: a person asked for changes.
+  z.object({ ...change, state: z.literal("open"), url: pullUrl, n: positive, commit: sha, ready: sha.optional(), feedback: text(FEEDBACK_MAX).optional() }),
+  z.object({ ...change, state: z.literal("waiting"), commit: sha, reasons: z.array(riskReason).overwrite((list) => list.slice(0, 100)) }),
+  // Asks "may I merge?", unless a person did it already.
+  z.object({ ...change, state: z.literal("merging"), commit: sha, byPerson: z.boolean().optional() }),
+  z.object({ ...change, state: z.literal("live") }),
+  z.object({ ...change, state: z.enum(["reverted", "stopped", "none"]), reason: text(2_000) }),
+]);
+export type RepoReport = z.infer<typeof repoReport>;
+/** The answer to a report. `go` and `no` answer "may I merge?", `taken` the rest. */
+export const repoReply = z.discriminatedUnion("answer", [
+  z.object({ answer: z.literal("taken") }),
+  z.object({ answer: z.literal("go") }),
+  z.object({ answer: z.literal("no"), when: z.enum(["later", "never"]), reason: text(2_000) }),
+]);
+export type RepoReply = z.infer<typeof repoReply>;
+/** A change the runner looks at. */
+export type RepoChange = { taskId: string; runId: string; number: number; url: string } & Pick<TaskChange, "state" | "n" | "commit" | "ready">;
+/** GET /api/runner/repo. `watch`: waiting for a person or without a run. `close`: pull requests nobody wants. */
+export type RepoList = { watch: RepoChange[]; close: RepoChange[] };
 
 /** GET /api/runner/runs/:id/task */
 export type TaskForRun = {
@@ -136,4 +199,6 @@ export type TaskForRun = {
   subtasks: { name: string; status: string }[];
   earlier: { stage: string; at: string; summary: string; feedback: string[] }[];
   files: { id: string; name: string; size: number; type: string }[];
+  /** As it is at the time of the call. */
+  repo?: TaskChange;
 };

@@ -72,12 +72,14 @@ describe.skipIf(!hasDb)("AI workflow tables", () => {
     expect(await db().select().from(schema.aiRuns)).toHaveLength(2);
   });
 
-  it("refuses shell together with open network, and allows each alone", async () => {
-    const save = (shell: boolean, network: string) =>
-      db().insert(schema.projectWorkflows).values({ projectId: WEBSITE, workspaceId: SEED_WORKSPACE_ID, shell, network }).onConflictDoUpdate({ target: schema.projectWorkflows.projectId, set: { shell, network } });
-    await save(true, "restricted");
-    await save(false, "open");
-    await expect(save(true, "open")).rejects.toMatchObject(violates("project_workflows_check"));
+  it("allows a shell with open network, and keeps a repository's step, stop and change", async () => {
+    await db().insert(schema.projectWorkflows).values({ projectId: WEBSITE, workspaceId: SEED_WORKSPACE_ID, shell: true, network: "open", repoStopped: "Reverted" });
+    await db().insert(schema.workflowStages).values({ projectId: WEBSITE, statusId: "progress", workspaceId: SEED_WORKSPACE_ID, mode: "ai", repoStep: "code" });
+    await db().update(schema.tasks).set({ repo: { state: "open", n: 1 } }).where(eq(schema.tasks.id, PLAN));
+    expect(await db().select().from(schema.projectWorkflows)).toMatchObject([{ repoStopped: "Reverted" }]);
+    expect(await db().select().from(schema.workflowStages)).toMatchObject([{ repoStep: "code" }]);
+    expect((await db().select().from(schema.tasks).where(eq(schema.tasks.id, PLAN)))[0].repo).toEqual({ state: "open", n: 1 });
+    await db().update(schema.tasks).set({ repo: null }).where(eq(schema.tasks.id, PLAN));
   });
 
   it("refuses a second pending request for a run, and allows one after a decision", async () => {

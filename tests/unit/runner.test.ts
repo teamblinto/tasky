@@ -1,7 +1,7 @@
 // The runner API's bodies (lib/runner.ts): what the runner may send, and
 // that Tasky drops what it doesn't know.
 import { describe, expect, it } from "vitest";
-import { claimBody, eventsBody, finishBody } from "../../lib/runner.ts";
+import { claimBody, eventsBody, FEEDBACK_MAX, finishBody, repoReply, repoReport } from "../../lib/runner.ts";
 
 const claim = { version: "1.0.0", want: 2, login: { ok: true, endsAt: "2027-01-14T10:00:00Z" }, usage: [{ window: "five_hour", percent: 62.5, resetsAt: "2026-12-22T14:00:00+01:00" }], folders: ["k3m9x2qa7d"] };
 const usage = { sessionId: "s", usd: 0.42, input: 1, output: 2, cacheRead: 3, cacheWrite: 4 };
@@ -29,6 +29,8 @@ describe("the runner API's bodies", () => {
       { outcome: "waiting", resumesAt: "2026-12-22T14:00:00Z" },
       { outcome: "paused" },
       { outcome: "canceled" },
+      { outcome: "changes", number: 7, summary: "Two problems", cause: "review", feedback: "Fix them" },
+      { outcome: "blocked", summary: "", reason: "Which one?", files: ["k3m9x2qa7d"] },
     ])
       expect(finishBody.parse(body)).toEqual(body);
   });
@@ -50,6 +52,57 @@ describe("the runner API's bodies", () => {
     ])
       expect(finishBody.parse(more({ ...body, usage: more(usage), used: more(used) }))).toEqual({ ...body, usage, used });
     expect(finishBody.parse({ outcome: "paused", summary: "x" })).toEqual({ outcome: "paused" });
+  });
+
+  // An old runner sends none, and an old Tasky drops it: both directions work.
+  it("takes the repositories a runner lists in its claim", () => {
+    expect(claimBody.parse({ ...claim, repos: ["owner/name"] })).toEqual({ ...claim, repos: ["owner/name"] });
+    expect(claimBody.parse(claim)).not.toHaveProperty("repos");
+    expect(claimBody.safeParse({ ...claim, repos: Array(21).fill("a/b") }).success).toBe(false);
+  });
+
+  const commit = "0123456789abcdef0123456789abcdef01234567";
+  const change = { taskId: "k3m9x2qa7d", runId: "r4x8b3nf6a", number: 7 };
+  const open = { ...change, state: "open", url: "https://github.com/owner/name/pull/7", n: 1, commit };
+  const reports: object[] = [
+    open,
+    { ...open, ready: commit, feedback: "Please rename it" },
+    { ...change, state: "waiting", commit, reasons: [{ file: "db/schema.ts", reason: "the database" }] },
+    { ...change, state: "merging", commit },
+    { ...change, state: "merging", commit, byPerson: true },
+    { ...change, state: "live" },
+    { ...change, state: "reverted", reason: "The deploy failed" },
+    { ...change, state: "stopped", reason: "No result" },
+    { ...change, state: "none", reason: "The pull request was closed" },
+  ];
+  it("takes each report of a change, and drops what it doesn't know", () => {
+    for (const body of reports) expect(repoReport.parse({ ...body, extra: 1 })).toEqual(body);
+  });
+
+  it("refuses a report that doesn't name its pull request", () => {
+    for (const body of reports) expect(repoReport.safeParse({ ...body, number: undefined }).success).toBe(false);
+  });
+
+  it.each<[string, object]>([
+    ["a link to another site", { url: "https://example.com/owner/name/pull/7" }],
+    ["a link that isn't a pull request", { url: "https://github.com/owner/name" }],
+    ["a commit that is no full hash", { commit: "abc1234" }],
+    ["a state nobody reports", { state: "done" }],
+  ])("refuses a report with %s", (_what, over) => expect(repoReport.safeParse({ ...open, ...over }).success).toBe(false));
+
+  it("cuts long words of a change, and never refuses them", () => {
+    const x = "x".repeat(50_000);
+    expect(repoReport.parse({ ...open, feedback: x })).toMatchObject({ feedback: x.slice(0, FEEDBACK_MAX) });
+    const waiting = repoReport.parse({ ...change, state: "waiting", commit, reasons: Array(150).fill({ file: x, reason: x }) });
+    expect(waiting.state === "waiting" && [waiting.reasons.length, waiting.reasons[0].file.length, waiting.reasons[0].reason.length]).toEqual([100, 500, 500]);
+    expect(finishBody.parse({ outcome: "changes", number: 7, summary: x, cause: "ci", feedback: x })).toMatchObject({ feedback: x.slice(0, FEEDBACK_MAX) });
+  });
+
+  it("reads the answers to a report", () => {
+    for (const body of [{ answer: "taken" }, { answer: "go" }, { answer: "no", when: "later", reason: "Stopped" }, { answer: "no", when: "never", reason: "A guest" }])
+      expect(repoReply.parse(body)).toEqual(body);
+    // Never a "go" by mistake.
+    for (const body of [{}, { answer: "yes" }, { answer: "no" }, { answer: "no", reason: "?" }]) expect(repoReply.safeParse(body).success).toBe(false);
   });
 
   const window = claim.usage[0];

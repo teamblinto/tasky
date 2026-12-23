@@ -1006,6 +1006,17 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
       }
     });
 
+    // Until Tasky follows a change (P3-5), these are refused like any unknown body.
+    it.each<FinishBody>([
+      { outcome: "changes", number: 7, summary: "Two problems", cause: "review", feedback: "Fix them" },
+      { outcome: "blocked", summary: "", reason: "Which one?", files: [] },
+    ])("refuses $outcome and writes nothing", async (body) => {
+      const id = await leased();
+      const before = await everything(id);
+      expect(await refused(id, "lease", body)).toEqual([400, "invalid"]);
+      expect({ ...(await everything(id)), run: { ...(await run(id)), leaseUntil: before.run.leaseUntil } }).toEqual(before);
+    });
+
     describe("S6, S7, S9: not done", () => {
       it.each<[string, FinishBody, number, string | null]>([
         ["waiting", { outcome: "waiting", resumesAt: new Date(Date.now() + 90 * MIN).toISOString() }, 90 * 60, "usage_limit"],

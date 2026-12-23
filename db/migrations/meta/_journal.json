@@ -64,6 +64,13 @@
       "when": 1797921843048,
       "tag": "0008_ai_workflow",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798022365471,
+      "tag": "0009_repo_columns",
+      "breakpoints": true
     }
   ]
 }

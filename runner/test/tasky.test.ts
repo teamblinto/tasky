@@ -449,6 +449,20 @@ describe("sizes", () => {
     expect(failed.outcome === "failed" && failed.message.endsWith("the end") && failed.message.length).toBe(2000);
   });
 
+  it("cuts the ends of a repository run to size", async () => {
+    const x = "x".repeat(30_000);
+    expect(await finished({ outcome: "changes", number: 7, summary: x, cause: "ci", feedback: x })).toMatchObject({ summary: x.slice(0, 20_000), feedback: x.slice(0, 20_000) });
+    const files = ["a\0", ...Array.from({ length: 51 }, (_, n) => `f${n}`)];
+    expect(await finished({ outcome: "blocked", summary: x, reason: x, files })).toMatchObject({ reason: x.slice(0, 2000), files: files.slice(1, 51) });
+  });
+
+  it("sends only the repositories Tasky takes", async () => {
+    const t = await serving(() => ({ json: { run: null, pausedUntil: null, remove: [] } }));
+    const repos = ["a b\0", ...Array.from({ length: 21 }, (_, n) => `o/r${n}`)];
+    await t.tasky.claim({ version: "1", want: 0, login: { ok: true, endsAt: null }, usage: null, repos });
+    expect(claimBody.parse(json(t.calls[0])).repos).toEqual(repos.slice(1, 21));
+  });
+
   it("sends needs_input without a question as a bad result", async () => {
     expect(await finished({ outcome: "needs_input", summary: "s", questions: [], sessionId: "abc" })).toMatchObject({ outcome: "failed", code: "bad_result", retryable: false, sessionId: "abc" });
   });

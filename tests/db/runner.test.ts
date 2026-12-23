@@ -1323,6 +1323,18 @@ describe.skipIf(!hasDb || !hasS3)("a run's task and files", () => {
       });
     });
 
+    // Read at every call, not from the config the first claim saved.
+    it("gives the task's change as it is now", async () => {
+      const { id, taskId } = await working();
+      expect(await taskOf(id)).not.toHaveProperty("repo");
+      const change = { state: "open" as const, n: 1, number: 7, url: "https://github.com/owner/name/pull/7", commit: "a".repeat(40), ready: null, feedback: "Shorter" };
+      const save = (repo: object) => db().update(schema.tasks).set({ repo }).where(eq(schema.tasks.id, taskId));
+      await save({ ...change, at: new Date().toISOString(), runId: id, reasons: [], rounds: { review: 1, failed: 0 } });
+      expect((await taskOf(id)).repo).toEqual(change);
+      await save({ ...change, ready: change.commit, feedback: "", at: new Date().toISOString(), runId: id, reasons: [], rounds: { review: 1, failed: 0 } });
+      expect((await taskOf(id)).repo).toEqual({ ...change, ready: change.commit, feedback: "" });
+    });
+
     it("gives no email, token, id of a person or anything of another task", async () => {
       const { id, taskId } = await working();
       await db().update(schema.aiRuns).set({ sessionId: "private-session", remoteSessionId: "private-remote", remoteUrl: "https://claude.ai/code/private", leaseToken: "private-lease" }).where(eq(schema.aiRuns.id, id));

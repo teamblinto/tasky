@@ -111,6 +111,19 @@ describe("the file of a run", () => {
     expect(readFileSync(file(), "utf8")).not.toContain("Private words");
   });
 
+  it.each([
+    { outcome: "changes" as const, number: 7, summary: "Two problems", cause: "review" as const, feedback: "Fix them", used: USED },
+    { outcome: "blocked" as const, summary: "", reason: "Which one?", files: ["k3m9x2qa7d"] },
+  ])("keeps a $outcome end whole, for after a restart", (end) => {
+    const claim = open().claim(job());
+    claim.end(end);
+    const [left] = after(claim);
+    expect(left.state.finish).toEqual(end);
+    // An end that Tasky isn't asked about again.
+    left.settle();
+    expect(readdirSync(dir)).toHaveLength(1);
+  });
+
   it("goes when it is done", () => {
     const claim = open().claim(job());
     claim.end(done);

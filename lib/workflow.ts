@@ -3,7 +3,7 @@
 // status template. Pure; docs/ai-workflow-implementation-plan.md.
 import { z } from "zod";
 import { ID_PATTERN } from "./ids.ts";
-import { RUN_STATES, type RunEvent, type RunState, type UsageReport, type UsageWindow } from "./runner.ts";
+import { RUN_STATES, type RiskReason, type RunEvent, type RunState, type TaskChange, type UsageReport, type UsageWindow } from "./runner.ts";
 import { statusSchema } from "./taskMutations.ts";
 import type { Status } from "./tasks.ts";
 
@@ -17,6 +17,9 @@ export const DEFAULT_LIMITS = { turns: 60, minutes: 30, usd: 5 };
 export type WorkflowStage = { statusId: string; mode: StageMode; instruction: string; approveBefore: boolean; approveAfter: boolean; model: string | null; limits: StageLimits };
 export type WorkflowProject = { instruction: string; model: string | null; dailyRunLimit: number; shell: boolean; network: "restricted" | "open"; repoUrl: string | null };
 export type Workflow = { enabled: boolean; project: WorkflowProject; stages: WorkflowStage[] };
+
+/** `tasks.repo`. `at` and `runId`: the last report and its run. */
+export type TaskRepo = TaskChange & { at: string; runId: string; reasons: RiskReason[]; rounds: { review: number; failed: number } };
 
 /** The states of a run that hasn't ended. */
 export const ACTIVE_STATES: readonly RunState[] = RUN_STATES.slice(0, 5);
