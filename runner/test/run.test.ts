@@ -333,6 +333,19 @@ describe("a run that Claude ends", () => {
     expect(meter.refused).toHaveBeenCalledTimes(1);
   });
 
+  it("does not let the last reading of the usage hold up a stop", async () => {
+    let stop = () => {};
+    let reads = 0;
+    // The second one, at the end, never answers, and the runner is stopped while it waits.
+    const read = () => (++reads < 2 ? Promise.resolve() : new Promise<void>(() => stop()));
+    const t = await setup({ deps: { meter: { event: () => {}, read, refused: () => {} } } });
+    const r = t.start([["say", "Working"], ["sleep", 100], ["done"]]);
+    stop = () => r.stop.abort();
+    await r.done;
+    expect(reads).toBe(2);
+    expect(r.finishes()[0].body.outcome).toBe("completed");
+  });
+
   it("reads the usage again while a run goes on", async () => {
     const meter = { event: () => {}, read: vi.fn(async () => {}), refused: () => {} };
     const t = await setup({ deps: { meter }, times: { usage: 50 } });

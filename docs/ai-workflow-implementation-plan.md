@@ -112,7 +112,7 @@ Confirmed by reading only. Phase 0 tests each one.
 | C22 | The sandbox limits reads to the task folder (§10) | By default it limits writes, not reads. `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1` also turns off its default list of hidden credential files | Deny reads of the home folder and allow the task folder back. Shell is off until Phase 3, but P0-5 tests this now |
 | C23 | `bubblewrap` is the only package needed (§10) | `socat` is needed too. Ubuntu 24.04 also needs an AppArmor profile for `bwrap` | Both are in the server setup (P0-1) |
 | C24 | Web access follows an allowlist (§14) | WebFetch can be limited by a rule. No rule limits WebSearch. Only a hook that sets `allowed_domains` could | The hook does both. P0-5 tests it |
-| C25 | The SDK reports usage as it goes (§9) | `rate_limit_event` arrives only on change and may lack a percentage | Also call `usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET()` on a live session. Keep going without numbers if it fails |
+| C25 | The SDK reports usage as it goes (§9) | `rate_limit_event` arrives only on change. It has no usable `utilization` of its own: the percentages are in `unifiedWindows.<window>.utilization`, which `sdk.d.ts` does not name (check again at each SDK update) | Also call `usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET()` on a live session. Keep going without numbers if it fails |
 
 ### Corrections to the T3 Code table (§16)
 
@@ -1506,9 +1506,9 @@ Later messages: `answer` sends "Answers to your questions:" and the text, `chang
 
 **Changes**
 
-- `readUsage(q: Query): Promise<UsageWindow[] | null>`: the experimental call from C25 when a run starts, every 5 minutes and when it ends. Also use `rate_limit_event`. Convert both to `percent` 0–100 and ISO times: the event uses 0–1 and seconds.
-- `null` on any error. Tasky then keeps the last values. A window whose reset time has passed counts as 0.
-- `readLogin(): Promise<{ ok: boolean; endsAt: string | null }>` runs `claude auth status` at the start and every hour, and at once after an `authentication_failed`. While it isn't ok, check every minute, so runs continue soon after someone signs in.
+- `readUsage(q: Query): Promise<UsageWindow[] | null>`: the experimental call from C25 when a run starts, every 5 minutes and when it ends. Also use `rate_limit_event`, whose percentages are in `unifiedWindows.<window>.utilization` (not named in `sdk.d.ts`; check again at each SDK update). Convert both to `percent` 0–100 and ISO times: the event uses 0–1 and seconds. Send only `five_hour` and `seven_day`: Tasky starts no run while any window it has is nearly full, so a full window of one model would hold the runs of every model.
+- `null` on any error. Tasky then keeps the last values. A window whose reset time has passed counts as 0. A window that Claude doesn't report is left out, never sent as 0, and a reset more than 8 days ahead is dropped, so a wrong time can't hold the runs longer.
+- `readLogin(): Promise<{ ok: boolean; endsAt: string | null }>` runs `claude auth status` at the start and every hour, and at once after an `authentication_failed`. While it isn't ok, check every minute, so runs continue soon after someone signs in. A check that fails keeps the last login. A check that says signed out, without a refusal before it, counts only if a second one 5 seconds later says so too: the login file may just be being written.
 - The end date is the latest possible one. The real end can be up to 3 days earlier, and the 7-day warning leaves room for that.
 
 **T3 Code to reuse:** `apps/server/src/provider/claudeUsageLimits.ts` 22–27, 140–233 and `ClaudeProvider.ts` 482–613 (adapt).

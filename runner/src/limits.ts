@@ -13,6 +13,8 @@ const MINUTE = 60_000;
 /** The longest window is a week: a reset further off is wrong, and would hold the runs until then. */
 const MAX_RESET = 8 * 86_400_000;
 const WAIT_FOR_USAGE = 5_000;
+/** Before the second look at a login that seems lost. */
+const LOOK_AGAIN = 5_000;
 
 /**
  * The windows that hold for every run. Tasky starts none while one of them is
@@ -58,19 +60,23 @@ export async function readUsage(q: Query, now = Date.now()): Promise<UsageWindow
 }
 
 /** What `claude auth status` prints, also when it ends with 1 because nobody is signed in. It holds the account's email: never log it. */
-function authStatus(): Promise<string> {
-  const sdk = createRequire(createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk"));
-  const name = `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`;
-  let claude: string;
-  try {
-    claude = sdk.resolve(`${name}/claude`);
-  } catch {
-    claude = sdk.resolve(`${name}-musl/claude`);
-  }
+export function authStatus(command?: string, timeout = 30_000): Promise<string> {
   // As a run gets it: without the runner's token.
   const env = claudeEnv(process.env, homedir());
   delete env.TMPDIR;
-  return new Promise((done) => execFile(claude, ["auth", "status"], { env, timeout: 30_000 }, (_error, stdout) => done(stdout)));
+  // SIGKILL: the claims wait for this, so it must end.
+  return new Promise((done) => execFile(command ?? claudeProgram(), ["auth", "status"], { env, timeout, killSignal: "SIGKILL" }, (_error, stdout) => done(stdout)));
+}
+
+/** The Claude Code that the SDK brings, which runs use. */
+function claudeProgram(): string {
+  const sdk = createRequire(createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk"));
+  const name = `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`;
+  try {
+    return sdk.resolve(`${name}/claude`);
+  } catch {
+    return sdk.resolve(`${name}-musl/claude`);
+  }
 }
 
 const status = z.object({ loggedIn: z.boolean(), loginExpiresAt: z.string().nullish() });
@@ -79,7 +85,7 @@ const status = z.object({ loggedIn: z.boolean(), loginExpiresAt: z.string().null
  * Whether Claude is signed in, and until when at the latest. Throws when that
  * can't be told: calling it lost would stop every run.
  */
-export async function readLogin(run: () => Promise<string> = authStatus): Promise<ClaimBody["login"]> {
+export async function readLogin(run: () => Promise<string> = () => authStatus()): Promise<ClaimBody["login"]> {
   const out = await run();
   let answer: z.infer<typeof status>;
   try {
@@ -98,8 +104,8 @@ export type Meter = ReturnType<typeof createMeter>;
 type Reported = { utilization?: number; resetsAt?: number; status?: string };
 
 /** Keeps the last of both between runs and claims. */
-export function createMeter(o: { log?: (line: string) => void; now?: () => number; readLogin?: typeof readLogin } = {}) {
-  const { log = () => {}, now = Date.now, readLogin: read = readLogin } = o;
+export function createMeter(o: { log?: (line: string) => void; now?: () => number; readLogin?: typeof readLogin; wait?: (ms: number) => Promise<unknown> } = {}) {
+  const { log = () => {}, now = Date.now, readLogin: read = readLogin, wait = (ms) => new Promise((done) => setTimeout(done, ms)) } = o;
   const windows = new Map<string, UsageWindow>();
 
   /** A report may leave out the percentage or the reset: what is known of the same window stays. */
@@ -114,6 +120,8 @@ export function createMeter(o: { log?: (line: string) => void; now?: () => numbe
   let login: ClaimBody["login"] = { ok: true, endsAt: null };
   let due = -Infinity;
   let refusals = 0;
+  /** How many of them a check has seen. */
+  let checked = 0;
   let unread = false;
 
   return {
@@ -139,8 +147,15 @@ export function createMeter(o: { log?: (line: string) => void; now?: () => numbe
       const began = now();
       if (began < due) return login;
       const before = refusals;
+      const refused = before !== checked;
+      checked = before;
       try {
-        const next = await read();
+        let next = await read();
+        // The login file may just be being written again. After a refusal there is no doubt.
+        if (!next.ok && login.ok && !refused) {
+          await wait(LOOK_AGAIN);
+          next = await read();
+        }
         if (next.ok !== login.ok) log(next.ok ? "Claude is signed in again" : "Claude is not signed in");
         login = next;
         unread = false;

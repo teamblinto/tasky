@@ -225,7 +225,8 @@ describe("stopOnSignals", () => {
   });
 });
 
-describe("the program", () => {
+// Its home is empty, so it is signed out, and looks twice before its first claim.
+describe("the program", { timeout: 30_000 }, () => {
   const TOKEN = `tskr_${"b".repeat(43)}`;
   // Never the home of whoever runs the tests: the runner reads its login there and deletes folders.
   let home: string;

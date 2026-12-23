@@ -195,6 +195,8 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
     if (gone) work.abort();
   };
   const isHalted = new Promise<void>((done) => halted.signal.addEventListener("abort", () => done()));
+  /** The runner stops. Unlike `halted`, also once Claude is done. */
+  const isStopping = new Promise<void>((done) => (stop.aborted ? done() : stop.addEventListener("abort", () => done(), { once: true })));
   /** What an error of a call to Tasky means for the whole run. */
   const heed = (error: unknown) => {
     if (error instanceof RunCanceled) halt("canceled");
@@ -368,7 +370,7 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
         await within(times.interrupt, reading, hasResult);
       }
       // Only an open session answers. A run that is being ended doesn't wait for it.
-      if (state.result && !halted.signal.aborted) await readUsage();
+      if (state.result && !halted.signal.aborted && !stop.aborted) await Promise.race([readUsage(), isStopping]);
       closePrompt();
       await within(times.exit, reading);
       claude.close();

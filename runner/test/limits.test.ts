@@ -1,7 +1,10 @@
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import type { Query, SDKRateLimitInfo } from "@anthropic-ai/claude-agent-sdk";
 import { describe, expect, it, vi } from "vitest";
 import { claimBody } from "../../lib/runner.ts";
-import { createMeter, readLogin, readUsage } from "../src/limits.ts";
+import { authStatus, createMeter, readLogin, readUsage } from "../src/limits.ts";
 
 const NOW = Date.parse("2026-12-23T12:00:00.000Z");
 const HOUR = 3_600_000;
@@ -115,6 +118,44 @@ describe("readLogin", () => {
   });
 });
 
+// The runner is for Linux: elsewhere the program has another name, and there is no shell.
+describe.runIf(process.platform === "linux")("asking the real program", () => {
+  const inFolder = async (work: (dir: string) => Promise<void>) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "tasky-login-"));
+    try {
+      await work(dir);
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  const program = (dir: string, script: string) => {
+    const file = path.join(dir, "claude");
+    writeFileSync(file, `#!/bin/sh\n${script}\n`);
+    chmodSync(file, 0o700);
+    return file;
+  };
+
+  it("finds it, and reads that nobody is signed in", { timeout: 40_000 }, () =>
+    inFolder(async (home) => {
+      vi.stubEnv("HOME", home);
+      expect(await readLogin()).toEqual({ ok: false, endsAt: null });
+    }));
+
+  it("takes what it printed although it ended with 1", () =>
+    inFolder(async (dir) => {
+      const claude = program(dir, `echo '{"loggedIn":false}'; exit 1`);
+      expect(await readLogin(() => authStatus(claude))).toEqual({ ok: false, endsAt: null });
+    }));
+
+  it("fails when it can't be run, or hangs and ignores SIGTERM", { timeout: 10_000 }, () =>
+    inFolder(async (dir) => {
+      await expect(readLogin(() => authStatus(path.join(dir, "gone")))).rejects.toThrow("no answer");
+      const stuck = program(dir, "trap '' TERM\nexec sleep 60");
+      await expect(readLogin(() => authStatus(stuck, 200))).rejects.toThrow("no answer");
+    }));
+});
+
 describe("the meter's login", () => {
   it("is checked at the start, every hour, after a refusal, and every minute while it is lost", async () => {
     let now = 0;
@@ -124,7 +165,7 @@ describe("the meter's login", () => {
       return next;
     });
     const lines: string[] = [];
-    const meter = createMeter({ now: () => now, readLogin: read, log: (line) => lines.push(line) });
+    const meter = createMeter({ now: () => now, readLogin: read, wait: async () => {}, log: (line) => lines.push(line) });
     const at = async (ms: number) => {
       now = ms;
       return (await meter.login()).ok;
@@ -135,18 +176,45 @@ describe("the meter's login", () => {
     next = { ok: false, endsAt: null };
     expect(await at(HOUR)).toBe(false);
     await at(HOUR + 59_999);
-    expect(read).toHaveBeenCalledTimes(2);
+    // Signed out was looked at twice before it counted.
+    expect(read).toHaveBeenCalledTimes(3);
     // A check that fails changes nothing, and is tried again.
     next = new TypeError("spawn /home/x ENOENT");
     expect(await at(HOUR + 60_000)).toBe(false);
     next = { ok: true, endsAt: null };
     expect(await at(HOUR + 120_000)).toBe(true);
     await at(HOUR + 180_000);
-    expect(read).toHaveBeenCalledTimes(4);
+    expect(read).toHaveBeenCalledTimes(5);
     meter.refused();
     await at(HOUR + 180_001);
-    expect(read).toHaveBeenCalledTimes(5);
+    expect(read).toHaveBeenCalledTimes(6);
     expect(lines.join()).not.toContain("/home/x");
+  });
+
+  it("does not call the login lost until a second look a few seconds later says so too", async () => {
+    const answers = [false, true, false, false];
+    const waits: number[] = [];
+    const read = vi.fn(async () => ({ ok: answers.shift()!, endsAt: null }));
+    let now = 0;
+    const lines: string[] = [];
+    const meter = createMeter({ now: () => now, readLogin: read, wait: async (ms) => void waits.push(ms), log: (line) => lines.push(line) });
+    expect((await meter.login()).ok).toBe(true);
+    expect(waits).toEqual([5_000]);
+    expect(lines).toEqual([]);
+    now = HOUR;
+    expect((await meter.login()).ok).toBe(false);
+    expect(read).toHaveBeenCalledTimes(4);
+  });
+
+  it("calls it lost at once when Claude refused it and the check says so", async () => {
+    const wait = vi.fn(async () => {});
+    let ok = true;
+    const meter = createMeter({ readLogin: async () => ({ ok, endsAt: null }), wait });
+    await meter.login();
+    ok = false;
+    meter.refused();
+    expect((await meter.login()).ok).toBe(false);
+    expect(wait).not.toHaveBeenCalled();
   });
 
   it("keeps a refusal that came while a check ran", async () => {
