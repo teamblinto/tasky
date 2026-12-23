@@ -256,6 +256,33 @@ describe("a disk that fails", () => {
     claim.release();
   });
 
+  it("sends that note though the file can still not be read, so the end of the run isn't held up", () => {
+    vi.useFakeTimers();
+    const claim = open().claim(job());
+    claim.add(say("a"), USED);
+    fails.read = "EIO";
+    claim.batch();
+    vi.advanceTimersByTime(61_000);
+    expect(texts(claim.batch())).toEqual([expect.stringContaining("1 events")]);
+    claim.sent();
+    expect([claim.batch(), claim.waiting()]).toEqual([[], 0]);
+    claim.release();
+  });
+
+  it("says nothing when no event was lost with the lines that can't be read", () => {
+    vi.useFakeTimers();
+    const claim = open().claim(job());
+    claim.add(say("a"), USED);
+    drain(claim);
+    claim.session("s1");
+    fails.read = fails.write = "EIO";
+    claim.add(say("b"), USED);
+    claim.batch();
+    vi.advanceTimersByTime(61_000);
+    expect(texts(claim.batch())).toEqual(["b"]);
+    claim.release();
+  });
+
   it("still knows what waits when memory gets full while the file can't be read", () => {
     const claim = open({ memory: 20_000 }).claim(job());
     for (let n = 0; n < 5; n++) claim.add(say(`${n}`), USED);
