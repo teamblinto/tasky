@@ -31,7 +31,7 @@ peer=tasky-test-peer
 tmp=$(mktemp -d)
 in_ns() { sudo ip netns exec "$ns" "$@"; }
 cleanup() {
-	sudo ip netns pids "$ns" | xargs -r sudo kill
+	for n in "$ns" "$peer"; do sudo ip netns pids "$n" | xargs -r sudo kill; done
 	sudo ip netns del "$ns"
 	sudo ip netns del "$peer"
 	rm -rf "$tmp"
@@ -95,15 +95,19 @@ in_ns ip link set lo up
 in_ns ip link add d0 type dummy
 in_ns ip addr add 10.0.0.2/24 dev d0
 in_ns ip link set d0 up
+# A public address of its own: only 'fib daddr type local' refuses this one.
+in_ns ip addr add 192.0.2.2/32 dev d0
 in_ns ip route add default dev d0
 sudo ip link add v0 netns "$ns" type veth peer name v1 netns "$peer"
 in_ns ip addr add 10.9.0.1/24 dev v0
 in_ns ip link set v0 up
 sudo ip netns exec "$peer" ip addr add 10.9.0.2/24 dev v1
 sudo ip netns exec "$peer" ip link set v1 up
+sudo ip netns exec "$peer" ip link set lo up
 if [ "$ipv6" ]; then
 	in_ns ip addr add fd00::2/64 dev d0 nodad
 	in_ns ip -6 route add default dev d0
+	in_ns ip addr add 2001:db8::2/128 dev d0 nodad
 fi
 # listen <port> <address>. '::' takes IPv4 too.
 listen() {
@@ -114,6 +118,20 @@ if [ "$ipv6" ]; then all=::; fi
 listen 8000 "$all"
 listen 22 0.0.0.0
 listen 53 127.0.0.53
+sudo ip netns exec "$peer" python3 -m http.server 8000 --bind 10.9.0.2 >/dev/null 2>&1 &
+sudo ip netns exec "$peer" curl -sS -o /dev/null --noproxy '*' --retry 10 --retry-connrefused http://10.9.0.2:8000/
+# DNS is mostly UDP: something that answers there, and a question to it.
+in_ns python3 -c 'import socket
+s = socket.socket(type=socket.SOCK_DGRAM)
+s.bind(("127.0.0.53", 53))
+while True:
+    s.sendto(*s.recvfrom(64))' &
+ask='import socket
+s = socket.socket(type=socket.SOCK_DGRAM)
+s.settimeout(1)
+s.connect(("127.0.0.53", 53))
+s.send(b"?")
+s.recv(64)'
 for url in http://127.0.0.1:8000/ http://127.0.0.1:22/ http://127.0.0.53:53/; do
 	in_ns curl -sS -o /dev/null --noproxy '*' --retry 10 --retry-connrefused "$url"
 done
@@ -126,20 +144,36 @@ expect() {
 }
 expect 0 "$ns" root http://127.0.0.1:8000/
 expect 0 "$ns" tasky http://127.0.0.53:53/
+udp=
+for _ in 1 2 3 4 5; do
+	if in_ns python3 -c "$ask" 2>/dev/null; then udp=1; break; fi
+	sleep 1
+done
+[ "$udp" ] || fail "no answer over UDP on 127.0.0.53, also not for root"
+in_ns runuser -u tasky -- python3 -c "$ask" || fail "tasky gets no DNS over UDP"
 expect 7 "$ns" tasky http://127.0.0.1:8000/
 expect 7 "$ns" tasky http://10.0.0.2:8000/
-expect 7 "$ns" tasky http://10.0.0.1/
-expect 7 "$ns" tasky http://169.254.169.254/
+expect 0 "$ns" root http://192.0.2.2:8000/
+expect 7 "$ns" tasky http://192.0.2.2:8000/
+# Without their rule these would leave by d0 and get no answer (28).
+for address in 10.0.0.1 100.64.0.1 169.254.169.254 172.16.0.1 192.0.0.1 192.168.0.1 198.18.0.1; do
+	expect 7 "$ns" tasky "http://$address/"
+done
 expect 28 "$ns" root http://10.0.0.1/
 expect 28 "$ns" tasky http://192.0.2.1/
 # From outside: SSH's port only.
 expect 0 "$peer" root http://10.9.0.1:22/
 expect 28 "$peer" root http://10.9.0.1:8000/
+# And answers to what the server asked for come back in.
+expect 0 "$ns" root http://10.9.0.2:8000/
 if [ "$ipv6" ]; then
 	expect 0 "$ns" root "http://[::1]:8000/"
 	expect 7 "$ns" tasky "http://[::1]:8000/"
 	expect 7 "$ns" tasky "http://[fd00::2]:8000/"
-	expect 7 "$ns" tasky "http://[fd00::1]/"
+	expect 7 "$ns" tasky "http://[2001:db8::2]:8000/"
+	for address in fd00::1 fec0::1 64:ff9b::1 64:ff9b:1::1; do
+		expect 7 "$ns" tasky "http://[$address]/"
+	done
 	expect 28 "$ns" root "http://[fd00::1]/"
 	expect 28 "$ns" tasky "http://[2001:db8::1]/"
 else
