@@ -123,6 +123,12 @@ describe("a change that a person merged", () => {
     await look({ watch: [item()] }, { answer });
     expect(w.calls).toEqual(["begin", last]);
   });
+
+  it("is left to the loop when Tasky refuses it and ship.json can't be removed", async () => {
+    const drop = async () => Promise.reject(new Error("no"));
+    const { lines } = await look({ watch: [item()] }, { ships: { ...w.ships, drop }, answer: async () => Promise.reject(new TaskyError(409, "bad_state")) });
+    expect([w.calls, lines.length]).toEqual([["begin", "hand over"], 1]);
+  });
 });
 
 it("looks only for a merge or a close at one that is open without a run", async () => {

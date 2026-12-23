@@ -200,9 +200,23 @@ describe.skipIf(windows)("the review stage", () => {
 
   it("is tried again, and touches nothing, when those files can't be kept at all", async () => {
     start();
-    const wrap = (r: Repo) => ({ ...r, setAside: async () => Promise.reject(new GitError("git commit-tree failed")), release: () => expect.unreachable(), mergeMain: async () => expect.unreachable(), checkout: async () => expect.unreachable() });
-    expect((await run({ wrap })).end).toMatchObject({ outcome: "failed", retryable: true });
+    const repo = w.clone();
+    await repo.fetch("t");
+    await repo.prepare(B1, { name: "app[bot]", email: "app@example.com" });
+    const file = path.join(repo.files, "ui/unfinished.ts");
+    writeFileSync(file, "export {};\n");
+    const touched = vi.fn();
+    const wrap = (r: Repo) => ({ ...r, setAside: async () => Promise.reject(new GitError(`git commit-tree failed:\nno space ${SECRET}`)), release: () => touched("release"), mergeMain: async () => touched("merge"), checkout: async () => touched("checkout") }) as Repo;
+    const first = await run({ wrap });
+    expect(first.end).toMatchObject({ outcome: "failed", retryable: true });
+    expect(first.log).toEqual([expect.stringMatching(/\(git commit-tree failed: no space \[.*\]\)$/)]);
+    expect(touched).not.toHaveBeenCalled();
+    expect(existsSync(file)).toBe(true);
     nothingMerged();
+    // The note is there too, so the next try keeps them.
+    expect((await run()).end.outcome).toBe("completed");
+    const [kept] = (await repo.git("for-each-ref", "--format=%(objectname)", `refs/tasky/dropped/${B1}/`)).toString().trim().split("\n");
+    expect((await repo.git("show", `${kept}:ui/unfinished.ts`)).toString()).toBe("export {};\n");
   });
 
   it("takes what a killed command's sandbox left for no work", async () => {
