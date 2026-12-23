@@ -2,12 +2,27 @@
 // run unsafe or unable to work stops the start. A message names the variable
 // and never repeats its value: it may be a key or a token.
 
+import { createPrivateKey } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
+
+export type GitHubSettings = {
+  appId: string;
+  /** The key itself, read once. */
+  keyPem: string;
+  /** `owner/name`. No other repository is ever called. */
+  repos: string[];
+  /** Whose approval on GitHub counts, by `id`; `login` is for mentions. */
+  approvers: { login: string; id: number }[];
+};
+
 export type Config = {
   url: string;
   token: string;
   maxRuns: number;
   webDomains: string[];
   runMemoryMax: string;
+  /** Unset: no repository work, as before. */
+  github?: GitHubSettings;
 };
 
 /** Each would sign Claude in as someone other than the server's own login, or send it elsewhere. */
@@ -47,7 +62,45 @@ export function loadConfig(env: NodeJS.ProcessEnv, system = { uid: process.getui
   const runMemoryMax = env.RUN_MEMORY_MAX || "2G";
   if (!/^[1-9]\d*[KMGT]?$/.test(runMemoryMax)) throw new Error("RUN_MEMORY_MAX must be a size such as 2G or 512M.");
 
-  return { url: taskyUrl(env.TASKY_URL), token, maxRuns, webDomains, runMemoryMax };
+  const github = githubSettings(env);
+  return { url: taskyUrl(env.TASKY_URL), token, maxRuns, webDomains, runMemoryMax, ...(github && { github }) };
+}
+
+const GITHUB = ["GITHUB_APP_ID", "GITHUB_APP_KEY_FILE", "REPO_ALLOWLIST", "REPO_APPROVERS"] as const;
+
+function githubSettings(env: NodeJS.ProcessEnv): GitHubSettings | undefined {
+  const unset = GITHUB.filter((name) => !env[name]);
+  if (unset.length === GITHUB.length) return undefined;
+  if (unset.length) throw new Error(`Set ${unset.join(", ")} too, or none of ${GITHUB.join(", ")}.`);
+  const [appId, keyFile, allowlist, approverList] = GITHUB.map((name) => env[name]!);
+  const items = (value: string) => value.split(",").map((item) => item.trim()).filter(Boolean);
+
+  if (!/^[1-9]\d*$/.test(appId)) throw new Error("GITHUB_APP_ID must be the App's id, a number.");
+  const repos = items(allowlist);
+  if (!repos.length || !repos.every((r) => /^[A-Za-z0-9-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/.test(r))) throw new Error("REPO_ALLOWLIST must be repositories as owner/name, separated by commas.");
+  const approvers = items(approverList).map((item) => {
+    const [, login, id] = /^([A-Za-z0-9-]+):([1-9]\d*)$/.exec(item) ?? [];
+    if (!login) throw new Error("REPO_APPROVERS must be login:id of GitHub users, separated by commas.");
+    return { login, id: Number(id) };
+  });
+  if (!approvers.length) throw new Error("REPO_APPROVERS must name somebody.");
+  return { appId, keyPem: readKey(keyFile), repos, approvers };
+}
+
+/** No message of this quotes the path or what is in the file. */
+function readKey(file: string): string {
+  let pem: string;
+  try {
+    const stat = statSync(file);
+    // Windows has no such modes; the runner itself runs on Linux.
+    if (process.platform !== "win32" && stat.mode & 0o077) throw new Error("open");
+    pem = readFileSync(file, "utf8");
+    if (createPrivateKey(pem).asymmetricKeyType !== "rsa") throw new Error("type");
+  } catch (error) {
+    if ((error as Error).message === "open") throw new Error("GITHUB_APP_KEY_FILE can be read or written by others: chmod 600 it.");
+    throw new Error("GITHUB_APP_KEY_FILE must be a file with the App's private key, readable by the runner.");
+  }
+  return pem;
 }
 
 function taskyUrl(value: string | undefined): string {

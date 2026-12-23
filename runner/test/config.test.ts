@@ -1,4 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { generateKeyPairSync } from "node:crypto";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.ts";
 
 const TOKEN = `tskr_${"a".repeat(43)}`;
@@ -88,5 +92,61 @@ describe("loadConfig", () => {
       expect(() => load({ [name]: value })).toThrow(name);
       expect(() => load({ [name]: value })).not.toThrow("hunter2");
     });
+  });
+});
+
+describe("the GitHub settings", () => {
+  // Made for this run of the tests.
+  const PEM = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }) as string;
+  const dir = mkdtempSync(path.join(tmpdir(), "tasky-config-"));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (name: string, text: string, mode = 0o600) => {
+    const file = path.join(dir, name);
+    writeFileSync(file, text);
+    chmodSync(file, mode);
+    return file;
+  };
+  const github = { GITHUB_APP_ID: "1234", GITHUB_APP_KEY_FILE: write("key.pem", PEM), REPO_ALLOWLIST: "acme/app, acme/other.js", REPO_APPROVERS: "alice:7, bob-2:8" };
+
+  it("reads them", () => {
+    expect(load(github).github).toEqual({ appId: "1234", keyPem: PEM, repos: ["acme/app", "acme/other.js"], approvers: [{ login: "alice", id: 7 }, { login: "bob-2", id: 8 }] });
+  });
+
+  it("is as before without them, also when they are empty", () => {
+    expect(load()).not.toHaveProperty("github");
+    expect(load({ GITHUB_APP_ID: "", GITHUB_APP_KEY_FILE: "", REPO_ALLOWLIST: "", REPO_APPROVERS: "" })).not.toHaveProperty("github");
+  });
+
+  it.each(Object.keys(github))("wants all of them or none: %s missing", (name) => {
+    expect(() => load({ ...github, [name]: "" })).toThrow(name);
+  });
+
+  it.each([
+    ["GITHUB_APP_ID", "app-1"],
+    ["REPO_ALLOWLIST", "app"],
+    ["REPO_ALLOWLIST", "acme/.."],
+    ["REPO_ALLOWLIST", "https://github.com/acme/app"],
+    ["REPO_ALLOWLIST", " , "],
+    ["REPO_APPROVERS", "alice"],
+    ["REPO_APPROVERS", "@alice:7"],
+    ["REPO_APPROVERS", "alice:0"],
+    ["REPO_APPROVERS", " , "],
+    ["GITHUB_APP_KEY_FILE", path.join(dir, "no-such-file")],
+    ["GITHUB_APP_KEY_FILE", dir],
+    ["GITHUB_APP_KEY_FILE", write("text.pem", "hunter2")],
+  ])("refuses %s=%j and does not repeat it", (name, value) => {
+    expect(() => load({ ...github, [name]: value })).toThrow(name);
+    expect(() => load({ ...github, [name]: value })).not.toThrow(/hunter2|no-such-file/);
+  });
+
+  // Windows has no file modes: every file there looks readable by all.
+  if (process.platform === "win32") console.log("Skipped on Windows: the key file's modes (no POSIX file modes there). CI runs them.");
+  it.skipIf(process.platform === "win32").each([0o640, 0o604, 0o620, 0o666])("refuses a key file with mode %o", (mode) => {
+    const file = write(`key-${mode}.pem`, PEM, mode);
+    expect(() => load({ ...github, GITHUB_APP_KEY_FILE: file })).toThrow("chmod 600");
+  });
+
+  it.skipIf(process.platform === "win32")("takes a key file that only the owner can read", () => {
+    expect(load({ ...github, GITHUB_APP_KEY_FILE: write("key-400.pem", PEM, 0o400) }).github).toBeDefined();
   });
 });

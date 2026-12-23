@@ -143,7 +143,7 @@ export async function start(config: Config, o: { stop: AbortSignal; log: (line: 
   const meter = createMeter({ log, readLogin: o.readLogin });
   const runs = createRuns({
     meter,
-    redactor: createRedactor({ token: config.token, log }),
+    redactor: createRedactor({ token: config.token, secrets: config.github && [config.github.keyPem], log }),
     webDomains: config.webDomains,
     limits: { memoryMax: config.runMemoryMax, slice },
     spool: createSpool({ dir: spool, log }),

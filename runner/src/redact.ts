@@ -151,20 +151,37 @@ export type Redactor = {
   redact: (text: string) => string;
   /** Whether a file, or its name, holds a secret. Finds it in UTF-8 and UTF-16. */
   isIn: (data: Uint8Array | string) => Promise<boolean>;
+  /** One more secret, such as a token that was just made. */
+  keep: (secret: string) => void;
 };
 
 /**
- * Knows the runner's token and Claude's login, `.claude/.credentials.json` in
+ * Knows the runner's token, `secrets`, what `keep` is told and Claude's login, `.claude/.credentials.json` in
  * `home`, which is looked at on every call, since Claude Code renews it. What
  * was once in it stays known. While it can't be read, that goes to `log`, and
  * the token, the known values and the patterns still count.
  */
-export function createRedactor({ token, home = homedir(), log = () => {} }: { token: string; home?: string; log?: (line: string) => void }): Redactor {
+export function createRedactor({ token, secrets = [], home = homedir(), log = () => {} }: { token: string; secrets?: string[]; home?: string; log?: (line: string) => void }): Redactor {
   const file = path.join(home, ".claude", ".credentials.json");
   const known = new Set<string>();
-  let forms = allForms([token]);
+  // Of a key in PEM, each line: a part of it is as secret as the whole.
+  const fixed = [token, ...secrets.flatMap((s) => s.split("\n").filter((line) => !line.startsWith("-----")))];
+  let forms = allForms(fixed);
   let seen = "";
   let trouble = "";
+
+  function remember(values: string[]): void {
+    for (const value of values) {
+      // Again at the end, as the newest.
+      known.delete(value);
+      known.add(value);
+    }
+    for (const value of known) {
+      if (known.size <= MAX_KNOWN) break;
+      known.delete(value);
+    }
+    forms = allForms([...fixed, ...known]);
+  }
 
   function look(): void {
     let now = "missing";
@@ -175,16 +192,7 @@ export function createRedactor({ token, home = homedir(), log = () => {} }: { to
       if (now && now === seen) return;
       const { version, values, whole } = readLogin(file);
       now = version;
-      for (const value of values) {
-        // Again at the end, as the newest.
-        known.delete(value);
-        known.add(value);
-      }
-      for (const value of known) {
-        if (known.size <= MAX_KNOWN) break;
-        known.delete(value);
-      }
-      forms = allForms([token, ...known]);
+      remember(values);
       if (!whole) problem = "not complete";
     } catch (error) {
       problem = (error as NodeJS.ErrnoException).code ?? "not a login file";
@@ -196,6 +204,7 @@ export function createRedactor({ token, home = homedir(), log = () => {} }: { to
   look();
 
   return {
+    keep: (secret) => remember([secret]),
     redact(text) {
       look();
       return redactWith(text, forms);
