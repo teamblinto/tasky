@@ -114,9 +114,9 @@ export async function readRequestNotes(tx: Tx, emit: Emit, workspaceId: string, 
 }
 
 /**
- * The note to a workspace's owner about the runner's login. No task, and no
- * switch turns it off: work stops without it. `dedupeKey` makes it at most
- * once per person. Emits: inbox new to the owner.
+ * A note to one person about the runner's login, or a repository's queue that
+ * stopped (server/repo.ts). No task, and no switch turns it off: work stops.
+ * `dedupeKey` makes it at most once per person. Emits: inbox new to them.
  */
 export async function notifyRunner(tx: Tx, workspaceId: string, ownerId: string, text: string, dedupeKey: string, emit: Emit): Promise<void> {
   const [made] = await tx

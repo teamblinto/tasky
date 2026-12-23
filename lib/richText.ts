@@ -196,6 +196,21 @@ export function markdownToHtml(markdown: unknown): string {
   return sanitizeRichHtml(html.join(""));
 }
 
+/**
+ * Sanitised HTML with only the links into `repoUrl`: another one could pose as
+ * one of Tasky's buttons, so it is written out as its words and address.
+ */
+export function onlyRepoLinks(html: string, repoUrl: string): string {
+  const own = `${repoUrl}/`.toLowerCase();
+  // The sanitiser writes every anchor in one form, with ">" escaped in its attributes.
+  return html.replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/g, (link, attrs: string, words: string) => {
+    const href = / href="([^"]*)"/.exec(attrs)?.[1] ?? "";
+    // As the browser resolves it: "a/../.." leaves the repository.
+    if (URL.canParse(href) && new URL(href).href.toLowerCase().startsWith(own)) return link;
+    return !href || href === words ? words : `${words} (${href})`;
+  });
+}
+
 // Recent results by input. Views call these for every comment, note and
 // description on each render, mostly with the same strings. Bounded by size
 // as well as count; big entries (embedded images) are kept apart so they
