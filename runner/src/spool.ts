@@ -13,7 +13,7 @@ import { chmodSync, closeSync, constants, fdatasync, fdatasyncSync, fstatSync, f
 import path from "node:path";
 import { z } from "zod";
 import { isValidId } from "../../lib/ids.ts";
-import type { FailCode, FinishBody, RunEvent, RunJob, UsedReport } from "../../lib/runner.ts";
+import { finishBody, type FinishBody, type RunEvent, type RunJob, type UsedReport } from "../../lib/runner.ts";
 import type { NewEvent } from "./tasky.ts";
 
 const MiB = 1024 * 1024;
@@ -46,20 +46,6 @@ const event = z.discriminatedUnion("kind", [
   z.object({ seq: count, kind: z.literal("file"), payload: z.object({ name: z.string(), fileId: z.string().nullable(), reason: z.string().optional() }) }),
 ]) satisfies z.ZodType<RunEvent>;
 const used = z.object({ turns: z.number(), seconds: z.number() });
-const ending = {
-  usage: z.object({ sessionId: z.string(), usd: z.number(), input: count, output: count, cacheRead: count, cacheWrite: count }).optional(),
-  used: used.optional(),
-  sessionId: z.string().optional(),
-};
-const finish = z.discriminatedUnion("outcome", [
-  z.object({ ...ending, outcome: z.literal("completed"), summary: z.string(), files: z.array(z.string()) }),
-  z.object({ ...ending, outcome: z.literal("needs_input"), summary: z.string(), questions: z.array(z.string()) }),
-  z.object({ ...ending, outcome: z.literal("failed"), code: z.string().transform((code) => code as FailCode), message: z.string(), retryable: z.boolean() }),
-  z.object({ ...ending, outcome: z.literal("waiting"), resumesAt: z.string() }),
-  z.object({ ...ending, outcome: z.literal("paused") }),
-  z.object({ ...ending, outcome: z.literal("canceled") }),
-]) satisfies z.ZodType<FinishBody>;
-
 const HEAD = z.object({
   v: z.literal(1),
   id: z.string(),
@@ -83,7 +69,8 @@ const STATE = z.object({
   begun: z.boolean().optional(),
   /** The runner was asked to stop: no crash. */
   stopping: z.boolean().optional(),
-  finish: finish.optional(),
+  // Tasky's own parser, so no outcome or field is forgotten here.
+  finish: finishBody.optional(),
   /** The lease is gone. */
   lost: z.boolean().optional(),
 });
@@ -171,7 +158,8 @@ function missing({ thoughts, details, messages }: ReturnType<typeof thin>["gone"
 }
 
 /** After these, Tasky doesn't try the run again by itself. */
-const isFinal = (end: FinishBody | undefined) => end?.outcome === "completed" || end?.outcome === "needs_input" || (end?.outcome === "failed" && !end.retryable);
+const isFinal = (end: FinishBody | undefined) =>
+  end?.outcome === "completed" || end?.outcome === "needs_input" || end?.outcome === "changes" || end?.outcome === "blocked" || (end?.outcome === "failed" && !end.retryable);
 
 type Options = { log: (line: string) => void; limit: number; memory: number; /** The files of earlier claims of the run go. */ dropEarlier: (claim: Claim) => void; onRemove: (claim: Claim) => void };
 /** What is in a file that was there: `at` is where the first event is that Tasky doesn't have. */

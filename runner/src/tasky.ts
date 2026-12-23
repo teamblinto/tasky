@@ -6,7 +6,7 @@
 //
 // What the callers must do themselves: remove secrets from a text before it
 // gets here, since this cuts texts that are too long.
-import type { ClaimBody, ClaimReply, EventsBody, EventsReply, FinishBody, FinishReply, RunEvent, TaskForRun, UsageReport, UsedReport } from "../../lib/runner.ts";
+import { FEEDBACK_MAX, type ClaimBody, type ClaimReply, type EventsBody, type EventsReply, type FinishBody, type FinishReply, type RunEvent, type TaskForRun, type UsageReport, type UsedReport } from "../../lib/runner.ts";
 
 const TIMEOUT = 30_000;
 /** For a file's bytes: 25 MiB, Tasky's limit, takes 210 s at 1 Mbit/s. */
@@ -221,7 +221,7 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
     async finish(run: string, lease: string, body: FinishBody, signal?: AbortSignal): Promise<FinishReply> {
       const send = (b: string) => post<FinishReply>("finish", runPath(run, "finish"), b, (a) => typeof a.state === "string", { lease, signal });
       const full = fitFinish(body);
-      const bare: FinishBody = { ...full, usage: undefined, sessionId: undefined, used: undefined, ...(full.outcome === "completed" ? { files: [] } : {}) };
+      const bare: FinishBody = { ...full, usage: undefined, sessionId: undefined, used: undefined, ...(full.outcome === "completed" || full.outcome === "blocked" ? { files: [] } : {}) };
       const failed: FinishBody = { outcome: "failed", code: "bad_result", message: "Tasky refused the result of this run.", retryable: false };
       let refused: unknown;
       // Never the same body again after a 400: a finished run must not be repeated.
@@ -309,7 +309,12 @@ const isWord = (value: string | undefined, max: number): value is string => !!va
 const start = (text: string, max: number) => text.slice(0, max);
 
 function fitClaim(body: ClaimBody): ClaimBody {
-  return { ...body, usage: body.usage && body.usage.filter((w) => isWord(w.window, 64)).slice(0, 20), folders: body.folders?.slice(0, 1000) };
+  return {
+    ...body,
+    usage: body.usage && body.usage.filter((w) => isWord(w.window, 64)).slice(0, 20),
+    folders: body.folders?.slice(0, 1000),
+    repos: body.repos?.filter((name) => isWord(name, 140)).slice(0, 20),
+  };
 }
 
 const fitUsage = (usage: UsageReport | undefined) => (usage && isWord(usage.sessionId, 200) ? usage : undefined);
@@ -372,6 +377,10 @@ export function fitFinish(body: FinishBody): FinishBody {
     case "needs_input":
       if (!body.questions.length) return { ...ending, outcome: "failed", code: "bad_result", message: "Claude asked for input without a question.", retryable: false };
       return { ...body, ...ending, summary: start(body.summary, 20_000), questions: body.questions.slice(0, 10).map((q) => start(q, 2000)) };
+    case "changes":
+      return { ...body, ...ending, summary: start(body.summary, 20_000), feedback: start(body.feedback, FEEDBACK_MAX) };
+    case "blocked":
+      return { ...body, ...ending, summary: start(body.summary, 20_000), reason: start(body.reason, 2000), files: body.files.filter((id) => isWord(id, 64)).slice(0, 50) };
     case "failed":
       // Of an error output the end says what happened.
       return { ...body, ...ending, message: body.message.slice(-2000) };

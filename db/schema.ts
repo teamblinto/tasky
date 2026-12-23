@@ -568,6 +568,8 @@ export const tasks = pgTable(
     blockNoteHtml: text("block_note_html"),
     /** [{ title, url }] */
     links: jsonb("links").notNull().default([]),
+    /** TaskRepo (lib/workflow.ts): the task's change in the project's repository. */
+    repo: jsonb("repo"),
     /** The day it was completed (the prototype keeps a day, not a moment). */
     completedAt: date("completed_at"),
     lastDone: date("last_done"),
@@ -953,6 +955,8 @@ export const projectWorkflows = pgTable(
     shell: boolean("shell").notNull().default(false),
     network: text("network").notNull().default("restricted"),
     repoUrl: text("repo_url"),
+    /** Why the repository's queue is stopped; null: it isn't. */
+    repoStopped: text("repo_stopped"),
     updatedBy: text("updated_by").references(() => user.id, { onDelete: "set null" }),
     updatedAt: tstz("updated_at").notNull().defaultNow(),
     createdAt: createdAt(),
@@ -960,7 +964,6 @@ export const projectWorkflows = pgTable(
   (t) => [
     check("project_workflows_daily_run_limit_check", sql`${t.dailyRunLimit} between 1 and 500`),
     check("project_workflows_network_check", sql`${t.network} in ('restricted', 'open')`),
-    check("project_workflows_check", sql`not (${t.shell} and ${t.network} = 'open')`),
   ],
 );
 
@@ -978,6 +981,8 @@ export const workflowStages = pgTable(
     approveBefore: boolean("approve_before").notNull().default(false),
     approveAfter: boolean("approve_after").notNull().default(false),
     model: text("model"),
+    /** RepoStep (lib/runner.ts). */
+    repoStep: text("repo_step"),
     /** { turns?, minutes?, usd? } */
     limits: jsonb("limits").notNull().default({}),
     createdAt: createdAt(),

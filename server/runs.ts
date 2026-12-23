@@ -25,7 +25,7 @@ import type { ClaimBody, ClaimReply, EventsBody, EventsReply, FinishBody, Finish
 import { formatDate } from "../lib/dateFormat.ts";
 import { personalOf } from "../lib/settings.ts";
 import { AI_NAME } from "../lib/taskDetail.ts";
-import { ACTIVE_STATES, addUsage, DEFAULT_LIMITS, DEFAULT_MODEL, MAX_CHANGES, nextStage, NO_USAGE, WORKFLOW_SCHEMAS, type AiRunner, type Decision, type RunEventsPage, type RunResult, type RunUsage, type RunView, type StageMode, type TaskRun } from "../lib/workflow.ts";
+import { ACTIVE_STATES, addUsage, DEFAULT_LIMITS, DEFAULT_MODEL, MAX_CHANGES, nextStage, NO_USAGE, WORKFLOW_SCHEMAS, type AiRunner, type Decision, type RunEventsPage, type RunResult, type RunUsage, type RunView, type TaskRepo, type StageMode, type TaskRun } from "../lib/workflow.ts";
 import { projectStatuses, taskFromRow, withOutOfSprint, type Task } from "../lib/tasks.ts";
 import { cleanHtml } from "./comments.ts";
 import { publish, type Routed } from "./events.ts";
@@ -455,6 +455,7 @@ export async function loadTaskForRun(runId: string): Promise<TaskForRun> {
       priority: t.priority,
       due: t.due,
       links: t.links,
+      repo: t.repo,
       project: schema.projects.name,
       statuses: schema.projects.statuses,
     })
@@ -495,6 +496,7 @@ export async function loadTaskForRun(runId: string): Promise<TaskForRun> {
     : [];
   const f = schema.files;
   const files = await db.select({ id: f.id, name: f.name, size: f.size, type: f.mime }).from(f).where(filesOfTask(task)).orderBy(asc(f.createdAt), asc(f.id));
+  const change = task.repo as TaskRepo | null;
   return {
     name: task.name,
     description: runText(task.descHtml),
@@ -518,6 +520,7 @@ export async function loadTaskForRun(runId: string): Promise<TaskForRun> {
       feedback: changes.filter((y) => y.runId === x.id).map((y) => y.text ?? ""),
     })),
     files,
+    ...(change && { repo: { state: change.state, n: change.n, number: change.number, url: change.url, commit: change.commit, ready: change.ready, feedback: change.feedback } }),
   };
 }
 
@@ -843,6 +846,10 @@ async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: 
   };
 
   switch (body.outcome) {
+    // Refused like an unknown body until Tasky follows changes (P3-5).
+    case "changes":
+    case "blocked":
+      throw new HttpError(400, "invalid");
     case "waiting":
       // Never at once: it costs no attempt, so a wrong time would start it again and again.
       return requeue(Math.max(Date.parse(body.resumesAt) - now.getTime(), 60_000), { ...spared, waitReason: "usage_limit" });

@@ -230,11 +230,23 @@ describe("the program", { timeout: 30_000 }, () => {
   const TOKEN = `tskr_${"b".repeat(43)}`;
   // Never the home of whoever runs the tests: the runner reads its login there and deletes folders.
   let home: string;
+  let group: number | undefined;
   beforeEach(() => void (home = mkdtempSync(path.join(tmpdir(), "tasky-main-"))));
-  afterEach(() => rmSync(home, { recursive: true, force: true }));
+  afterEach(async () => {
+    // After a crash, the `claude auth status` that the program started goes on for seconds and writes to this home.
+    const signal = (name: "SIGKILL" | 0) => process.kill(-group!, name);
+    if (group && process.platform !== "win32") {
+      try {
+        signal("SIGKILL");
+      } catch {} // Nothing was left.
+      await vi.waitFor(() => expect(() => signal(0)).toThrow("ESRCH"), 5_000);
+    }
+    rmSync(home, { recursive: true, force: true });
+  });
 
   function program(env: Record<string, string>, args: string[] = []) {
-    const child = spawn(process.execPath, [...args, path.join(import.meta.dirname, "../src/main.ts")], { env: { PATH: process.env.PATH, HOME: home, XDG_RUNTIME_DIR: "/no/such/folder", RUNNER_ALLOW_NO_SCOPE: "1", ...env } });
+    const child = spawn(process.execPath, [...args, path.join(import.meta.dirname, "../src/main.ts")], { detached: process.platform !== "win32", env: { PATH: process.env.PATH, HOME: home, XDG_RUNTIME_DIR: "/no/such/folder", RUNNER_ALLOW_NO_SCOPE: "1", ...env } });
+    group = child.pid;
     let output = "";
     child.stdout.on("data", (d) => (output += d));
     child.stderr.on("data", (d) => (output += d));
