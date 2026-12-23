@@ -9,6 +9,7 @@ import type { RunJob, TaskForRun, UsageReport, UsedReport } from "../../lib/runn
 import { queryOptions } from "./claude.ts";
 import { deliver } from "./deliver.ts";
 import { claudeEnv, launchClaude, type ScopeLimits } from "./launch.ts";
+import type { Meter } from "./limits.ts";
 import { createOutbox } from "./outbox.ts";
 import { nextMessage } from "./prompt.ts";
 import { cleaner, createReader } from "./reader.ts";
@@ -44,6 +45,8 @@ export const TIMES = {
   /** For an earlier run of the same task to be gone. */
   earlier: 5 * 60_000,
   memoryAgain: 1_000,
+  /** Between two readings of the usage windows while Claude works. */
+  usage: 5 * 60_000,
   /** For the files of a result. */
   save: 15 * 60_000,
   /** The same once the runner stops: the process ends 45 s after the signal. */
@@ -63,6 +66,8 @@ export type RunDeps = {
   spool: Spool;
   /** Ids, codes and names of errors only. */
   log: (line: string) => void;
+  /** Takes what Claude says about its usage windows and the login. */
+  meter?: Pick<Meter, "event" | "read" | "refused">;
   /** Where projects/ is. */
   home?: string;
   /** The rest is for tests. */
@@ -306,6 +311,8 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
       }
     };
     const timer = setInterval(check, times.check);
+    const readUsage = () => (q && state.initialised !== undefined ? deps.meter?.read(q) : undefined);
+    const usageTimer = setInterval(() => void readUsage(), times.usage);
 
     try {
       const options = queryOptions(now, dir, {
@@ -334,7 +341,10 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
               remote?.changed(bridge);
               continue;
             }
+            const started = state.initialised !== undefined;
             reader.read(message);
+            if (!started) void readUsage();
+            if (message.type === "rate_limit_event") deps.meter?.event(message.rate_limit_info);
             if (state.initialised !== undefined) {
               remote ??= connectRemote(claude, job, (now) => {
                 line(`${now.state} in the Claude app`);
@@ -357,6 +367,8 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
         claude.interrupt().catch(() => {});
         await within(times.interrupt, reading, hasResult);
       }
+      // Only an open session answers. A run that is being ended doesn't wait for it.
+      if (state.result && !halted.signal.aborted) await readUsage();
       closePrompt();
       await within(times.exit, reading);
       claude.close();
@@ -366,6 +378,7 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
       line(`Claude could not be started (${nameOf(error)})`);
     } finally {
       clearInterval(timer);
+      clearInterval(usageTimer);
       remote?.stop();
       closePrompt();
       try {
@@ -473,6 +486,7 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
         continue;
       }
       const outcome = classify(ended);
+      if (outcome.outcome === "failed" && outcome.code === "login") deps.meter?.refused();
       if (outcome.outcome === "completed") return withFiles(outcome, tools);
       if (outcome.outcome === "needs_input") return { ...outcome, summary: clean(outcome.summary), questions: outcome.questions.map(clean).filter((question) => question.trim()) };
       if (outcome.outcome === "failed") return { ...outcome, message: clean(outcome.message).slice(0, 2_000) };

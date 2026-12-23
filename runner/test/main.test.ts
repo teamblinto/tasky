@@ -32,6 +32,23 @@ const start = (tasky: Tasky, execute: Execute, maxRuns = 2, folders = none) => {
 };
 
 describe("serve", () => {
+  it("sends the login and the usage the meter has, asked anew for each claim", async () => {
+    vi.useFakeTimers({ now: 0 });
+    const bodies: ClaimBody[] = [];
+    const f = fake((body) => (bodies.push(body), idle));
+    let ok = false;
+    const usage = [{ window: "five_hour", percent: 12, resetsAt: null }];
+    const stop = new AbortController();
+    const meter = { login: async () => ({ ok, endsAt: null }), usage: () => usage };
+    const done = serve({ tasky: f.tasky, maxRuns: 1, execute: async () => {}, folders: none, meter, stop: stop.signal, log: () => {} });
+    await vi.advanceTimersByTimeAsync(0);
+    ok = true;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(bodies.map((b) => [b.login.ok, b.usage])).toEqual([[false, usage], [true, usage]]);
+    stop.abort();
+    await done;
+  });
+
   it("tells which tasks have a folder at the start and every hour, and removes the ones that may go", async () => {
     vi.useFakeTimers({ now: 0 });
     const told: [number, string[]][] = [];

@@ -5,6 +5,7 @@ import path from "node:path";
 import type { ClaimBody, RunJob } from "../../lib/runner.ts";
 import pkg from "../package.json" with { type: "json" };
 import { loadConfig, type Config } from "./config.ts";
+import { createMeter, type Meter, type readLogin } from "./limits.ts";
 import { createRedactor } from "./redact.ts";
 import { createRuns, type RunDeps } from "./run.ts";
 import { checkSystemd, RUNS_SLICE, stopLeftovers, withoutScope } from "./scope.ts";
@@ -29,9 +30,9 @@ const MAX_HOLD = 120_000;
 /** The service must be down within 50 s of SIGTERM. */
 const HARD_STOP = 45_000;
 
-/** `unheard`: no new run while it is true (`createRuns`). */
-export async function serve(o: { tasky: Tasky; maxRuns: number; execute: Execute; folders: Folders; unheard?: () => boolean; stop: AbortSignal; log: (line: string) => void }): Promise<void> {
-  const { tasky, maxRuns, execute, folders, unheard = () => false, stop, log } = o;
+/** `unheard`: no new run while it is true (`createRuns`). `meter`: the login and the usage that each claim reports. */
+export async function serve(o: { tasky: Tasky; maxRuns: number; execute: Execute; folders: Folders; unheard?: () => boolean; meter?: Pick<Meter, "login" | "usage">; stop: AbortSignal; log: (line: string) => void }): Promise<void> {
+  const { tasky, maxRuns, execute, folders, unheard = () => false, meter, stop, log } = o;
   const running = new Set<Promise<void>>();
   /** Since when Tasky answers claims though a run is still unheard. */
   let heldSince: number | undefined;
@@ -42,7 +43,10 @@ export async function serve(o: { tasky: Tasky; maxRuns: number; execute: Execute
   let foldersAt = -Infinity;
 
   while (!stop.aborted) {
-    const body: ClaimBody = { version: pkg.version, want: places(), login: { ok: true, endsAt: null }, usage: null };
+    const login = meter ? await meter.login() : { ok: true, endsAt: null };
+    // The check can take a moment.
+    if (stop.aborted) break;
+    const body: ClaimBody = { version: pkg.version, want: places(), login, usage: meter?.usage() ?? null };
     // A claim is tried until it works, and what it asks for may be out of date by then.
     const quit = new AbortController();
     const watch = setInterval(() => {
@@ -111,7 +115,7 @@ function crashed(error: unknown): void {
  * runner needs its own of all three, since every process in the slice is ended
  * first, and every file sent. `deps` is for tests.
  */
-export async function start(config: Config, o: { stop: AbortSignal; log: (line: string) => void; home?: string; slice?: string; spool?: string; deps?: Partial<RunDeps> }): Promise<void> {
+export async function start(config: Config, o: { stop: AbortSignal; log: (line: string) => void; home?: string; slice?: string; spool?: string; deps?: Partial<RunDeps>; readLogin?: typeof readLogin }): Promise<void> {
   const { stop, log, home, slice = RUNS_SLICE, spool = path.join(home ?? homedir(), "runner", "spool") } = o;
   try {
     await stopLeftovers(slice);
@@ -136,7 +140,9 @@ export async function start(config: Config, o: { stop: AbortSignal; log: (line: 
     return reply;
   };
 
+  const meter = createMeter({ log, readLogin: o.readLogin });
   const runs = createRuns({
+    meter,
     redactor: createRedactor({ token: config.token, log }),
     webDomains: config.webDomains,
     limits: { memoryMax: config.runMemoryMax, slice },
@@ -154,6 +160,7 @@ export async function start(config: Config, o: { stop: AbortSignal; log: (line: 
     execute: runs.execute,
     folders: { list: () => taskFolders({ home, log }), remove: (ids) => removeFolders(ids, { home, isRunning: runs.isRunning, log }) },
     unheard: runs.unheard,
+    meter,
     stop,
     log,
   });

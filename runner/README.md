@@ -2,10 +2,7 @@
 
 A program that carries out Tasky's AI runs with Claude, on a server of its own. Tasky's image does not include it.
 
-It claims runs and carries them out, but it is not ready for a real server yet. Don't start it against a live Tasky before it has these:
-
-- It always reports the login as fine and no usage, so Tasky neither warns before the login ends nor waits when the usage limit is near.
-- It has had no complete trial on a server.
+It claims runs and carries them out, but it is not ready for a real server yet: it has had no complete trial on a server. Don't start it against a live Tasky before that.
 
 ## Requirements
 
