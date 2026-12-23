@@ -8,7 +8,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { query, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { RunJob, TaskForRun, UsageReport, UsedReport } from "../../lib/runner.ts";
-import { openChange, type RepoDeps } from "./change.ts";
+import { openChange, type Begun, type Change, type RepoDeps } from "./change.ts";
 import { hasShell, queryOptions } from "./claude.ts";
 import { deliver } from "./deliver.ts";
 import { createGate } from "./guard.ts";
@@ -20,6 +20,7 @@ import { cleaner, createReader } from "./reader.ts";
 import type { Redactor } from "./redact.ts";
 import { bridgeState, connectRemote, type REMOTE_TIMES } from "./remote.ts";
 import { classify, fail, isSessionGone, repoAnswer, stoppedOutcome, usageReport, type Ended, type Outcome, type Stopped } from "./result.ts";
+import { openReview } from "./review.ts";
 import { scopeName, stopScope, wasKilledForMemory } from "./scope.ts";
 import type { Claim, Spool } from "./spool.ts";
 import { BadToken, fitFinish, LeaseLost, RunCanceled, sleep, TaskyError, type NewEvent, type Tasky } from "./tasky.ts";
@@ -84,7 +85,7 @@ export type RunDeps = {
   times?: Partial<typeof TIMES> & { gather?: number; silence?: number; pace?: number; remote?: typeof REMOTE_TIMES };
   scope?: (job: RunJob) => string;
   launch?: typeof launchClaude;
-  openChange?: typeof openChange;
+  openChange?: (o: Parameters<typeof openChange>[0]) => Change;
   beginCommand?: typeof beginCommand;
   statfs?: (dir: string) => Record<"bavail" | "bsize" | "files" | "ffree", number>;
   stopScope?: typeof stopScope;
@@ -284,7 +285,7 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
   }
 
   /** The task's change, for a run with a repository, and the AGENTS.md of its `main`. */
-  let change: ReturnType<typeof openChange> | undefined;
+  let change: Change | undefined;
   let agents = "";
 
   /** Claude, once, until no process of it is left. */
@@ -464,14 +465,15 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
   }
 
   /** What Claude leaves: the change in the repository, then the result's files. Claude is done by now, and its scope is gone. */
-  async function delivered(result: Extract<Outcome, { outcome: "completed" | "blocked" }>, title: string | undefined, tools: ReturnType<typeof taskyTools>): Promise<Outcome> {
+  async function delivered(result: Extract<Outcome, { outcome: "completed" | "blocked" }>, answer: string | undefined, tools: ReturnType<typeof taskyTools>): Promise<Begun | Outcome> {
     let timer: NodeJS.Timeout | undefined;
     const hurry = () => void (timer = setTimeout(() => work.abort(), times.saveInStop));
     if (stop.aborted) hurry();
     else stop.addEventListener("abort", hurry);
     unsaved = [];
     try {
-      const outcome = change && result.outcome === "completed" ? await change.end(result, title ?? "", work.signal) : result;
+      const outcome = change && result.outcome === "completed" ? await change.end(result, answer ?? "", work.signal) : result;
+      if (!("outcome" in outcome)) return outcome;
       if (outcome.outcome !== "completed" && outcome.outcome !== "blocked") return outcome;
       const files = await tools.saveListed(outcome.files, times.save);
       // Tasky cuts it at 20,000: the note must still be there.
@@ -530,23 +532,28 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
       return fail("start_failed", "The files of this task could not be prepared.", true);
     }
     clean = cleaner(redactor.redact, dir, homedir());
+    const step = job.config.repo?.step;
+    let from = job.sessionId;
     if (job.config.repo) {
-      change = (deps.openChange ?? openChange)({ job, task, dir, home: deps.home, tasky, redactor, clean, deps: deps.repository, log: line });
+      change = (deps.openChange ?? (step === "review" ? openReview : openChange))({ job, task, dir, home: deps.home, tasky, redactor, clean, deps: deps.repository, log: line });
       try {
         const begun = await change.begin(halted.signal);
         if (why) return ending();
         if ("outcome" in begun) return begun;
         ({ task, agents } = begun);
+        if (begun.fresh) from = null;
       } catch (error) {
         if (why) return ending();
         throw error;
       }
     }
 
-    for (let resume = job.sessionId; ; resume = null) {
+    /** What the sessions before this one cost, if there are several. */
+    let spent = 0;
+    for (let resume = from; ; resume = null) {
       const seconds = job.config.limits.minutes * 60 - used().seconds;
       if (seconds <= 0) return stoppedOutcome("time_limit");
-      const now = { ...job, sessionId: resume, config: { ...job.config, limits: { ...job.config.limits, ...left } } };
+      const now = { ...job, sessionId: resume, config: { ...job.config, limits: { ...job.config.limits, turns: left.turns - turns, usd: left.usd - spent } } };
       const { ended, tools, gone, cleared } = await session(now, dir, task, seconds);
       if (!gone) return why === "canceled" ? ending() : fail("claude_error", "Claude could not be stopped.");
       if (resume && !why && cleared && isSessionGone(ended)) {
@@ -557,8 +564,21 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
       if (outcome.outcome === "failed" && outcome.code === "login") deps.meter?.refused();
       // The runner's own git comes after these. Any other end, such as a usage limit, says more than this.
       if (!cleared && ["completed", "blocked", "needs_input"].includes(outcome.outcome)) return why ? ending() : stoppedOutcome("stuck_command");
-      if (outcome.outcome === "completed") return delivered(outcome, repoAnswer(ended.result, "code")?.title, tools);
-      if (outcome.outcome === "blocked") return delivered({ ...outcome, reason: clean(outcome.reason) }, undefined, tools);
+      if (outcome.outcome === "completed" || outcome.outcome === "blocked") {
+        const said = repoAnswer(ended.result, step ?? "code");
+        const next = await delivered(outcome.outcome === "blocked" ? { ...outcome, reason: clean(outcome.reason) } : outcome, step === "review" ? said?.review : said?.title, tools);
+        if ("outcome" in next) return next;
+        // The change moved while Claude reviewed it, so it is reviewed once more, by a new session.
+        if (why || stop.aborted) return why ? ending() : stoppedOutcome("paused");
+        ({ task, agents } = next);
+        spent += ended.result?.total_cost_usd ?? 0;
+        if (left.turns - turns < 1) return fail("turn_limit", "Claude reached the turn limit of this stage.");
+        if (left.usd - spent <= 0) return fail("size_limit", "Claude reached the cost limit of this stage.");
+        // The finish tells the last session's only.
+        if (usage) await tasky.sendEvents(job.id, job.lease, { events: [], usage }, work.signal).catch(heed);
+        if (why) return ending();
+        continue;
+      }
       if (outcome.outcome === "needs_input") return { ...outcome, summary: clean(outcome.summary), questions: outcome.questions.map(clean).filter((question) => question.trim()) };
       if (outcome.outcome === "failed") return { ...outcome, message: clean(outcome.message).slice(0, 2_000) };
       return outcome;

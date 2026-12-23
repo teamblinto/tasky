@@ -38,7 +38,7 @@ const MAIN = "refs/remotes/origin/main";
 const AGAIN = 5;
 /** How often the comment is tried. */
 const TELLINGS = 20;
-/** By this the runner knows its own comment again. */
+/** By this, right after the mentions, the runner knows its own comment again. A review's comment can have it further down, as the name of a file. */
 const NOTE = "This change was merged, but its deploy did not succeed.";
 
 /** In ms. */
@@ -338,7 +338,7 @@ export function createShips(o: {
     try {
       const bot = await github.botLogin();
       const there = await github.comments(f.name, ship.number);
-      if (!there.some((c) => c.user?.login === bot && c.body.includes(NOTE))) await github.comment(f.name, ship.number, redactor.redact(`${NOTE} ${text}`), { approvers: true });
+      if (!there.some((c) => c.user?.login === bot && c.body.replace(/^(?:@\S+\s+)*/, "").startsWith(NOTE))) await github.comment(f.name, ship.number, redactor.redact(`${NOTE} ${text}`), { approvers: true });
       f.told = true;
     } catch (error) {
       log(`the comment on the pull request was not sent: ${nameOf(error)}`);

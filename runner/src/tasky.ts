@@ -6,7 +6,7 @@
 //
 // What the callers must do themselves: remove secrets from a text before it
 // gets here, since this cuts texts that are too long.
-import { FEEDBACK_MAX, type ClaimBody, type ClaimReply, type EventsBody, type EventsReply, type FinishBody, type FinishReply, type RepoReply, type RepoReport, type RunEvent, type TaskForRun, type UsageReport, type UsedReport } from "../../lib/runner.ts";
+import { FEEDBACK_MAX, type ClaimBody, type ClaimReply, type EventsBody, type EventsReply, type FinishBody, type FinishReply, type RepoList, type RepoReply, type RepoReport, type RunEvent, type TaskForRun, type UsageReport, type UsedReport } from "../../lib/runner.ts";
 
 const TIMEOUT = 30_000;
 /** For a file's bytes: 25 MiB, Tasky's limit, takes 210 s at 1 Mbit/s. */
@@ -238,6 +238,9 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
 
     /** The new state of a change in the repository. Without a lease: a change outlives its run. */
     report: (body: RepoReport, signal?: AbortSignal) => post<RepoReply>("report", "repo", body, (a) => typeof a.answer === "string", { signal }),
+
+    /** The changes that wait for a person or have no run, and the pull requests to close. */
+    changes: (signal?: AbortSignal) => call("changes", "repo", { signal }, answer<RepoList>((a) => Array.isArray(a.watch) && Array.isArray(a.close))),
 
     getTask: (run: string, lease: string, signal?: AbortSignal) =>
       held(run, lease, { signal }, (c) => call("task", runPath(run, "task"), c, answer<TaskForRun>((a) => typeof a.name === "string"))),

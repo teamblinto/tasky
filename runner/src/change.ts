@@ -4,11 +4,12 @@
 // made here. A run can be killed after any step and comes back as the same run,
 // so each step first asks what is there.
 import path from "node:path";
-import type { RepoReport, RunJob, TaskChange, TaskForRun } from "../../lib/runner.ts";
+import { repoName, type RepoReport, type RunJob, type TaskChange, type TaskForRun } from "../../lib/runner.ts";
 import { clean, cleanTitle, GitHubError, type GitHub, type Pull } from "./github.ts";
 import type { Redactor } from "./redact.ts";
 import { GitError, openRepo, PushRefused, type Repo, type Who } from "./repo.ts";
 import { fail, stoppedOutcome, type Outcome } from "./result.ts";
+import type { ReviewDeps } from "./review.ts";
 import { sleep, TaskyError, type Tasky } from "./tasky.ts";
 import { limited, writeOutput } from "./workspace.ts";
 
@@ -27,16 +28,25 @@ export type RepoDeps = {
   github: Pick<GitHub, "token" | "botLogin" | "pulls" | "createPull" | "updatePull">;
   /** `REPO_ALLOWLIST`: `owner/name` in lower case. */
   repos: string[];
+  /** What a review needs besides. Without it no change is reviewed or merged. */
+  review?: ReviewDeps;
   /** The rest is for tests. */
   open?: (o: Parameters<typeof openRepo>[0]) => Repo;
   time?: number;
   again?: number;
 };
 
-type Blocked = Extract<Outcome, { outcome: "blocked" }>;
-type Completed = Extract<Outcome, { outcome: "completed" }>;
+/** What the stages have in common. `begin`: `fresh` if Claude must not go on with an earlier session. `answer`: the title of a code run, or a review's "ready" or "changes". `end` can ask for Claude once more. */
+export type Begun = { task: TaskForRun; agents: string; fresh?: boolean };
+export type Change = {
+  begin: (signal: AbortSignal) => Promise<Begun | Outcome>;
+  end: (said: Completed, answer: string, signal: AbortSignal) => Promise<Begun | Outcome>;
+};
 
-const blocked = (reason: string, { summary, files }: Pick<Blocked, "summary" | "files"> = { summary: reason, files: [] }): Blocked => ({ outcome: "blocked", summary, reason, files });
+type Blocked = Extract<Outcome, { outcome: "blocked" }>;
+export type Completed = Extract<Outcome, { outcome: "completed" }>;
+
+export const blocked = (reason: string, { summary, files }: Pick<Blocked, "summary" | "files"> = { summary: reason, files: [] }): Blocked => ({ outcome: "blocked", summary, reason, files });
 
 /** Tries `go` again while GitHub is out of reach. What it refuses for good is thrown at once. */
 export async function keepTrying<T>(go: () => Promise<T>, { signal, time = TIME, again = AGAIN }: { signal: AbortSignal; time?: number; again?: number }): Promise<T> {
@@ -54,10 +64,25 @@ export async function keepTrying<T>(go: () => Promise<T>, { signal, time = TIME,
   }
 }
 
+/** The end of a run after an error that doesn't come from its signal. */
+export function judge(error: unknown, words: string, o: { clean: (text: string) => string; log: (line: string) => void }, said?: Completed): Outcome {
+  // Without its line breaks, git's text can't pass for lines of the log.
+  o.log(`${words} (${error instanceof GitHubError ? `GitHub ${error.status}` : error instanceof TaskyError ? error.message : error instanceof GitError ? o.clean(error.message).replace(/\s+/g, " ") : ((error as Error | null)?.name ?? "Error")})`);
+  if (error instanceof GitHubError && !error.passing) return blocked(`GitHub refused what the runner asked for. ${o.clean(error.message)}`, said);
+  if (error instanceof TaskyError) return blocked("Tasky did not take the runner's report about the pull request.", said);
+  return fail("network", words, true);
+}
+
 /** The App, on the runner's commits. */
 export async function botWho(github: Pick<GitHub, "botLogin">): Promise<Who> {
   const name = await github.botLogin();
   return { name, email: `${name}@users.noreply.github.com` };
+}
+
+/** Work an earlier run left in the files must outlast their next use. `next`: the branch that goes on with them, if one does. */
+export async function setAside(repo: Repo, who: Who, o: { clean: (text: string) => string; log: (line: string) => void }, next?: string): Promise<void> {
+  const lost = await repo.setAside(who, next);
+  if (lost.length) o.log(o.clean(`git could not keep ${lost.length} unfinished files of an earlier run: ${lost.slice(0, 20).join(", ")}`));
 }
 
 /**
@@ -130,7 +155,7 @@ async function newIn(repo: Repo, data: Buffer, commit: string, name: string): Pr
   return Buffer.from([...text.split("\n").filter((line) => !known.has(line)), newKey(text, olds) ?? ""].join("\n"), "latin1");
 }
 
-/** `clean`: from `cleaner`. `deps`: undefined without the App's settings. */
+/** The Plan and the code stage; review.ts has the review. `clean`: from `cleaner`. `deps`: undefined without the App's settings. */
 export function openChange(o: {
   job: RunJob;
   task: TaskForRun;
@@ -144,7 +169,7 @@ export function openChange(o: {
 }) {
   const { job, task, dir, tasky, redactor, deps } = o;
   const { url, step } = job.config.repo!;
-  const name = /^https:\/\/github\.com\/([^/]+\/[^/]+)$/i.exec(url)?.[1].toLowerCase() ?? "";
+  const name = repoName(url) ?? "";
   const github = deps?.github as RepoDeps["github"];
   const { time = TIME, again } = deps ?? {};
   const was = task.repo;
@@ -194,10 +219,7 @@ export function openChange(o: {
       return await go();
     } catch (error) {
       if (signal.aborted) throw error;
-      o.log(`${words} (${error instanceof GitHubError ? `GitHub ${error.status}` : error instanceof TaskyError ? error.message : ((error as Error | null)?.name ?? "Error")})`);
-      if (error instanceof GitHubError && !error.passing) return blocked(`GitHub refused what the runner asked for. ${o.clean(error.message)}`, said);
-      if (error instanceof TaskyError) return blocked("Tasky did not take the runner's report about the pull request.", said);
-      return fail("network", words, true);
+      return judge(error, words, o, said);
     }
   }
 
@@ -212,13 +234,6 @@ export function openChange(o: {
     if (commit && !(await repo.git("merge-base", "--is-ancestor", commit, pull.head.sha).then(() => true, () => false))) await keep(commit);
   }
 
-  /** Work an earlier run left in the files must outlast their next use. */
-  async function setAside(signal: AbortSignal, next?: string): Promise<void> {
-    who = await tries(signal, () => botWho(github));
-    const lost = await repo.setAside(who, next);
-    if (lost.length) o.log(o.clean(`git could not keep ${lost.length} unfinished files of an earlier run: ${lost.slice(0, 20).join(", ")}`));
-  }
-
   /** Puts the branch back. A merge of main alone can't be taken back, and stays. */
   async function takeBack(): Promise<void> {
     await repo.undo(branch).catch((error: unknown) => {
@@ -229,16 +244,15 @@ export function openChange(o: {
   async function begin(signal: AbortSignal): Promise<{ task: TaskForRun; agents: string } | Outcome> {
     // Tasky answered the claim, but the list on this server decides.
     if (!deps?.repos.includes(name)) return blocked("This runner may not work on the project's repository. REPO_ALLOWLIST on its server must name it.");
-    // shortcut: until the review stage is built (P3-11).
-    if (step === "review") return blocked("This runner can't review a change yet.");
     if (was?.state === "merging") return stoppedOutcome("paused");
 
     return judged(signal, "The files of the repository could not be prepared.", async () => {
       repo = (deps.open ?? openRepo)({ home: o.home, dir, taskId: job.taskId, repo: name });
       await fetch(signal);
+      who = await tries(signal, () => botWho(github));
       const agents = (await repo.git("cat-file", "blob", `${MAIN}:AGENTS.md`).catch(() => "")).toString();
       if (step !== "code") {
-        await setAside(signal);
+        await setAside(repo, who, o);
         await repo.checkout(MAIN);
         return { task, agents };
       }
@@ -255,7 +269,7 @@ export function openChange(o: {
         if (known) await reportClosed(known, signal);
         known = null;
       }
-      await setAside(signal, branch);
+      await setAside(repo, who, o, branch);
       signal.throwIfAborted();
       const prepared = await repo.prepare(branch, who);
       conflicts = prepared.conflicts;

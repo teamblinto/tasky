@@ -170,10 +170,10 @@ describe("before anything is opened", () => {
     expect(existsSync(path.join(home, "git"))).toBe(false);
   });
 
-  it("takes the address in any case, and leaves a review to a later runner", async () => {
-    const s = stage(world(), { job: jobWith({ url: "https://github.com/Acme/App", step: "review" }) });
-    expect(await s.begin(never())).toMatchObject({ outcome: "blocked", reason: expect.stringContaining("review") });
-    expect(s.opened).not.toHaveBeenCalled();
+  it("takes the address in any case", async () => {
+    const w = world();
+    w.state.repo = change({ state: "merging" });
+    expect(await stage(w, { job: jobWith({ url: "https://github.com/Acme/App" }) }).begin(never())).toEqual({ outcome: "paused" });
   });
 
   it("waits while the task's change is being merged", async () => {

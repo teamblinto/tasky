@@ -347,8 +347,10 @@ describe("the program", { timeout: 30_000 }, () => {
     const t = await fakeTasky(() => ({ json: idle }));
     const p = program({ TASKY_URL: t.url, RUNNER_TOKEN: TOKEN, GITHUB_APP_ID: "1", GITHUB_APP_KEY_FILE: key, REPO_ALLOWLIST: "Acme/App", REPO_APPROVERS: "someone:1" });
     try {
-      await vi.waitFor(() => expect(t.calls.length).toBeGreaterThan(0), { timeout: 10_000 });
-      expect(claimBody.parse(JSON.parse(t.calls[0].body.toString())).repos).toEqual(["acme/app"]);
+      // The look at the waiting changes may come first.
+      const claim = () => t.calls.find((c) => c.url.endsWith("/claim"));
+      await vi.waitFor(() => expect(claim()).toBeDefined(), { timeout: 10_000 });
+      expect(claimBody.parse(JSON.parse(claim()!.body.toString())).repos).toEqual(["acme/app"]);
     } finally {
       p.child.kill("SIGKILL");
       await t.close();
