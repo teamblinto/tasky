@@ -841,11 +841,11 @@ Every row happens in one transaction together with the listed data. "Events" are
 | S8b | `queued` → `running` | The old runner calls `events` or `finish` with the token kept in S8, before anyone claimed the run | Runner | Lease renewed, `wait_reason` null. `attempt` doesn't change. A finish is then handled as usual |
 | S9 | `running` → `failed` | `failed` not retryable, or a third failed attempt or lost lease (`runner_lost`). Not for code `login` | Runner or job | `error`, `finished_at`, lease ended |
 | S10 | `running` → `awaiting_input` | `needs_input` | Runner | `input` request, comment, notes, usage |
-| S11 | `awaiting_input` → `queued` | Answer | Member or above | Request `answered` with the text, `attempt` 0, `next_at` now, token cleared |
+| S11 | `awaiting_input` → `queued` | Answer | Member or above | Request `answered` with the text, `attempt` 0, the limits count from here, `next_at` now, token cleared |
 | S12 | `running` → `awaiting_approval` | `completed` and approval after; or the starter is no longer active, is a guest, or can't open the project | Runner | `result`, `result` request, comment, notes |
 | S13 | `running` → `succeeded` | `completed`, no approval needed | Runner | `result`, comment, `finished_at`, then **advance** |
 | S14 | `awaiting_approval` → `succeeded` | Approve | Member or above | Request `approved`, `finished_at`, then **advance** |
-| S15 | `awaiting_approval` → `queued` | Request changes, at most 5 per run | Member or above | Request `changes` with the text, `attempt` 0, `next_at` now, token cleared |
+| S15 | `awaiting_approval` → `queued` | Request changes, at most 5 per run | Member or above | Request `changes` with the text, `attempt` 0, the limits count from here, `next_at` now, token cleared |
 | S16 | Any active → `canceled` | Cancel, or a path in P1-9 | Member or above; anyone for a P1-9 path | Pending request `canceled`. The lease stays until the runner confirms or it expires. When the runner says `canceled` for a run nobody cancelled: `finished_at`, lease ended, and the `error` `claude_error`, "The runner stopped this run." |
 | S17 | `failed`, `canceled` → a **new** run, `queued` | Retry | Member or above | New row that copies `session_id`, the `remote_*` columns and `usage.last`. If the last decision on the old run is an `answered` or `changes` request that Claude never got, copy it too, so the text isn't lost. Not when it was decided over 30 days ago: the purge has taken the events that would show whether Claude had it. The old runner may still be working when Retry is pressed, so the **first claim** of the new run decides again, once no other run of the task holds a lease: the text isn't sent when any run that was given this same decision saved an event after it, nor when the copy is over 30 days old by then. That claim also takes the session, `remote_*` columns and `usage.last` again from the newest run before it that was claimed (retries in between never ran), as it may have reported newer ones |
 
@@ -886,6 +886,7 @@ type RunJob = {
   name: string;                                   // "Homepage copy · Plan"
   sessionId: string | null; remoteSessionId: string | null;
   config: RunConfig;
+  used: { turns: number; seconds: number; usd: number };   // since the start, or a person's last answer or request for changes
   next: { kind: "start" | "resume" | "answer" | "changes"; text: string };
 };
 type RunConfig = {
@@ -906,12 +907,13 @@ type EventsBody = {
   sessionId?: string;
   remote?: { state: "off" | "connected" | "unavailable"; sessionId?: string; url?: string };
   usage?: UsageReport;
+  used?: { turns: number; seconds: number };       // as in the job, this attempt included
 };
 type UsageReport = { sessionId: string; usd: number; input: number; output: number; cacheRead: number; cacheWrite: number };   // totals of the session
 type EventsReply = { cancel: boolean };              // true: canceled, or failed with runner_lost. Stop
 
 // POST /api/runner/runs/:id/finish
-type FinishBody = { usage?: UsageReport; sessionId?: string } & (
+type FinishBody = { usage?: UsageReport; sessionId?: string; used?: { turns: number; seconds: number } } & (
   | { outcome: "completed"; summary: string; files: string[] }     // summary ≤ 20 000, files: ids from the files endpoint
   | { outcome: "needs_input"; summary: string; questions: string[] }   // 1-10, each ≤ 2 000
   | { outcome: "failed"; code: FailCode; message: string; retryable: boolean }   // message ≤ 2 000
@@ -953,7 +955,7 @@ The runner removes secrets first and cuts texts after that. A token cut in half 
 
 **After a 400.** It must never repeat a finished run, so the runner never sends the same body again.
 
-- Finish: send it again without `usage`, `sessionId` and `files`. If that is refused too, send `failed` with code `bad_result`, not retryable.
+- Finish: send it again without `usage`, `used`, `sessionId` and `files`. If that is refused too, send `failed` with code `bad_result`, not retryable.
 - Events: drop that batch, add a `note` and go on.
 
 **First event.** The runner sends no event before Claude has accepted the first message. Tasky takes any event saved after an answer or a request for changes as proof that Claude got it, and the next attempt then only says "Continue from where you left off."
@@ -967,6 +969,8 @@ The runner removes secrets first and cuts texts after that. A token cut in half 
 - Claim: if the reply is lost, the run's lease expires and it is requeued. That costs one attempt.
 
 **Leases.** 60 seconds. The runner calls `events` at least every 5 seconds, so a cancel is noticed quickly. An expired lease that nobody has requeued can still be renewed with its token (C9).
+
+**Limits.** A stage's turns, minutes and dollars are what a run may use between two decisions by people. All its attempts count together: retries, waits for the usage limit, restarts of the runner. They count anew after an answer (S11), after a request for changes (S15) and in a new run (S17), like `attempt`, because then a person has asked for more work. So a run that is sent back five times may cost six times its limit. Claude Code can't do this itself: `maxTurns` and `maxBudgetUsd` count per start. Tasky keeps it in `usage.since`, gives it to the runner as `used`, and works out the dollars from `usage`. The runner starts Claude with what is left, and with nothing left it doesn't start it: the run fails with the code of that limit. Turns are Claude's own replies, the unit of `maxTurns`, not `num_turns`. Minutes count from the start of Claude to its end, not the waiting and not the files. What an attempt cost that ended without a result, because its process died, is known only with the next result of that session.
 
 ### 6.3 Permissions
 

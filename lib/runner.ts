@@ -50,6 +50,11 @@ export type RunJob = {
   sessionId: string | null;
   remoteSessionId: string | null;
   config: RunConfig;
+  /**
+   * What the run's attempts used since it started, or since a person last
+   * answered it or asked for changes. Its limits hold for all of it together.
+   */
+  used: { turns: number; seconds: number; usd: number };
   next: { kind: "start" | "resume" | "answer" | "changes"; text: string };
 };
 export type RunConfig = {
@@ -67,6 +72,10 @@ const count = z.number().int().nonnegative();
 /** Totals of the session. */
 const usageReport = z.object({ sessionId: word(200), usd: z.number().nonnegative(), input: count, output: count, cacheRead: count, cacheWrite: count }).strict();
 export type UsageReport = z.infer<typeof usageReport>;
+
+/** As the job's `used`, this attempt included. Tasky works out the cost itself, from `usage`. */
+const used = z.object({ turns: count, seconds: count }).strict();
+export type UsedReport = z.infer<typeof used>;
 
 const seq = z.number().int().min(1).max(2_147_483_647);
 const runEvent = z.discriminatedUnion("kind", [
@@ -93,6 +102,7 @@ export const eventsBody = z
       .strict()
       .optional(),
     usage: usageReport.optional(),
+    used: used.optional(),
   })
   .strict();
 export type EventsBody = z.infer<typeof eventsBody>;
@@ -101,7 +111,7 @@ export type EventsReply = { cancel: boolean };
 export const FAIL_CODES = ["turn_limit", "time_limit", "size_limit", "memory", "stalled", "start_failed", "login", "network", "claude_error", "bad_result", "runner_lost"] as const;
 export type FailCode = (typeof FAIL_CODES)[number];
 
-const ending = { usage: usageReport.optional(), sessionId: word(200).optional() };
+const ending = { usage: usageReport.optional(), used: used.optional(), sessionId: word(200).optional() };
 /** POST /api/runner/runs/:id/finish */
 export const finishBody = z.discriminatedUnion("outcome", [
   // `files`: ids from the files endpoint.

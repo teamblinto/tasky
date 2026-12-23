@@ -434,6 +434,12 @@ describe("sizes", () => {
     return finishBody.parse(json(t.calls[0]));
   };
 
+  it("sends what the run used, in whole numbers", async () => {
+    const used = { turns: 3, seconds: 12.6 };
+    expect(await finished({ outcome: "paused", used })).toMatchObject({ used: { turns: 3, seconds: 13 } });
+    expect((await events([], { used }))[0]).toMatchObject({ used: { turns: 3, seconds: 13 } });
+  });
+
   it("sends the first 50 files and 10 questions, and the end of an error", async () => {
     const files = Array.from({ length: 51 }, (_, n) => `f${n}`);
     expect(await finished({ outcome: "completed", summary: "s", files })).toMatchObject({ files: files.slice(0, 50) });
@@ -450,7 +456,7 @@ describe("sizes", () => {
 
 describe("after a 400", () => {
   const usage = { sessionId: "abc", usd: 1, input: 1, output: 1, cacheRead: 0, cacheWrite: 0 };
-  const done: FinishBody = { outcome: "completed", summary: "Done", files: ["file123456"], usage, sessionId: "abc" };
+  const done: FinishBody = { used: { turns: 1, seconds: 2 }, outcome: "completed", summary: "Done", files: ["file123456"], usage, sessionId: "abc" };
 
   it("sends a finish again without usage, session and files", async () => {
     let n = 0;

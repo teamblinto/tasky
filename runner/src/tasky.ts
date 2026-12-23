@@ -6,7 +6,7 @@
 //
 // What the callers must do themselves: remove secrets from a text before it
 // gets here, since this cuts texts that are too long.
-import type { ClaimBody, ClaimReply, EventsBody, EventsReply, FinishBody, FinishReply, RunEvent, TaskForRun, UsageReport } from "../../lib/runner.ts";
+import type { ClaimBody, ClaimReply, EventsBody, EventsReply, FinishBody, FinishReply, RunEvent, TaskForRun, UsageReport, UsedReport } from "../../lib/runner.ts";
 
 const TIMEOUT = 30_000;
 /** For a file's bytes: 25 MiB, Tasky's limit, takes 210 s at 1 Mbit/s. */
@@ -214,7 +214,7 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
     async finish(run: string, lease: string, body: FinishBody, signal?: AbortSignal): Promise<FinishReply> {
       const send = (b: string) => post<FinishReply>("finish", runPath(run, "finish"), b, (a) => typeof a.state === "string", { lease, signal });
       const full = fitFinish(body);
-      const bare: FinishBody = { ...full, usage: undefined, sessionId: undefined, ...(full.outcome === "completed" ? { files: [] } : {}) };
+      const bare: FinishBody = { ...full, usage: undefined, sessionId: undefined, used: undefined, ...(full.outcome === "completed" ? { files: [] } : {}) };
       const failed: FinishBody = { outcome: "failed", code: "bad_result", message: "Tasky refused the result of this run.", retryable: false };
       let refused: unknown;
       // Never the same body again after a 400: a finished run must not be repeated.
@@ -303,6 +303,8 @@ function fitClaim(body: ClaimBody): ClaimBody {
 
 const fitUsage = (usage: UsageReport | undefined) => (usage && isWord(usage.sessionId, 200) ? usage : undefined);
 
+const fitUsed = ({ turns, seconds }: UsedReport): UsedReport => ({ turns: Math.round(turns), seconds: Math.round(seconds) });
+
 function fitEvent(event: RunEvent): RunEvent {
   if (event.kind === "tool") {
     const { toolId, label, detail, state } = event.payload;
@@ -316,7 +318,7 @@ function fitEvent(event: RunEvent): RunEvent {
   return { ...event, payload: { text: start(event.payload.text, 20_000) } };
 }
 
-function fitEvents({ events, sessionId, remote, usage }: EventsBody): EventsBody {
+function fitEvents({ events, sessionId, remote, usage, used }: EventsBody): EventsBody {
   return {
     events: events.map(fitEvent),
     sessionId: isWord(sessionId, 200) ? sessionId : undefined,
@@ -326,6 +328,7 @@ function fitEvents({ events, sessionId, remote, usage }: EventsBody): EventsBody
       url: remote.url?.startsWith("https://") && remote.url.length <= 2000 ? remote.url : undefined,
     },
     usage: fitUsage(usage),
+    used: used && fitUsed(used),
   };
 }
 
@@ -348,7 +351,7 @@ function batches({ events, ...rest }: EventsBody): EventsBody[] {
 }
 
 function fitFinish(body: FinishBody): FinishBody {
-  const ending = { usage: fitUsage(body.usage), sessionId: isWord(body.sessionId, 200) ? body.sessionId : undefined };
+  const ending = { usage: fitUsage(body.usage), sessionId: isWord(body.sessionId, 200) ? body.sessionId : undefined, used: body.used && fitUsed(body.used) };
   switch (body.outcome) {
     case "completed":
       return { ...body, ...ending, summary: start(body.summary, 20_000), files: body.files.filter((id) => isWord(id, 64)).slice(0, 50) };

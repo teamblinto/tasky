@@ -12,7 +12,7 @@ beforeAll(() => void (dir = realpathSync(mkdtempSync(path.join(tmpdir(), "tasky-
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 const job = (o: { network?: "restricted" | "open"; sessionId?: string | null } = {}): RunJob => ({
-  id: "r000000001", lease: "l", attempt: 1, nextSeq: 1, workspaceId: "w000000001", projectId: "p000000001", taskId: "t000000001", name: "n", sessionId: o.sessionId ?? null, remoteSessionId: null,
+  id: "r000000001", lease: "l", attempt: 1, nextSeq: 1, workspaceId: "w000000001", projectId: "p000000001", taskId: "t000000001", name: "n", sessionId: o.sessionId ?? null, remoteSessionId: null, used: { turns: 0, seconds: 0, usd: 0 },
   config: { stage: { id: "s1", name: "Plan" }, projectInstruction: "P", stageInstruction: "S", model: "haiku", limits: { turns: 7, minutes: 3, usd: 1.5 }, approveAfter: false, network: o.network ?? "restricted", shell: false },
   next: { kind: "start", text: "" },
 });
