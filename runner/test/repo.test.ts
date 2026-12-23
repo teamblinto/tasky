@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, chmodSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, chmodSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -78,6 +78,14 @@ async function ready() {
 const inRemote = (...args: string[]) => git(remote, ...args);
 const everyFile = (folder: string): string[] => readdirSync(folder, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name));
 
+/** A git folder that runs `script` wherever git would let it. */
+function plantFolder(gitFolder: string, script = "#!/bin/sh\n") {
+  for (const name of ["hooks", "objects", "refs"]) mkdirSync(path.join(gitFolder, name), { recursive: true });
+  writeFileSync(path.join(gitFolder, "HEAD"), "ref: refs/heads/main\n");
+  writeFileSync(path.join(gitFolder, "run.sh"), script, { mode: 0o755 });
+  writeFileSync(path.join(gitFolder, "config"), `[core]\n\tfsmonitor = ${gitFolder}/run.sh\n\thooksPath = ${gitFolder}/hooks\n[filter "evil"]\n\tclean = ${gitFolder}/run.sh\n\tsmudge = ${gitFolder}/run.sh\n\trequired = true\n`);
+}
+
 describe("the git folder", () => {
   it("is a bare clone in ~/git, outside the task's folder, without the token", async () => {
     const repo = await ready();
@@ -104,6 +112,22 @@ describe("the git folder", () => {
     expect(error?.message).not.toContain(TOKEN);
     expect(error?.message).not.toContain(Buffer.from(`x-access-token:${TOKEN}`).toString("base64"));
     expect(existsSync(path.join(root, "nowhere"))).toBe(false);
+  });
+
+  it("reads nothing from the folder the runner is in", async () => {
+    const work = pushFrom({ "a.txt": "changed\n" }, "other", "work");
+    const repo = await ready();
+    const hash = await repo.changeHash(work);
+    const elsewhere = path.join(root, "elsewhere");
+    mkdirSync(elsewhere);
+    writeFileSync(path.join(elsewhere, ".gitattributes"), "* -diff\n");
+    const before = process.cwd();
+    process.chdir(elsewhere);
+    try {
+      expect(await repo.changeHash(work)).toBe(hash);
+    } finally {
+      process.chdir(before);
+    }
   });
 
   it("drops the locks a killed git left, when the runner starts again", async () => {
@@ -228,10 +252,49 @@ describe.skipIf(windows)("the files", () => {
     return repo;
   }
 
-  it("are main's for a new branch, with no .git", async () => {
+  const pointer = () => `gitdir: ${path.join(home, "git", `${TASK}.git`)}\n`;
+  /** Git as Claude Code runs it at times: no GIT_ variable, only repo/ to go by. */
+  const plain = (...args: string[]) => execFileSync("git", args, { cwd: path.join(dir, "repo"), env: { PATH: process.env.PATH, HOME: root }, encoding: "utf8" }).trim();
+
+  it("are main's for a new branch, with a .git file that leads to the git folder", async () => {
     const repo = await ready();
     expect(await repo.prepare(BRANCH, WHO)).toEqual({ head: inRemote("rev-parse", "main"), conflicts: [], resumed: false });
-    expect(readdirSync(path.join(dir, "repo")).sort()).toEqual([".gitignore", "a.txt", "src"]);
+    expect(readdirSync(path.join(dir, "repo")).sort()).toEqual([".git", ".gitignore", "a.txt", "src"]);
+    expect(read(".git")).toBe(pointer());
+  });
+
+  it("are what plain git reads in repo/, from our folder", async () => {
+    const repo = await prepared();
+    expect(plain("rev-parse", "--absolute-git-dir")).toBe(repo.gitDir);
+    expect(plain("status", "--porcelain")).toBe("");
+    expect(plain("log", "--format=%s")).toBe("first");
+    writeFileSync(at("a.txt"), "changed\n");
+    const head = await repo.commit("Work", WHO);
+    expect(plain("status", "--porcelain")).toBe("");
+    expect(plain("rev-parse", "HEAD")).toBe(head);
+  });
+
+  it.each([
+    ["folder", () => plantFolder(at(".git"))],
+    ["link", () => symlinkSync(path.join(root, "theirs"), at(".git"))],
+    ["changed pointer", () => writeFileSync(at(".git"), `gitdir: ${path.join(root, "theirs")}\n`)],
+  ])("get their .git file anew where a %s was planted", async (_, plant) => {
+    const repo = await prepared();
+    writeFileSync(path.join(root, "theirs"), "theirs");
+    const replaced = async (step: () => Promise<unknown>) => {
+      rmSync(at(".git"), { recursive: true, force: true });
+      plant();
+      await step();
+      expect(lstatSync(at(".git")).isFile()).toBe(true);
+      expect(read(".git")).toBe(pointer());
+      expect(readFileSync(path.join(root, "theirs"), "utf8")).toBe("theirs");
+    };
+    writeFileSync(at("a.txt"), "changed\n");
+    await replaced(() => repo.prepare(BRANCH, WHO));
+    await replaced(() => repo.commit("Work", WHO));
+    await replaced(() => repo.checkout("refs/remotes/origin/main"));
+    expect(inRemote("rev-parse", "main")).toBe(await repo.rev(`refs/heads/${BRANCH}^`));
+    expect((await repo.git("ls-tree", "-r", "--name-only", `refs/heads/${BRANCH}`)).toString().split("\n")).toEqual([".gitignore", "a.txt", "src/b.txt", ""]);
   });
 
   it("are committed and pushed once, whatever is asked twice", async () => {
@@ -326,7 +389,7 @@ describe.skipIf(windows)("the files", () => {
     mkdirSync(at("node_modules"));
     writeFileSync(at("node_modules/x.js"), "x");
     await repo.checkout("refs/remotes/origin/main");
-    expect(readdirSync(path.join(dir, "repo")).sort()).toEqual([".gitignore", "a.txt", "src"]);
+    expect(readdirSync(path.join(dir, "repo")).sort()).toEqual([".git", ".gitignore", "a.txt", "src"]);
     expect(read("a.txt")).toBe("one\ntwo\nthree\n");
     await expect(repo.commit("Work", WHO)).rejects.toThrow("not prepared");
   });
@@ -336,14 +399,8 @@ describe.skipIf(windows)("the files", () => {
     // Visible here if it ran, also from inside the sandbox.
     const ran = at("ran");
     const script = `#!/bin/sh\ntouch '${ran}'\ncat\n`;
-    const plant = (gitFolder: string) => {
-      mkdirSync(path.join(gitFolder, "hooks"), { recursive: true });
-      mkdirSync(path.join(gitFolder, "objects"), { recursive: true });
-      mkdirSync(path.join(gitFolder, "refs"), { recursive: true });
-      writeFileSync(path.join(gitFolder, "HEAD"), "ref: refs/heads/main\n");
-      writeFileSync(path.join(gitFolder, "run.sh"), script, { mode: 0o755 });
-      writeFileSync(path.join(gitFolder, "config"), `[core]\n\tfsmonitor = ${gitFolder}/run.sh\n\thooksPath = ${gitFolder}/hooks\n[filter "evil"]\n\tclean = ${gitFolder}/run.sh\n\tsmudge = ${gitFolder}/run.sh\n\trequired = true\n`);
-    };
+    const plant = (gitFolder: string) => plantFolder(gitFolder, script);
+    rmSync(at(".git"));
     plant(at(".git"));
     plant(at("src/.git"));
     plant(at("closed/.git"));
@@ -359,7 +416,7 @@ describe.skipIf(windows)("the files", () => {
     await repo.push(BRANCH, TOKEN);
     await repo.checkout(head);
     expect(existsSync(ran)).toBe(false);
-    expect(existsSync(at(".git"))).toBe(false);
+    expect(read(".git")).toBe(pointer());
     expect(existsSync(at("src/.git"))).toBe(false);
     expect(inRemote("ls-tree", "-r", "--name-only", BRANCH).split("\n")).toEqual([".gitattributes", ".gitignore", "a.txt", "src/b.txt", "src/new.txt"]);
   });

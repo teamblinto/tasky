@@ -1,5 +1,6 @@
 // The git of a task: a bare clone in ~/git/<task>.git, outside the task's folder,
-// and the files in <task>/repo/, with no .git. Claude can write those files, so
+// and the files in <task>/repo/, with a .git file that only names that clone, for
+// the git Claude Code runs without GIT_DIR. Claude can write those files, so
 // git that reads or writes them runs in bwrap, without the home folder, the
 // network or a token. The git with the token never sees them.
 import { execFile } from "node:child_process";
@@ -29,6 +30,8 @@ const CONFIG = [
   "core.attributesFile=/dev/null",
   "core.excludesFile=/dev/null",
   "core.autocrlf=false",
+  // Off for a bare repository, which ours is but for core.bare.
+  "core.logAllRefUpdates=false",
   "submodule.recurse=false",
   "credential.helper=",
   "gc.auto=0",
@@ -47,9 +50,9 @@ const environment = (more: Record<string, string> = {}) => ({
 type Done = { code: number; out: Buffer };
 
 /** Without a shell. An exit code that isn't in `ok` throws, with git's words and without `secrets`. */
-function run(name: string, command: string, args: string[], env: Record<string, string>, ok = [0], secrets: string[] = []): Promise<Done> {
+function run(name: string, command: string, args: string[], env: Record<string, string>, ok = [0], secrets: string[] = [], cwd?: string): Promise<Done> {
   return new Promise((resolve, reject) => {
-    execFile(command, args, { env, encoding: "buffer", timeout: TIME, maxBuffer: MAX_OUTPUT }, (error, out, err) => {
+    execFile(command, args, { cwd, env, encoding: "buffer", timeout: TIME, maxBuffer: MAX_OUTPUT }, (error, out, err) => {
       const code = error ? error.code : 0;
       if (typeof code === "number" && ok.includes(code)) return resolve({ code, out });
       let said = err.toString().trim() || (error?.code ?? error?.signal ?? "").toString();
@@ -77,9 +80,9 @@ export function openRepo({ home = homedir(), dir, taskId, url }: { home?: string
   }
   seen.add(gitDir);
 
-  /** Git in the git folder only. */
+  /** Git in the git folder only. It runs there too: with core.bare=false the folder it is in would count as the files. */
   const exec = (args: string[], o: { env?: Record<string, string>; ok?: number[]; secrets?: string[] } = {}) =>
-    run(args[0], "git", [`--git-dir=${gitDir}`, ...CONFIG, ...args], environment(o.env), o.ok, o.secrets);
+    run(args[0], "git", [`--git-dir=${gitDir}`, ...CONFIG, ...args], environment(o.env), o.ok, o.secrets, gitDir);
   const git = async (...args: string[]) => (await exec(args)).out;
   const text = async (...args: string[]) => (await git(...args)).toString().trim();
 
@@ -158,7 +161,9 @@ export function openRepo({ home = homedir(), dir, taskId, url }: { home?: string
     // A folder Claude closed would stop git, and hide a .git from the next line.
     await sandboxed("find", "find", [files, "-type", "d", "!", "-perm", "-700", "-exec", "chmod", "u+rwx", "{}", ";"]);
     // Git would take a folder with a .git for a repository, and follow its config.
+    // repo/'s own goes too: whatever is there now is neither followed nor kept.
     await sandboxed("find", "find", [files, "-name", ".git", "-prune", "-exec", "rm", "-rf", "{}", "+"]);
+    writeFileSync(path.join(files, ".git"), `gitdir: ${gitDir}\n`, { flag: "wx", mode: 0o600 });
   }
 
   const notePath = path.join(gitDir, NOTE);
@@ -192,6 +197,8 @@ export function openRepo({ home = homedir(), dir, taskId, url }: { home?: string
       mkdirSync(path.dirname(gitDir), { recursive: true, mode: 0o700 });
       // Again after a killed first time: init completes what is there.
       await run("init", "git", [...CONFIG, "init", "--quiet", "--bare", "--template=", gitDir], environment());
+      // For the .git file in repo/: a bare repository has no files there. init sets true each time.
+      await git("config", "core.bare", "false");
       await withToken(token, ["fetch", "--quiet", "--prune", "--no-tags", "--no-recurse-submodules", url, "+refs/heads/*:refs/remotes/origin/*"]);
     },
 
