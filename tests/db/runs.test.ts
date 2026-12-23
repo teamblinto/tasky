@@ -2159,7 +2159,8 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
       const res = await call(who, name, body);
       return [res.status, res.body.error];
     };
-    const claim = async (repos: string[] | undefined = ["Acme/Site"]) => (await claimRun({ version: "1", want: 1, login: { ok: true, endsAt: null }, usage: null, repos })).run;
+    /** `null` is a runner that lists no repositories. */
+    const claim = async (repos: string[] | null = ["Acme/Site"]) => (await claimRun({ version: "1", want: 1, login: { ok: true, endsAt: null }, usage: null, ...(repos && { repos }) })).run;
     const settings = async () => (await db().select().from(schema.projectWorkflows).where(eq(schema.projectWorkflows.projectId, WEBSITE)))[0];
     const one = async (taskId: string) => (await db().select().from(schema.aiRuns).where(eq(schema.aiRuns.taskId, taskId)))[0];
     const guestIn = () => db().insert(schema.placeAccess).values({ workspaceId: WS, placeType: "project", placeId: WEBSITE, userId: GUEST, kind: "grant" });
@@ -2302,9 +2303,9 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
       await workflow(STORE);
       const repo = await moved("progress");
       const plain = await moved("progress", OWNER, { projectId: STORE });
-      expect(await claim(undefined)).toMatchObject({ taskId: plain, config: { shell: false } });
+      expect(await claim(null)).toMatchObject({ taskId: plain, config: { shell: false } });
       expect(await claim(["acme/other"])).toBeNull();
-      expect(await claim(undefined)).toBeNull();
+      expect(await claim(null)).toBeNull();
       await save({ shell: true });
       expect(await claim()).toMatchObject({ taskId: repo, config: { shell: true, repo: { url: URL, step: "code" } } });
     });
