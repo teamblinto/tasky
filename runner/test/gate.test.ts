@@ -54,6 +54,12 @@ describe("each rule alone holds it back", () => {
     expect(await pass()).toEqual({ is: "again" });
   });
 
+  it("an empty change is never merged, also when it is approved", async () => {
+    ready = w.push(BRANCH, { "ui/a.ts": w.inRemote("show", "main:ui/a.ts") + "\n" });
+    w.review(BOB, "APPROVED");
+    expect(await pass()).toMatchObject({ is: "refused", reason: expect.stringContaining("empty") });
+  });
+
   const checks = () => rulesOfMain()[1].parameters as { strict_required_status_checks_policy: unknown; required_status_checks: { context: string; integration_id?: number }[] };
   it.each<[string, () => unknown, string]>([
     ["no ruleset", () => (w.set.rules = []), "a pull request"],

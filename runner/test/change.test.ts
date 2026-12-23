@@ -249,6 +249,49 @@ describe.skipIf(windows)("the code stage", () => {
     expect(w.reports).toHaveLength(1);
   });
 
+  it.each([
+    ["by an edit", false],
+    ["by main's side of a conflict", true],
+  ])("sends a change that is taken back %s to the open pull request", async (_, conflict) => {
+    const w = world();
+    await run(w, { "a.txt": "changed\n" });
+    if (conflict) push("main", { "a.txt": "theirs\n" });
+    const back = { "a.txt": conflict ? "theirs\n" : "one\ntwo\n" };
+    const { end } = await run(w, back, { job: jobWith({ id: "run2345678" }) });
+    expect(end).toMatchObject({ outcome: "blocked", reason: expect.stringContaining("pull request is empty") });
+    expect(inRemote("diff", "--name-only", `main...${B1}`)).toBe("");
+    expect(w.reports.at(-1)).toMatchObject({ state: "open", number: 1, runId: "run2345678", commit: inRemote("rev-parse", B1) });
+  });
+
+  it("keeps the unfinished files of a code run through the Plan stage, and tells the next one", async () => {
+    const w = world();
+    await stage(w).begin(never());
+    work({ "a.txt": "half\n", "new.txt": "new\n" });
+    await run(w, {}, { job: jobWith({ id: "run2345678", step: null }) });
+    expect(existsSync(at("new.txt"))).toBe(false);
+    const { begun, end } = await run(w, { "a.txt": "whole\n" }, { job: jobWith({ id: "run3456789" }) });
+    const [lost] = /[0-9a-f]{40}/.exec(feedback(begun))!;
+    expect(git(path.join(home, "git", `${TASK}.git`), "show", `${lost}:new.txt`)).toBe("new");
+    expect(end.outcome).toBe("completed");
+    expect(inRemote("log", "--format=%s", `main..${B1}`)).toBe("feat: a");
+  });
+
+  it("no longer asks for a repair that is done when only the push fails", async () => {
+    const w = world();
+    await run(w, { "b.txt": SECRET });
+    const down = (r: Repo) => ({ ...r, push: async () => Promise.reject(new GitError("git push failed: down")) });
+    expect((await run(w, { "b.txt": "fine\n" }, { job: jobWith({ id: "run2345678" }), wrap: down })).end.outcome).toBe("failed");
+    expect(feedback(await stage(w, { job: jobWith({ id: "run3456789" }) }).begin(never()))).not.toContain("Repair this first");
+  });
+
+  it("is blocked, without a try again, when a rule refuses what is only main's", async () => {
+    const w = world();
+    await run(w, { "a.txt": "1\n" });
+    push("main", { "c.txt": "c\n" });
+    writeFileSync(path.join(remote, "hooks/pre-receive"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    expect((await run(w, {}, { job: jobWith({ id: "run2345678" }) })).end).toMatchObject({ outcome: "blocked", reason: expect.stringContaining("declined") });
+  });
+
   it("judges by what GitHub has, not by where a resumed run began", async () => {
     const w = world();
     const s = stage(w, { wrap: (r) => ({ ...r, push: async () => Promise.reject(new GitError("git push failed: down")) }) });
@@ -326,6 +369,88 @@ describe.skipIf(windows)("the code stage", () => {
       git(seed, "apply", "--check", path.join(dir, "outputs/change.patch"));
       expect(readFileSync(path.join(dir, "outputs/change.patch"), "utf8")).toContain("b.txt");
       expect(feedback(await stage(w, { job: jobWith({ id: "run2345678" }) }).begin(never()))).toContain(".github/workflows/");
+    });
+
+    describe("a line that looks like a secret", () => {
+      const OTHER = `tskr_${"b2".repeat(21)}c`;
+      const PEM = (body: string) => `-----BEGIN ${"PRIVATE"} KEY-----\nMIIEvQIBADAN\n${body}\n-----END ${"PRIVATE"} KEY-----\n`;
+
+      it("is no reason if main has it in the same file, in this and in every later run", async () => {
+        const w = world();
+        push("main", { "t.txt": `fake ${SECRET}\nx\n` });
+        expect((await run(w, { "t.txt": `fake ${SECRET}\ny\n` })).end.outcome).toBe("completed");
+      });
+
+      it.each<[string, Record<string, string>]>([
+        ["a new one beside it", { "t.txt": `fake ${SECRET}\n${OTHER}\n` }],
+        ["the same line in another file", { "u.txt": `fake ${SECRET}\n` }],
+        ["a private key", { "k.pem": PEM("abcd") }],
+        ["another key where main has one", { "p.txt": PEM("efgh") }],
+      ])("is one: %s", async (_, files) => {
+        const w = world();
+        push("main", { "t.txt": `fake ${SECRET}\n`, "p.txt": PEM("main") });
+        expect((await run(w, files)).end).toMatchObject({ outcome: "blocked", reason: expect.stringContaining("secret") });
+        nothingOut(w);
+      });
+
+      it("is one in a file that was renamed", async () => {
+        const w = world();
+        push("main", { "t.txt": `fake ${SECRET}\n` });
+        const s = stage(w);
+        await s.begin(never());
+        rmSync(at("t.txt"));
+        work({ "renamed.txt": `fake ${SECRET}\n` });
+        expect(await s.end(done(), "feat: t", never())).toMatchObject({ outcome: "blocked", reason: expect.stringContaining("secret") });
+        nothingOut(w);
+      });
+
+      it.each([
+        ["also after main took it out again", true],
+        ["with main as it was merged", false],
+      ])("is none when it came with main into a file of the branch: %s", async (_, out) => {
+        const w = world();
+        const lines = Array.from({ length: 20 }, (_, n) => `line ${n}\n`);
+        push("main", { "t.txt": lines.join("") });
+        await run(w, { "t.txt": ["mine\n", ...lines].join("") });
+        push("main", { "t.txt": [...lines, `fake ${SECRET}\n`].join("") });
+        const s = stage(w, { job: jobWith({ id: "run2345678" }) });
+        await s.begin(never());
+        if (out) push("main", { "t.txt": lines.join("") });
+        work({ "b.txt": "b\n" });
+        expect((await s.end(done(), "feat: b", never())).outcome).toBe("completed");
+      });
+
+      it("knows main as it is at the push", async () => {
+        const w = world();
+        const s = stage(w);
+        await s.begin(never());
+        push("main", { "a.txt": `fake ${SECRET}\n` });
+        work({ "a.txt": `fake ${SECRET}\n`, "b.txt": "b\n" });
+        expect((await s.end(done(), "feat: a", never())).outcome).toBe("completed");
+      });
+    });
+
+    it("a path of the server", async () => {
+      const w = world();
+      expect((await run(w, { "b.txt": `see ${dir}/repo/a.txt\n` })).end).toMatchObject({ outcome: "blocked", reason: "Nothing was pushed. The file b.txt holds a path of this server. Use a path in the repository." });
+      nothingOut(w);
+    });
+
+    it("a workflow file that a conflict's solution takes back, but not one that a person pushed", async () => {
+      const w = world();
+      await run(w, { "a.txt": "mine\n" });
+      const theirs = push(B1, { ".github/workflows/theirs.yml": "on: push\n" });
+      push("main", { "a.txt": "theirs\n", ".github/workflows/ci.yml": "on: pull_request\n" });
+      const s = stage(w, { job: jobWith({ id: "run2345678" }) });
+      await s.begin(never());
+      work({ "a.txt": "both\n", ".github/workflows/ci.yml": "on: push\n" });
+      const end = await s.end(done(), "feat: a", never());
+      expect(end).toMatchObject({ outcome: "blocked", reason: expect.stringContaining("touches .github/workflows/ci.yml.") });
+      expect(inRemote("rev-parse", B1)).toBe(theirs);
+      const again = stage(w, { job: jobWith({ id: "run3456789" }) });
+      await again.begin(never());
+      work({ ".github/workflows/ci.yml": "on: pull_request\n" });
+      expect((await again.end(done(), "feat: a", never())).outcome).toBe("completed");
     });
 
     it("lets a changed workflow file of main through", async () => {
@@ -465,6 +590,23 @@ describe.skipIf(windows)("the code stage", () => {
       expect(await s.end(done(), "feat: b", never())).toMatchObject({ outcome: "blocked", reason: expect.stringContaining(word) });
       expect(inRemote("rev-parse", B1)).toBe(before);
       expect(w.reports).toHaveLength(reports);
+      const next = await stage(w, { job: jobWith({ id: "run3456789" }), task: { repo: change({ state: "none" }) } }).begin(never());
+      const [lost] = /[0-9a-f]{40}/.exec(feedback(next))!;
+      expect(git(path.join(home, "git", `${TASK}.git`), "show", `${lost}:b.txt`)).toBe("b");
+    });
+
+    it.each([
+      ["closed", null, ["open", "none"]],
+      ["merged", "2026-01-01T00:00:00Z", ["open"]],
+    ])("says so when a person %s it right before the push", async (word, merged_at, states) => {
+      const w = world();
+      await run(w, { "a.txt": "old\n" });
+      const push: (r: Repo) => Repo = (r) => ({ ...r, push: async (...args) => (Object.assign(w.pulls[0], { state: "closed", merged_at }), r.push(...args)) });
+      const { end } = await run(w, { "b.txt": "b\n" }, { job: jobWith({ id: "run2345678" }), wrap: push });
+      expect(end).toMatchObject({ outcome: "blocked", reason: expect.stringContaining(`${word} the pull request`) });
+      expect(w.reports.map((r) => r.state)).toEqual(states);
+      const next = await stage(w, { job: jobWith({ id: "run3456789" }), task: { repo: change({ state: "none" }) } }).begin(never());
+      expect(feedback(next)).toContain(inRemote("rev-parse", B1));
     });
 
     it("isn't one of a fork with the same branch name", async () => {

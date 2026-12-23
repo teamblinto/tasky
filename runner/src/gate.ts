@@ -15,7 +15,7 @@ const ENVIRONMENT = "test";
 const MAIN = "refs/remotes/origin/main";
 
 export type GateGitHub = Pick<GitHub, "botLogin" | "pull" | "checkRuns" | "reviews" | "rules" | "environment" | "environmentBranches">;
-type On = { github: GateGitHub; repo: Pick<Repo, "git" | "changeHash">; name: string; number: number; approvers: { id: number }[] };
+type On = { github: GateGitHub; repo: Pick<Repo, "git" | "rev" | "changeHash">; name: string; number: number; approvers: { id: number }[] };
 
 /** Whether our App made it, from a `tasky/` branch of this repository to `main`. A fork's branch can have the same name. */
 export const isOurs = async (github: Pick<GitHub, "botLogin">, name: string, pull: Pull): Promise<boolean> =>
@@ -42,6 +42,10 @@ async function missingSettings(github: GateGitHub, name: string): Promise<string
   if (!branches.length || branches.some((branch) => branch.name !== "main" || branch.type === "tag")) missing.push(`the environment "${ENVIRONMENT}" limited to the branch main`);
   return missing;
 }
+
+/** Whether a commit that main is in changes nothing: its files are main's. */
+export const isEmpty = async (repo: Pick<Repo, "rev">, commit: string): Promise<boolean> => (await repo.rev(`${commit}^{tree}`)) === (await repo.rev(`${MAIN}^{tree}`));
+export const EMPTY = "The pull request is empty: nothing in it differs from main, so there is nothing to merge.";
 
 /** Why the change needs a person, by file. What touches the database comes first, since Tasky keeps 100. */
 async function risksOf(repo: On["repo"], commit: string): Promise<RiskReason[]> {
@@ -107,6 +111,7 @@ export async function gate(o: On & { branch: string; ready: string; fetch: () =>
   await o.fetch();
   const behind = await repo.git("rev-list", "--max-count=1", MAIN, `^${ready}`, "--");
   if (behind.length || checksOf(await github.checkRuns(name, ready)) !== "green") return { is: "again" };
+  if (await isEmpty(repo, ready)) return { is: "refused", reason: EMPTY };
 
   const risks = await risksOf(repo, ready);
   if (risks.length && !(await approval(o, ready)).approved) return { is: "risky", risks };

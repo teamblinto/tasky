@@ -6,9 +6,9 @@
 import { FEEDBACK_MAX, repoName, type RepoReply, type RepoReport, type RiskReason } from "../../lib/runner.ts";
 import { blocked, botWho, judge, keepTrying, unfit, type Begun, type Change, type Completed } from "./change.ts";
 import type { openChange } from "./change.ts";
-import { gate, isDatabase, isOurs, type GateGitHub } from "./gate.ts";
+import { EMPTY, gate, isDatabase, isEmpty, isOurs, type GateGitHub } from "./gate.ts";
 import { GitHubError, type GitHub, type Pull, type WorkflowRun } from "./github.ts";
-import { openRepo, PushRefused, type Repo, type Who } from "./repo.ts";
+import { GitError, openRepo, PushRefused, type Repo, type Who } from "./repo.ts";
 import { fail, stoppedOutcome, type Outcome } from "./result.ts";
 import { checksOf, type Ship, type Ships } from "./ship.ts";
 import { sleep, TaskyError } from "./tasky.ts";
@@ -268,6 +268,8 @@ export function openReview(o: Parameters<typeof openChange>[0]): Change {
       [last, moved] = [head, false];
       if (moves > MAX_MOVES) return block(`main or the branch moved more than ${MAX_MOVES} times while the change was reviewed. Move the task back to In Review to try again.`);
 
+      if (await isEmpty(repo, head)) return block(EMPTY);
+
       if (head !== there) {
         const bad = await unfit(repo, branch, redactor);
         if (bad) {
@@ -342,6 +344,14 @@ export function openReview(o: Parameters<typeof openChange>[0]): Change {
       return judged(signal, async () => {
         repo = (deps.open ?? openRepo)({ home: o.home, dir, taskId: job.taskId, repo: name });
         who = await tries(signal, () => botWho(github));
+        try {
+          // Before the branch or the files change. The next code run is told of it, and starts from the branch.
+          await repo.setAside(who);
+          repo.release();
+        } catch (error) {
+          if (error instanceof GitError) return block(`The unfinished files of an earlier run could not be kept, so nothing was done. ${error.message}`);
+          throw error;
+        }
         return proceed(signal);
       });
     },

@@ -144,6 +144,39 @@ describe.skipIf(windows)("the review stage", () => {
     expect(await reviewRun(w).begin(never())).toMatchObject({ fresh: true });
   });
 
+  it("reviews and merges no empty change", async () => {
+    start({ "ui/a.ts": "export const a = 2;\n" });
+    w.push("main", { "ui/a.ts": "export const a = 2;\n" });
+    const before = w.headOf(B1);
+    expect(await run()).toMatchObject({ rounds: 0, end: { outcome: "blocked", reason: expect.stringContaining("empty") } });
+    expect(w.headOf(B1)).toBe(before);
+    nothingMerged();
+  });
+
+  it("keeps the unfinished files of a code run, and the next one starts from the branch", async () => {
+    start();
+    const who = { name: "app[bot]", email: "app@example.com" };
+    const repo = w.clone();
+    await repo.fetch("t");
+    await repo.prepare(B1, who);
+    writeFileSync(path.join(repo.files, "ui/unfinished.ts"), "export {};\n");
+    w.push("main", { "ui/z.ts": "export {};\n" });
+    // Before Claude, so also without a checkout.
+    w.set.ci = () => "failure";
+    expect((await run()).end).toMatchObject({ outcome: "changes", cause: "ci" });
+    const [kept] = (await repo.git("for-each-ref", "--format=%(objectname)", `refs/tasky/dropped/${B1}/`)).toString().trim().split("\n");
+    expect((await repo.git("show", `${kept}:ui/unfinished.ts`)).toString()).toBe("export {};\n");
+    expect(await repo.prepare(B1, who)).toMatchObject({ resumed: false, head: w.headOf(B1) });
+    expect(existsSync(path.join(repo.files, "ui/z.ts"))).toBe(true);
+  });
+
+  it("is blocked, and touches nothing, when those files can't be kept", async () => {
+    start();
+    const wrap = (r: Repo) => ({ ...r, setAside: async () => Promise.reject(new GitError("git add failed")), checkout: async () => expect.unreachable() });
+    expect((await run({ wrap })).end).toMatchObject({ outcome: "blocked", reason: expect.stringContaining("could not be kept") });
+    nothingMerged();
+  });
+
   it("needs the shell", async () => {
     start();
     expect(await reviewRun(w, { shell: false }).begin(never())).toMatchObject({ outcome: "blocked", reason: expect.stringContaining("shell") });
