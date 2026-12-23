@@ -149,7 +149,8 @@ export function openRepoAt(url: string, { home = homedir(), dir, taskId }: Task)
 
   /** The branch with main in it. On a conflict it stays without. */
   async function merge(branch: string, who: Who) {
-    let { head, dropped } = await branchHead(branch);
+    const { head: start, dropped } = await branchHead(branch);
+    let head = start;
     const main = await rev(MAIN);
     if (await contains(head, main)) return { head, dropped, main, tree: null, conflicts: [] as string[] };
     const { tree, conflicts } = await mergeTree(`refs/heads/${branch}`, MAIN);
