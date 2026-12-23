@@ -11,7 +11,7 @@ const PEM = privateKey.export({ type: "pkcs8", format: "pem" }) as string;
 const REPO = "acme/app";
 const settings = { appId: "1234", keyPem: PEM, repos: [REPO], approvers: [{ login: "alice", id: 7 }, { login: "bob", id: 8 }] };
 
-type Seen = { method: string; path: string; auth: string; body: any };
+type Seen = { method: string; path: string; auth: string; body: unknown };
 type Answer = { status?: number; body?: unknown; headers?: Record<string, string> };
 
 let server: Server;
