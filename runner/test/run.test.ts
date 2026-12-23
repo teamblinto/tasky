@@ -1191,6 +1191,31 @@ describe("a run in a repository", () => {
       expect(r.body).toMatchObject({ outcome: "failed", code: "claude_error", retryable: true });
     });
 
+    /** After Claude the folder is gone, so it can't be cleared. */
+    const vanish = (): Partial<RunDeps> => ({
+      stopScope: async (name) => {
+        await stopScope(name);
+        rmSync(path.join(home, TASK_DIR, "repo"), { recursive: true, force: true });
+      },
+    });
+
+    it("starts no new session in place of one that is gone when it can't clear that away", async () => {
+      const t = await setup({ deps: { ...stand(), ...vanish() } });
+      const r = await t.run([["gone"], ["say", "Hm"], ["done", { title: "t" }]], { ...repoJob({ shell: true }), sessionId: "11111111-1111-4111-8111-111111111111" });
+      expect(r.body).toMatchObject({ outcome: "failed", code: "claude_error", retryable: true });
+      expect(r.pids().length).toBe(1);
+    });
+
+    it("is paused, not failed, when Claude still finishes during a stop and it can't clear that away", async () => {
+      const t = await setup({ deps: { ...stand(), ...vanish() }, times: { interrupt: 3_000 } });
+      const r = t.start([["stubborn"], ["say", "Hm"], ["sleep", 300], ["done", { title: "t" }]], repoJob({ shell: true }));
+      await r.begun();
+      r.stop.abort();
+      await r.done;
+      expect(r.notes()).toContain("interrupt");
+      expect(r.finishes().map((f) => f.body.outcome)).toEqual(["paused"]);
+    });
+
     it("hands on no review when it can't clear that away", async () => {
       const end = vi.fn<Change["end"]>();
       const t = await setup({ deps: stand({ end }) });

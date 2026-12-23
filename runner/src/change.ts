@@ -66,7 +66,8 @@ export async function keepTrying<T>(go: () => Promise<T>, { signal, time = TIME,
 
 /** The end of a run after an error that doesn't come from its signal. */
 export function judge(error: unknown, words: string, o: { clean: (text: string) => string; log: (line: string) => void }, said?: Completed): Outcome {
-  o.log(`${words} (${error instanceof GitHubError ? `GitHub ${error.status}` : error instanceof TaskyError ? error.message : ((error as Error | null)?.name ?? "Error")})`);
+  // Without its line breaks, git's text can't pass for lines of the log.
+  o.log(`${words} (${error instanceof GitHubError ? `GitHub ${error.status}` : error instanceof TaskyError ? error.message : error instanceof GitError ? o.clean(error.message).replace(/\s+/g, " ") : ((error as Error | null)?.name ?? "Error")})`);
   if (error instanceof GitHubError && !error.passing) return blocked(`GitHub refused what the runner asked for. ${o.clean(error.message)}`, said);
   if (error instanceof TaskyError) return blocked("Tasky did not take the runner's report about the pull request.", said);
   return fail("network", words, true);

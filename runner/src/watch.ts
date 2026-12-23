@@ -75,8 +75,13 @@ export async function watchPulls(o: WatchDeps, stop: AbortSignal): Promise<void>
       refused = true;
     } finally {
       // Without an answer Tasky may have saved it.
-      if (refused) await ships.drop(ship);
-      else ships.handOver(ship);
+      if (!refused) ships.handOver(ship);
+      else {
+        await ships.drop(ship).catch((error: unknown) => {
+          ships.handOver(ship);
+          throw error;
+        });
+      }
     }
   }
 
