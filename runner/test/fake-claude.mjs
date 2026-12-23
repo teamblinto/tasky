@@ -132,6 +132,7 @@ createInterface({ input: process.stdin })
       failed({ terminal_reason: "aborted_streaming" });
     } else if (request.subtype === "initialize") {
       hooks = request.hooks ?? {};
+      note({ instructions: request.appendSystemPrompt });
       reply(request_id, { commands: [], agents: [], output_style: "default", available_output_styles: [], models: [], account: {}, hook_on_failure_supported: true, hooks_applied: true, settings_applied: true });
     } else if (request.subtype === "mcp_status") {
       reply(request_id, { mcpServers: [{ name: "tasky", status: has("noTools") ? "pending" : "connected" }] });

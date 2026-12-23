@@ -40,6 +40,9 @@ const CREDENTIAL_URL = /\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s/@?#:,;"'<>|]*:[^\s/@?#
 /** Keys, hashes and ids. Without - and _, which join the words of a file's name or a link. */
 const LONG_RUN = /[A-Za-z0-9+=]{32,}/gu;
 
+/** The first line of a key in PEM. For `isIn` only: in a text the line alone tells nothing. */
+const PEM_KEY = /-----BEGIN [A-Z ]{0,30}PRIVATE KEY(?: BLOCK)?-----/u;
+
 /** A text is searched in windows: a pattern on much more at once can run out of stack, and blocks all runs meanwhile. */
 const WINDOW = 1024 * 1024;
 /** What two windows share, so that nothing up to this length is missed between them. */
@@ -221,7 +224,7 @@ export function createRedactor({ token, secrets = [], home = homedir(), log = ()
       const shared = 2 * Math.max(SHARED, ...needles.map((n) => n.length));
       for (let from = 0; ; from += WINDOW) {
         const text = oneByteEach(bytes.subarray(from, from + WINDOW + shared));
-        if (!copies(text, needles).next().done) return true;
+        if (!copies(text, needles).next().done || PEM_KEY.test(text)) return true;
         const rest = text.replace(LONG_BASE64, (run) => (/[+/]/.test(run) ? " " : run));
         for (const [start] of shaped(rest, surelyToken)) if (start || !from) return true;
         if (from + WINDOW + shared >= bytes.length) return false;

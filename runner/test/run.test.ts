@@ -1,12 +1,13 @@
 // A run from its claim to its finish, with real processes: a stand-in for Claude
 // Code, and one for Tasky. All that counts is what Tasky received.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createId } from "../../lib/ids.ts";
 import { eventsBody, finishBody, type EventsBody, type FinishBody, type RunEvent, type RunJob, type TaskForRun } from "../../lib/runner.ts";
+import type { openChange } from "../src/change.ts";
 import { launchClaude } from "../src/launch.ts";
 import { createRedactor } from "../src/redact.ts";
 import { createRuns, type RunDeps } from "../src/run.ts";
@@ -204,7 +205,7 @@ describe("a run that Claude ends", () => {
     const notes = r.notes() as Exclude<Note, string>[];
     expect(notes[0].args!.join(" ")).toMatch(/--max-turns[= ]6 .*--max-budget-usd[= ]2 /);
     expect(JSON.stringify(notes)).not.toContain("tskr_");
-    expect(notes[1].message).toContain("Homepage copy");
+    expect(notes[2].message).toContain("Homepage copy");
     expect(r.body.used).toMatchObject({ turns: 5, seconds: expect.toSatisfy((s: number) => s >= 60 && s < 70) });
   });
 
@@ -235,7 +236,7 @@ describe("a run that Claude ends", () => {
     const r = await t.run([["say", "Hm"], ["done"]], newJob({ sessionId: "11111111-1111-4111-8111-111111111111", next: { kind: "answer", text: "Blue" } }));
     const notes = r.notes() as Exclude<Note, string>[];
     expect(notes[0].args!.join(" ")).toMatch(/--resume[= ]11111111/);
-    expect(notes[1].message).toBe("Answers to your questions:\n\nBlue");
+    expect(notes[2].message).toBe("Answers to your questions:\n\nBlue");
   });
 
   it("starts anew once if the session is gone, with the task and the answer", async () => {
@@ -975,31 +976,94 @@ describe("runs side by side", () => {
 describe("a run in a repository", () => {
   const TASK_DIR = "projects/project123/tasks/task123456";
   const repoJob = (o: { shell?: boolean; step?: "code" | "review" | null } = {}) => newJob({ config: { ...newJob().config, shell: !!o.shell, repo: { url: "https://github.com/acme/app", step: o.step ?? "code" } } });
-  // The code stage will do this.
-  beforeEach(() => void mkdirSync(path.join(home, TASK_DIR, "repo"), { recursive: true }));
+  type Change = ReturnType<typeof openChange>;
+  /** In place of the code stage, which change.test.ts tests. `end` gets what Claude left. */
+  const stand = (o: Partial<Change> = {}): Partial<RunDeps> => ({
+    openChange: ({ task, dir }) => {
+      mkdirSync(path.join(dir, "repo"), { recursive: true });
+      return { begin: async () => ({ task, agents: "" }), end: async (said) => said, ...o };
+    },
+  });
   const first = (r: { notes: () => Note[] }) => r.notes()[0] as Exclude<Note, string>;
   const decisions = (r: { notes: () => Note[] }) => r.notes().flatMap((n) => (typeof n === "object" && n.call ? [[n.call, n.decision]] : []));
   const DEAF = (file: string) => `trap '' TERM INT HUP; echo $$ > ${file}; while :; do sleep 0.1; done`;
   const pid = (file: string) => Number(readFileSync(file, "utf8"));
 
   it("works in repo/, with the task's git folder", async () => {
-    const t = await setup();
+    const t = await setup({ deps: stand() });
     const r = await t.run([["say", "Hm"], ["done", { title: "feat: x" }]], repoJob());
     const dir = path.join(home, TASK_DIR);
-    expect(first(r)).toMatchObject({ cwd: `${dir}/repo`, env: { TMPDIR: `${dir}/tmp`, GIT_DIR: `${home}/git/task123456.git`, GIT_WORK_TREE: `${dir}/repo`, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0" } });
+    expect(first(r)).toMatchObject({ cwd: `${dir}/repo`, env: { TMPDIR: `${dir}/run`, GIT_DIR: `${home}/git/task123456.git`, GIT_WORK_TREE: `${dir}/repo`, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0" } });
     expect(r.body).toMatchObject({ outcome: "completed", summary: "All done." });
   });
 
   it("can end as blocked, with its files and without a path of the server", async () => {
-    const t = await setup();
+    const end = vi.fn<Change["end"]>();
+    const t = await setup({ deps: stand({ end }) });
     const file = `${home}/${TASK_DIR}/outputs/a.md`;
     const r = await t.run([["say", "Hm"], ["write", file, "a"], ["done", { outcome: "blocked", summary: `Which one in ${home}/${TASK_DIR}/repo/a, ${TOKEN}?`, files: [file], title: "" }]], repoJob());
     expect(r.body).toMatchObject({ outcome: "blocked", files: [expect.any(String)], reason: expect.stringMatching(/^Which one in repo\/a, \[.*\]\?$/), summary: expect.stringMatching(/^Which one in repo\/a, \[/) });
+    expect(end).not.toHaveBeenCalled();
   });
+
+  it("starts no Claude without the App's settings, nor when the change can't go on", async () => {
+    const t = await setup();
+    const r = await t.run([["say", "Hm"], ["done", { title: "t" }]], repoJob());
+    expect(r.body).toMatchObject({ outcome: "blocked", reason: expect.stringContaining("REPO_ALLOWLIST") });
+    expect(r.pids()).toEqual([]);
+
+    const waits = await setup({ deps: stand({ begin: async () => ({ outcome: "paused" }) }) });
+    const w = await waits.run([["say", "Hm"], ["done", { title: "t" }]], repoJob());
+    expect([w.body.outcome, w.pids()]).toEqual(["paused", []]);
+  });
+
+  it("gives Claude the AGENTS.md of main and what the stage has to say", async () => {
+    const t = await setup({ deps: stand({ begin: async () => ({ agents: "Use tabs.", task: { ...TASK, repo: { state: "none", n: 0, number: null, url: null, commit: null, ready: null, feedback: "Repair this first." } } }) }) });
+    const r = await t.run([["say", "Hm"], ["done", { title: "t" }]], repoJob());
+    expect(r.notes()).toContainEqual({ instructions: expect.stringContaining("Use tabs.") });
+    expect(r.notes().map((n) => (typeof n === "object" ? n.message : ""))).toContainEqual(expect.stringContaining("Repair this first."));
+  });
+
+  it("sends the change once Claude is gone and before the finish, with the files it leaves", async () => {
+    const left: boolean[] = [];
+    const titles: string[] = [];
+    const end: Change["end"] = async (said, title) => {
+      titles.push(title);
+      left.push(r.pids().some(alive), r.finishes().length > 0);
+      writeFileSync(path.join(home, TASK_DIR, "outputs/change.patch"), "the patch");
+      return { outcome: "blocked", summary: said.summary, reason: "Not pushed.", files: ["outputs/change.patch"] };
+    };
+    const t = await setup({ deps: stand({ end }) });
+    const r = t.start([["say", "Hm"], ["done", { title: "feat: x" }]], repoJob());
+    await r.done;
+    expect([titles, left]).toEqual([["feat: x"], [false, false]]);
+    expect(r.finishes().map((f) => f.body)).toMatchObject([{ outcome: "blocked", reason: "Not pushed.", files: [expect.any(String)] }]);
+  });
+
+  it.each(["begin", "end"] as const)("is paused by a stop during %s, and canceled by Tasky", async (step) => {
+    let cancels = false;
+    const entered = vi.fn();
+    const hang = (signal: AbortSignal) => new Promise<never>((_, no) => {
+      entered();
+      signal.addEventListener("abort", () => no(new Error("aborted")), { once: true });
+    });
+    const t = await setup({ deps: stand(step === "begin" ? { begin: hang } : { end: (_, __, signal) => hang(signal) }), times: { saveInStop: 50 }, answer: (_, what) => (what === "events" && cancels ? { json: { cancel: true } } : undefined) });
+    const one = t.start([["say", "Hm"], ["done", { title: "t" }]], repoJob());
+    await vi.waitFor(() => expect(entered).toHaveBeenCalledTimes(1), 10_000);
+    one.stop.abort();
+    await one.done;
+    expect(one.finishes().map((f) => f.body.outcome)).toEqual(["paused"]);
+
+    const two = t.start([["say", "Hm"], ["done", { title: "t" }]], repoJob());
+    await vi.waitFor(() => expect(entered).toHaveBeenCalledTimes(2), 10_000);
+    cancels = true;
+    await two.done;
+    expect(two.finishes().map((f) => f.body.outcome)).toEqual(["canceled"]);
+  }, 20_000);
 
   describe.runIf(works)("with a shell", () => {
     it("starts no command and ends when the disk is nearly full", async () => {
-      const t = await setup({ deps: { statfs: () => disk(10 * 1024 ** 3 - 1) } });
+      const t = await setup({ deps: { ...stand(), statfs: () => disk(10 * 1024 ** 3 - 1) } });
       const r = await t.run([["call", "c1", "Bash", { command: "true" }], ["hang"]], repoJob({ shell: true }));
       expect(decisions(r)).toEqual([["c1", "deny"]]);
       expect(r.body).toMatchObject({ outcome: "failed", code: "size_limit", retryable: false, message: expect.stringContaining("disk") });
@@ -1007,7 +1071,7 @@ describe("a run in a repository", () => {
 
     it("does the same when there is room for few more files, but not where the disk doesn't count them", async () => {
       const outcome = async (left: object) => {
-        const t = await setup({ deps: { statfs: () => ({ ...disk(Infinity), ...left }) } });
+        const t = await setup({ deps: { ...stand(), statfs: () => ({ ...disk(Infinity), ...left }) } });
         return (await t.run([["call", "c1", "Bash", { command: "true" }], ["done", { title: "t" }]], repoJob({ shell: true }))).notes().find((n) => typeof n === "object" && n.call);
       };
       expect(await outcome({ ffree: 1_000 })).toMatchObject({ decision: "deny" });
@@ -1015,20 +1079,31 @@ describe("a run in a repository", () => {
     });
 
     it("leaves no .git of its last command", async () => {
-      const t = await setup();
+      const t = await setup({ deps: stand() });
       const r = await t.run([["call", "c1", "Bash", { command: "mkdir -p sub/.git" }], ["done", { title: "t" }]], repoJob({ shell: true }));
       expect(r.body.outcome).toBe("completed");
       expect(readdirSync(path.join(home, TASK_DIR, "repo"), { recursive: true })).toEqual(["sub"]);
     });
 
     it("fails, to be tried again, when it can't clear that away", async () => {
-      const t = await setup();
+      const t = await setup({ deps: stand() });
       const r = await t.run([["call", "c1", "Bash", { command: "rm -r ../repo" }], ["done", { title: "t" }]], repoJob({ shell: true }));
       expect(r.body).toMatchObject({ outcome: "failed", code: "claude_error", retryable: true });
     });
 
+    it.each<[string, Step[], object]>([
+      ["a usage limit", [["limit", { status: "rejected" }], ["refused", "rate_limit"], ["result", { is_error: true, api_error_status: 429 }]], { outcome: "waiting" }],
+      ["a login that is refused", [["refused", "authentication_failed"], ["result", { is_error: true, api_error_status: 401 }]], { outcome: "failed", code: "login" }],
+    ])("still names %s when it can't clear that away", async (_, end, body) => {
+      const refused = vi.fn();
+      const t = await setup({ deps: { ...stand(), meter: { event: () => {}, read: async () => {}, refused } } });
+      const r = await t.run([["call", "c1", "Bash", { command: "rm -r ../repo" }], ...end], repoJob({ shell: true }));
+      expect(r.body).toMatchObject(body);
+      expect(refused).toHaveBeenCalledTimes("code" in body ? 1 : 0);
+    });
+
     it("ends what a command left before the next call, also when no hook told its end", async () => {
-      const t = await setup();
+      const t = await setup({ deps: stand() });
       const file = path.join(home, "pid");
       const r = t.start([["call", "c1", "Bash", { command: DEAF(file) }], ["call", "f1", "Read", { file_path: "a.ts" }], ["sleep", 300], ["done", { title: "t" }]], repoJob({ shell: true }));
       await vi.waitFor(() => expect(decisions(r)).toHaveLength(2), 10_000);
@@ -1040,7 +1115,7 @@ describe("a run in a repository", () => {
 
     it("ends a command that fills the disk, at once", async () => {
       let free = 11 * 1024 ** 3;
-      const t = await setup({ deps: { statfs: () => disk(free) }, times: { interrupt: 10_000, exit: 10_000 } });
+      const t = await setup({ deps: { ...stand(), statfs: () => disk(free) }, times: { interrupt: 10_000, exit: 10_000 } });
       const file = path.join(home, "pid");
       const r = t.start([["call", "c1", "Bash", { command: DEAF(file) }, 60_000]], repoJob({ shell: true }));
       await vi.waitFor(() => expect(pid(file)).toBeGreaterThan(0), 10_000);
@@ -1055,7 +1130,7 @@ describe("a run in a repository", () => {
     }, 20_000);
 
     it("fails, to be tried again, when a command won't end", async () => {
-      const t = await setup({ deps: { beginCommand: () => async () => Promise.reject(new Error("no")) } });
+      const t = await setup({ deps: { ...stand(), beginCommand: () => async () => Promise.reject(new Error("no")) } });
       const r = await t.run([["call", "c1", "Bash", { command: "true" }], ["call", "f1", "Read", { file_path: "a.ts" }], ["hang"]], repoJob({ shell: true }));
       expect(decisions(r).slice(0, 2)).toEqual([["c1", "allow"], ["f1", "deny"]]);
       expect(r.body).toMatchObject({ outcome: "failed", code: "claude_error", retryable: true });

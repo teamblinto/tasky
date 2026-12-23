@@ -323,6 +323,20 @@ describe("merging main, pushing, hashes and reverts", () => {
     expect(inRemote("rev-parse", BRANCH)).toBe(work);
   });
 
+  it("pushes a further commit after a kill that came before the last push was noted", async () => {
+    const repo = await ready();
+    await repo.mergeMain(BRANCH, WHO);
+    onMain({ "c.txt": "c\n" });
+    await repo.push(BRANCH, TOKEN);
+    // As if killed once GitHub had it.
+    await repo.git("update-ref", "-d", `refs/tasky/seen/${BRANCH}`);
+    await repo.fetch(TOKEN);
+    const next = (await repo.mergeMain(BRANCH, WHO)).head;
+    await repo.git("update-ref", "-d", `refs/tasky/seen/${BRANCH}`);
+    await repo.push(BRANCH, TOKEN);
+    expect(inRemote("rev-parse", BRANCH)).toBe(next);
+  });
+
   it("says which commit it dropped for GitHub's, and keeps it", async () => {
     onBranch({ "a.txt": "work\n" });
     onMain({ "c.txt": "c\n" });
@@ -583,6 +597,110 @@ describe.skipIf(windows)("the files", () => {
     await repo.commit("Later", WHO);
     await repo.undo(BRANCH);
     expect(await repo.rev(`refs/heads/${BRANCH}`)).toBe(good);
+  });
+
+  it("are undone to what GitHub has, after a kill that came before the push was noted", async () => {
+    let repo = await prepared();
+    const note = path.join(repo.gitDir, "tasky-in-use");
+    writeFileSync(at("a.txt"), "work\n");
+    const pushed = await repo.commit("Work", WHO);
+    const before = readFileSync(note);
+    await repo.push(BRANCH, TOKEN);
+    writeFileSync(note, before);
+    await repo.git("update-ref", "-d", `refs/tasky/seen/${BRANCH}`);
+    repo = await ready();
+    await repo.prepare(BRANCH, WHO);
+    writeFileSync(at("secret.txt"), "secret\n");
+    const bad = await repo.commit("More", WHO);
+    expect(await repo.undo(BRANCH)).toBe(bad);
+    expect(await repo.rev(`refs/heads/${BRANCH}`)).toBe(pushed);
+    rmSync(at("secret.txt"));
+    writeFileSync(at("a.txt"), "again\n");
+    const good = await repo.commit("Again", WHO);
+    await repo.push(BRANCH, TOKEN);
+    expect(inRemote("rev-parse", BRANCH)).toBe(good);
+  });
+
+  it("know the way back also when the commit was made but the branch not yet moved", async () => {
+    let repo = await prepared();
+    const start = await repo.rev(`refs/heads/${BRANCH}`);
+    // The branch can't be moved, as if killed right before.
+    const lock = path.join(repo.gitDir, `refs/heads/${BRANCH}.lock`);
+    writeFileSync(lock, "");
+    writeFileSync(at("a.txt"), "work\n");
+    await expect(repo.commit("Work", WHO)).rejects.toThrow("update-ref");
+    expect(JSON.parse(readFileSync(path.join(repo.gitDir, "tasky-in-use"), "utf8"))).toMatchObject({ before: start });
+    repo = open();
+    await repo.prepare(BRANCH, WHO);
+    const head = await repo.commit("Work", WHO);
+    expect(await repo.undo(BRANCH)).toBe(head);
+    expect(await repo.rev(`refs/heads/${BRANCH}`)).toBe(start);
+  });
+
+  it("come back with why they were refused, until a push", async () => {
+    let repo = await prepared();
+    writeFileSync(at("a.txt"), "work\n");
+    await repo.commit("Work", WHO);
+    repo.refused("a secret");
+    await repo.undo(BRANCH);
+    repo = open();
+    expect(await repo.prepare(BRANCH, WHO)).toMatchObject({ resumed: true, refused: "a secret" });
+    await repo.commit("Work", WHO);
+    await repo.push(BRANCH, TOKEN);
+    repo.release();
+    expect((await repo.prepare(BRANCH, WHO)).refused).toBeUndefined();
+  });
+
+  it("are set aside with what GitHub doesn't have, unless the branch is the same", async () => {
+    const repo = await prepared();
+    const kept = async () => (await repo.git("for-each-ref", "--format=%(objectname)", "refs/tasky/dropped/")).toString().split("\n").filter(Boolean);
+    await repo.setAside(WHO);
+    expect(await kept()).toEqual([]);
+    writeFileSync(at("a.txt"), "half\n");
+    await repo.setAside(WHO, BRANCH);
+    expect(await kept()).toEqual([]);
+    const head = await repo.rev(`refs/heads/${BRANCH}`);
+    await repo.setAside(WHO);
+    const [commit] = await kept();
+    expect((await repo.git("show", `${commit}:a.txt`)).toString()).toBe("half\n");
+    expect([await repo.rev(`refs/heads/${BRANCH}`), read("a.txt")]).toEqual([head, "half\n"]);
+    // Without files there is nothing to keep, and no commit that removes all.
+    rmSync(repo.files, { recursive: true });
+    await repo.setAside(WHO);
+    expect(await kept()).toEqual([commit]);
+  });
+
+  it("are set aside as far as git can add them, and the rest is named", async () => {
+    const repo = await prepared();
+    writeFileSync(at("good.txt"), "good\n");
+    rmSync(at("a.txt"));
+    execFileSync("mkfifo", [at("a.txt")]);
+    mkdirSync(at("sub/.GIT"), { recursive: true });
+    writeFileSync(at("sub/.GIT/x"), "x\n");
+    // Alone it stops git before it added anything.
+    writeFileSync(at(".gitattributes"), "u.txt working-tree-encoding=UTF-16\n");
+    writeFileSync(at("u.txt"), "odd");
+    await expect(repo.commit("Work", WHO)).rejects.toThrow("git add failed");
+    expect((await repo.setAside(WHO)).sort()).toEqual(['"a.txt"', '"sub/.GIT/x"']);
+    const [commit] = (await repo.git("for-each-ref", "--format=%(objectname)", "refs/tasky/dropped/")).toString().split("\n");
+    const show = async (what: string) => (await repo.git("show", `${commit}:${what}`)).toString();
+    expect([await show("good.txt"), await show("u.txt")]).toEqual(["good\n", "odd"]);
+    expect((await repo.git("show", "--no-patch", "--format=%B", commit)).toString()).toContain('"a.txt"');
+  });
+
+  it("lose the empty files of a killed command's sandbox, and no others", async () => {
+    const repo = await prepared();
+    const put = (name: string, text: string, mode: number) => {
+      mkdirSync(path.dirname(at(name)), { recursive: true });
+      writeFileSync(at(name), text);
+      chmodSync(at(name), mode);
+    };
+    for (const name of [".bashrc", ".vscode", ".claude/skills", ".claude/settings.json"]) put(name, "", 0o444);
+    const kept: [string, string, number][] = [[".nojekyll", "", 0o644], [".private", "", 0o600], [".closed", "", 0o400], [".mcp.json", "{}", 0o444], [".github/x/.gitkeep", "", 0o444], ["public/empty", "", 0o444], ["empty", "", 0o444]];
+    for (const file of kept) put(...file);
+    const head = await repo.commit("Work", WHO);
+    const names = (await repo.git("diff", "--name-only", "refs/remotes/origin/main", head)).toString().trim().split("\n");
+    expect(names.sort()).toEqual(kept.map(([name]) => name).sort());
   });
 
   it("open thousands of closed files in good time", async () => {

@@ -42,8 +42,9 @@ export class GitHubError extends Error {
 
 /** Control and direction characters, and ones nobody sees. */
 const UNSEEN = /[^\P{Cc}\t\n]|[\p{Bidi_Control}\u200b\u2060\ufeff]/gu;
+/** `(?=(…))\2` takes all separators at once: trying fewer each time would take minutes on a long row of them. */
 const CLOSING =
-  /\b(close[sd]?|fix(?:es|ed)?|resolve[sd]?)([\s:*_~`]+)<?(?:[\w.-]+\/[\w.-]+#|#|&#35;|&#x23;|&num;|GH-|https?:\/\/(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/)(\d+)>?/gi;
+  /\b(close[sd]?|fix(?:es|ed)?|resolve[sd]?)(?=([\s:*_~`]+))\2<?(?:[\w.-]+\/[\w.-]+#|#|&#35;|&#x23;|&num;|GH-|https?:\/\/(?:www\.)?github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/)(\d+)>?/gi;
 
 function cleanOnce(text: string): string {
   return text
@@ -61,6 +62,7 @@ function cleanOnce(text: string): string {
  * somebody, closes an issue or hides from who reads them.
  */
 export function clean(text: string): string {
+  text = cut(text, MAX_TEXT);
   // Until nothing changes: what one rule takes out can leave what another looks for.
   for (;;) {
     const next = cleanOnce(text);
@@ -73,7 +75,7 @@ export function clean(text: string): string {
 const cut = (text: string, max: number) => (text.length <= max ? text : Array.from(text).slice(0, max).join(""));
 
 /** One line, never empty. */
-export const cleanTitle = (title: string) => cut(clean(title.replace(/\s+/g, " ").trim()), MAX_TITLE) || "Change";
+export const cleanTitle = (title: string) => cut(clean(title.replace(/\s+/g, " ")).trim(), MAX_TITLE) || "Change";
 const cleanText = (text: string) => cut(clean(text), MAX_TEXT);
 
 export type User = { id: number; login: string };

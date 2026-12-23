@@ -30,6 +30,10 @@ const MAIN = "refs/remotes/origin/main";
 const NOTE = "tasky-in-use";
 const TIME = 10 * 60_000;
 const MAX_OUTPUT = 256 * 1024 ** 2;
+/** Git knows it without having it. */
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+/** Of the paths that git could not add, those that are named. */
+const MAX_NAMES = 20;
 /** Nothing that runs a program, whatever the files or the git folder say. */
 const CONFIG = [
   "core.hooksPath=/dev/null",
@@ -69,8 +73,8 @@ function run(name: string, command: string, args: string[], env: Record<string, 
   });
 }
 
-/** `before`: the head before the first `commit` that isn't pushed. */
-type Note = { branch: string; merge: string | null; conflicts: string[]; dropped: string | null; before?: string };
+/** `before`: the head before the first `commit` that isn't pushed. `refused`: why the last try was not pushed. */
+type Note = { branch: string; merge: string | null; conflicts: string[]; dropped: string | null; before?: string; refused?: string };
 
 type Task = { home?: string; dir: string; taskId: string };
 
@@ -135,6 +139,12 @@ export function openRepoAt(url: string, { home = homedir(), dir, taskId }: Task)
     if (!branch.startsWith("tasky/")) throw new GitError("Only a tasky/ branch can be moved or pushed");
   }
 
+  /** GitHub's head, as of the last fetch, if ours holds it and it holds `since`. */
+  async function pushed(branch: string, since: string | null): Promise<string | null> {
+    const theirs = await find(`refs/remotes/origin/${branch}`);
+    return theirs && (await contains(`refs/heads/${branch}`, theirs)) && (!since || (await contains(theirs, since))) ? theirs : null;
+  }
+
   /** Keeps a commit that leaves the branch. */
   const keep = (branch: string, commit: string) => git("update-ref", `refs/tasky/dropped/${branch}/${commit}`, commit);
 
@@ -186,9 +196,9 @@ export function openRepoAt(url: string, { home = homedir(), dir, taskId }: Task)
       ],
       environment(),
     );
-  const onFiles = (...args: string[]) => sandboxed(args[0], "git", [`--git-dir=${gitDir}`, `--work-tree=${files}`, ...CONFIG, ...args]);
+  const onFiles = (...args: string[]) => sandboxed(args.find((arg) => !arg.startsWith("-"))!, "git", [`--git-dir=${gitDir}`, `--work-tree=${files}`, ...CONFIG, ...args]);
 
-  /** Makes repo/ a folder git can work in. Only while no process of a run is left. */
+  /** Makes repo/ a folder git can work in. Only while no process of a run is left. Every use of the files goes through here first. */
   async function openFiles(): Promise<void> {
     const there = lstatSync(files, { throwIfNoEntry: false });
     // A link in its place goes, not what it leads to.
@@ -198,11 +208,41 @@ export function openRepoAt(url: string, { home = homedir(), dir, taskId }: Task)
     // -execdir: a path may be too long to be given whole.
     // Folders one by one, before find goes into them. Files many at a time: there can be thousands.
     await sandboxed("find", "find", [files, "-type", "d", "!", "-perm", "-700", "-execdir", "chmod", "u+rwx", "{}", ";"]);
+    // Before that, what the sandbox of a killed command left where Claude Code allows no file:
+    // empty and 0444, which no file has by itself. One that Claude made just like that goes too.
+    await sandboxed("find", "find", [files, "-mindepth", "1", "-maxdepth", "2", "-path", `${files}/.*`, "-type", "f", "-empty", "-perm", "0444", "-delete"]);
     await sandboxed("find", "find", [files, "-type", "f", "!", "-perm", "-600", "-execdir", "chmod", "u+rw", "{}", "+"]);
     // Git would take a folder with a .git for a repository, and follow its config.
     // repo/'s own goes too: whatever is there now is neither followed nor kept.
     await sandboxed("find", "find", [files, "-depth", "(", "-name", ".git", "-o", "-path", "*/.git/*", ")", "-delete"]);
     writeFileSync(path.join(files, ".git"), `gitdir: ${gitDir}\n`, { flag: "wx", mode: 0o600 });
+  }
+
+  /** Git leaves a path it can't open out, and still ends well. */
+  const LEFT_OUT = /^warning: (?:could not open directory|unable to access) .*/gm;
+
+  /** Adds what git can add, and names what it can't. */
+  async function addSome(): Promise<string[]> {
+    const add = (...before: string[]) => onFiles(...before, "add", "--all", "--ignore-errors").then((done) => done.err, (error: unknown) => {
+      if (error instanceof GitError) return null;
+      throw error;
+    });
+    // An attribute such as a wrong encoding ends it before anything is added. So once more without those of the files.
+    const said = (await add()) ?? (await add(`--attr-source=${EMPTY_TREE}`)) ?? "";
+    const names = await onFiles("ls-files", "--others", "--modified", "--exclude-standard", "-z").then(
+      (done) => [...new Set(done.out.toString().split("\0").filter(Boolean))].map((name) => JSON.stringify(name)),
+      () => ["some that git can't list"],
+    );
+    return [...names, ...(said.match(LEFT_OUT) ?? []).map((line) => line.slice(0, 200))];
+  }
+
+  /** The commit that takes in what was added, or `head` alone if that is nothing new. The branch isn't moved. `always`: for its message. */
+  async function commitAdded(note: Note, message: string, who: Who, always = false): Promise<{ head: string; commit: string | null }> {
+    const tree = await text("write-tree");
+    const head = await rev(`refs/heads/${note.branch}`);
+    const taken = note.merge && !(await contains(head, note.merge)) ? [note.merge] : [];
+    if (!always && !taken.length && tree === (await rev(`${head}^{tree}`))) return { head, commit: null };
+    return { head, commit: await commitTree(tree, [head, ...taken], message, by(who)) };
   }
 
   const notePath = path.join(gitDir, NOTE);
@@ -233,15 +273,44 @@ export function openRepoAt(url: string, { home = homedir(), dir, taskId }: Task)
     checkout,
 
     /**
+     * Before the files are used for something else than `branch`: keeps the work
+     * in them that GitHub doesn't have in refs/tasky/dropped/<its branch>/.
+     * Gives what git could not add, which the body of the commit's message
+     * names too: it is gone after the next `checkout`.
+     */
+    async setAside(who: Who, branch?: string): Promise<string[]> {
+      const note = readNote();
+      if (!note || note.branch === branch || !lstatSync(files, { throwIfNoEntry: false })?.isDirectory()) return [];
+      await openFiles();
+      const left = await addSome();
+      const names = [...left.slice(0, MAX_NAMES), ...(left.length > MAX_NAMES ? [`and ${left.length - MAX_NAMES} more`] : [])].join(", ");
+      const { head, commit } = await commitAdded(note, names ? `Unfinished work\n\n${names}` : "Unfinished work", who, left.length > 0);
+      const last = commit ?? head;
+      const known = [MAIN, `refs/remotes/origin/${note.branch}`, `refs/tasky/seen/${note.branch}`];
+      for (const ref of known) if ((await find(ref)) && (await contains(ref, last))) return left;
+      await keep(note.branch, last);
+      return left;
+    },
+
+    /** Keeps why the files must not be pushed as they are, for the run that goes on with them. Before `undo`: a kill in between loses nothing then. */
+    refused(why: string): void {
+      const note = readNote();
+      if (note) writeNote({ ...note, refused: why });
+    },
+
+    /**
      * For a commit that must not be pushed: puts the branch back to `to`, by
      * default to before the first `commit` that isn't pushed, and leaves the
      * files as they are. Gives the head it took back, which is kept in
-     * refs/tasky/dropped/<branch>/, or null if the branch lost nothing.
+     * refs/tasky/dropped/<branch>/, or null if the branch lost nothing. Without
+     * a `prepare` there is no default: the caller gives the head from before.
      */
     async undo(branch: string, to?: string): Promise<string | null> {
       own(branch);
       const note = readNote();
-      const target = to ?? (note?.branch === branch ? note.before : undefined);
+      let target = to ?? (note?.branch === branch ? note.before : undefined);
+      // A kill can come after GitHub took a push and before that was noted. What GitHub has stays.
+      if (!to && target) target = (await pushed(branch, target)) ?? target;
       if (!target) throw new GitError("Nothing to undo: there is no commit that isn't pushed");
       const commit = await rev(`${target}^{commit}`);
       const old = await find(`refs/heads/${branch}`);
@@ -287,11 +356,11 @@ export function openRepoAt(url: string, { home = homedir(), dir, taskId }: Task)
      * The files for a code run: the branch with main in it, with conflict markers
      * where that fails. A run that was stopped finds its files as they were.
      */
-    async prepare(branch: string, who: Who): Promise<{ head: string; conflicts: string[]; resumed: boolean; dropped: string | null }> {
+    async prepare(branch: string, who: Who): Promise<{ head: string; conflicts: string[]; resumed: boolean; dropped: string | null; refused?: string }> {
       const note = readNote();
       if (note?.branch === branch && lstatSync(files, { throwIfNoEntry: false })?.isDirectory()) {
         await openFiles();
-        return { head: await rev(`refs/heads/${branch}`), conflicts: note.conflicts, resumed: true, dropped: note.dropped };
+        return { head: await rev(`refs/heads/${branch}`), conflicts: note.conflicts, resumed: true, dropped: note.dropped, refused: note.refused };
       }
       release();
       const { head, dropped, main, tree, conflicts } = await merge(branch, who);
@@ -309,14 +378,10 @@ export function openRepoAt(url: string, { home = homedir(), dir, taskId }: Task)
       const note = readNote();
       if (!note) throw new GitError("The files are not prepared");
       await openFiles();
-      // Git leaves a path it can't open out, and still ends well.
-      const left = (await onFiles("add", "--all")).err.match(/^warning: (could not open directory|unable to access) .*/m);
-      if (left) throw new GitError(`git add failed: a path was left out. ${left[0].slice(0, 500)}`);
-      const tree = await text("write-tree");
-      const head = await rev(`refs/heads/${note.branch}`);
-      const taken = note.merge && !(await contains(head, note.merge)) ? [note.merge] : [];
-      if (!taken.length && tree === (await rev(`${head}^{tree}`))) return head;
-      const commit = await commitTree(tree, [head, ...taken], message, by(who));
+      const [left] = (await onFiles("add", "--all")).err.match(LEFT_OUT) ?? [];
+      if (left) throw new GitError(`git add failed: a path was left out. ${left.slice(0, 500)}`);
+      const { head, commit } = await commitAdded(note, message, who);
+      if (!commit) return head;
       // Written first, so that `undo` finds it after a kill.
       writeNote({ ...note, before: note.before ?? head });
       await git("update-ref", `refs/heads/${note.branch}`, commit, head);
@@ -342,7 +407,9 @@ export function openRepoAt(url: string, { home = homedir(), dir, taskId }: Task)
     async push(branch: string, token: string): Promise<string> {
       own(branch);
       const commit = await rev(`refs/heads/${branch}`);
-      const seen = await find(`refs/tasky/seen/${branch}`);
+      const last = await find(`refs/tasky/seen/${branch}`);
+      // Not noted yet if a kill came right after a push.
+      const seen = (await pushed(branch, last)) ?? last;
       // The lease below would let git overwrite what was seen. This keeps it a fast-forward.
       if (seen && !(await contains(commit, seen))) throw new PushRefused("git push was refused: the branch doesn't hold what GitHub had", true);
       const lease = `--force-with-lease=refs/heads/${branch}:${seen ?? ""}`;

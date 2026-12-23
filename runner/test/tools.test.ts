@@ -19,7 +19,7 @@ const hasZip = spawnSync("zip", ["-v"]).status === 0;
 if (process.env.REQUIRE_ZIP && !hasZip) throw new Error("zip is not installed here");
 
 const TOKEN = `tskr_${"Ab3_".repeat(10)}xyz`;
-const JOB = { id: "run1234567", lease: "lease-one", projectId: "proj123456", taskId: "task123456" } as RunJob;
+const JOB = { id: "run1234567", lease: "lease-one", projectId: "proj123456", taskId: "task123456", config: {} } as RunJob;
 const TASK: TaskForRun = {
   ...{ name: "Homepage", description: "Write it", blockedReason: "", priority: "High", due: "", project: "Website", links: [], subtasks: [], earlier: [] },
   comments: [
