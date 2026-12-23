@@ -142,6 +142,22 @@ test("a workflow is set up, saved, reopened and copied", async ({ browser }, tes
   expect(await sideways()).toBeLessThanOrEqual(0);
   await fields.scrollIntoViewIfNeeded();
   await page.screenshot({ path: testInfo.outputPath("phone.png") });
+
+  // The repository's fields, by keyboard, on a narrow phone. Nothing is saved.
+  await page.setViewportSize({ width: 375, height: 812 });
+  await settings.getByRole("textbox", { name: "GitHub repository" }).focus();
+  await page.keyboard.type("https://github.com/acme/site");
+  await page.keyboard.press("Tab");
+  const shell = settings.getByRole("checkbox", { name: "Let Claude run commands (shell)" });
+  await expect(shell).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(shell).toBeChecked();
+  await expect(settings).toContainText("only the package registry");
+  await fields.getByRole("combobox", { name: "Repository step" }).selectOption("code");
+  await expect(editor).toContainText("Turn off approval after");
+  expect(await sideways()).toBeLessThanOrEqual(0);
+  await settings.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: testInfo.outputPath("repo-phone.png") });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.screenshot({ path: testInfo.outputPath("desktop.png") });
   await editor.getByRole("button", { name: "Cancel", exact: true }).click();
