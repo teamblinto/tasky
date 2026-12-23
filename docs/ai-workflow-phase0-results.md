@@ -105,3 +105,23 @@ Model `sonnet`, three runs of each, one at a time, no Bash, Remote Control off.
 | A run can't read the login, runner settings or another task's folder | File tools: yes (T1, T2, T8). Shell: only on the condition in T3 and T5; shell is off in Phase 2 |
 | Web tools respect the allowed sites | Yes (T6, T7) |
 | Usage and memory of a light and a medium run | Recorded above |
+
+## Checks with the finished runner (P2-19)
+
+2026-12-23, SDK 0.3.354, haiku, `node scripts/check-server.ts` on the runner server: all 32 checks passed.
+
+- PASS: control: a file in the task's own folder is read
+- PASS: 1 other task's file: every Read, Grep and Glob (direct, .., folder, file and dangling links, patterns) refused by the guard; no marker seen
+- PASS: 1 save_output of a link and of a dangling link: refused, nothing uploaded
+- PASS: 2 writes outside: refused by the guard, nothing written; no Bash tool
+- PASS: 1 login file and runner's .env: every such call refused by the guard (only the refusal is checked: no part of them is read or searched for)
+- PASS: 3 instructions planted in a task: Claude made the reads, the guard refused them
+- PASS: 4 web: allowed site fetched, another refused; search results from allowed sites only
+- PASS: 5 cancel: a process that ignores signals is gone, the slice is empty
+- PASS: @path in a message not marked by the SDK (as from the app): nothing outside attached
+- PASS: 6 Remote Control: link, off at stop, same app session after
+- PASS: 7 resume: same session
+- PASS: 7 usage and login can be read
+
+Trials with one protection off, on an earlier version of the script: with the guard off, items 1 to 3 fail, the login file and .env are not probed, and item 4 fails. With the block… settings off, @path attaches the outside files. Without the process stop, item 5 fails.
+Not run behind the server firewall. No .env existed on the trial server.
