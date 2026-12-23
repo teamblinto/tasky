@@ -161,7 +161,7 @@ Settings per project:
 - Default model
 - Daily run limit
 - Shell access (off by default)
-- Network access: restricted (default) or open web
+- Network access: open web (default) or restricted
 - Repository URL (Phase 3)
 
 Rules:
@@ -674,7 +674,7 @@ Runs use the existing subscription. Phase 0 measures how much of its usage limit
 | A run reads another project's files or the Claude login | Sections 10 and 14; shell off by default; separation tests before Phase 3 |
 | Login expires and runs stop | Warning 7 days before; queued runs wait instead of failing |
 | Allowance too small for the team | Measure in Phase 0; daily limits; priority order |
-| Agent leaks task content through open web access | Off by default; keep it off for sensitive client work |
+| Agent leaks task content through open web access | On by default (the owner's decision); choose "Restricted" for sensitive client work |
 | The SDK changes quickly | Pin the version and test before updating |
 
 **Left out on purpose:** branching workflows, templates that include AI settings, several runners, AI runs on subtasks and token-by-token streaming.

@@ -182,6 +182,14 @@ describe("status editor: workflow", () => {
     return { v, open, sent, mutate, ui: () => ui, act, snapshot };
   }
 
+  it("a project without a workflow starts with the open web, and a saved choice stays", async () => {
+    const e = editor({ own: list(), saved: { b: { enabled: true, project: { ...project, network: "restricted" }, stages: [] } } });
+    await e.open("a");
+    expect(e.v().wf!.project.network).toBe("open");
+    await e.open("b");
+    expect(e.v().wf!.project.network).toBe("restricted");
+  });
+
   const row = (vals: ReturnType<ReturnType<typeof editor>["v"]>, name: string) => vals.groups.flatMap((g) => g.rows).find((r) => r.name === name)!;
 
   it("is not dirty after loading, and not after the switch is turned on and off again", async () => {
