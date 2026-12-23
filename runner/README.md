@@ -2,7 +2,7 @@
 
 A program that carries out Tasky's AI runs with Claude, on a server of its own. Tasky's image does not include it.
 
-It claims runs from a live Tasky and carries them out. To set up its server, see "Server setup"; to stop it, `docs/deploy.md`, "AI runner".
+It claims runs and carries them out, but it is not ready for a real server yet: it has had no complete trial on a server. Don't start it against a live Tasky before that.
 
 ## Requirements
 
