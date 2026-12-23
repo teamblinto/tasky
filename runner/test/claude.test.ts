@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import { createSdkMcpServer, type HookCallback, type SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, type HookCallback, type Options, type SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { RunJob } from "../../lib/runner.ts";
 import { queryOptions, RESULT_SCHEMA, resultSchema, TASKY_TOOLS } from "../src/claude.ts";
@@ -109,12 +109,13 @@ describe("queryOptions in a repository", () => {
   };
   const repo = { gitDir: "/home/x/git/t000000001.git", agents: "Use tabs." };
   const gate = () => createGate(() => async () => {}, () => {});
+  const omit = (options: Options, ...keys: (keyof Options)[]) => Object.fromEntries(Object.entries(options).filter(([key]) => !keys.includes(key as keyof Options))) as Options;
 
   it("is exactly this without a shell: other folders and another answer, the rest as ever", () => {
     const d = { ...deps(), repo };
     const j = repoJob(false);
     const { hooks, ...options } = queryOptions(j, dir, d);
-    const { hooks: _, ...before } = queryOptions(job({ network: "open" }), dir, d);
+    const before = omit(queryOptions(job({ network: "open" }), dir, d), "hooks");
     expect(options).toEqual({
       ...before,
       cwd: `${dir}/repo`,
@@ -128,8 +129,9 @@ describe("queryOptions in a repository", () => {
 
   it("adds exactly this for the shell", () => {
     const d = { ...deps(), repo };
-    const { hooks, systemPrompt: _p, ...options } = queryOptions(repoJob(true), dir, { ...d, gate: gate() });
-    const { hooks: _h, systemPrompt: _q, ...without } = queryOptions(repoJob(false), dir, d);
+    const { hooks, ...rest } = queryOptions(repoJob(true), dir, { ...d, gate: gate() });
+    const options = omit(rest, "systemPrompt");
+    const without = omit(queryOptions(repoJob(false), dir, d), "hooks", "systemPrompt");
     expect(options).toEqual({
       ...without,
       tools: [...(without.tools as string[]), "Bash"],
@@ -151,8 +153,8 @@ describe("queryOptions in a repository", () => {
 
   it("gives no shell without a repository, and starts nothing where a part is missing", () => {
     const j = job();
-    const { hooks: _, ...options } = queryOptions({ ...j, config: { ...j.config, shell: true } }, dir, { ...deps(), gate: gate() });
-    const { hooks: _h, ...before } = queryOptions(j, dir, deps());
+    const options = omit(queryOptions({ ...j, config: { ...j.config, shell: true } }, dir, { ...deps(), gate: gate() }), "hooks");
+    const before = omit(queryOptions(j, dir, deps()), "hooks");
     expect({ ...options, stderr: 0, spawnClaudeCodeProcess: 0, mcpServers: 0 }).toEqual({ ...before, stderr: 0, spawnClaudeCodeProcess: 0, mcpServers: 0 });
     expect(() => queryOptions(repoJob(false), dir, deps())).toThrow("repository");
     expect(() => queryOptions(repoJob(true), dir, { ...deps(), repo })).toThrow("shell");
