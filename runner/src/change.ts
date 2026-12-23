@@ -8,6 +8,7 @@ import { clean, cleanTitle, GitHubError, type GitHub, type Pull } from "./github
 import type { Redactor } from "./redact.ts";
 import { GitError, openRepo, PushRefused, type Repo, type Who } from "./repo.ts";
 import { fail, stoppedOutcome, type Outcome } from "./result.ts";
+import type { ReviewDeps } from "./review.ts";
 import { sleep, TaskyError, type Tasky } from "./tasky.ts";
 import { limited, writeOutput } from "./workspace.ts";
 
@@ -26,16 +27,25 @@ export type RepoDeps = {
   github: Pick<GitHub, "token" | "botLogin" | "pulls" | "createPull" | "updatePull">;
   /** `REPO_ALLOWLIST`: `owner/name` in lower case. */
   repos: string[];
+  /** What a review needs besides. Without it no change is reviewed or merged. */
+  review?: ReviewDeps;
   /** The rest is for tests. */
   open?: (o: Parameters<typeof openRepo>[0]) => Repo;
   time?: number;
   again?: number;
 };
 
-type Blocked = Extract<Outcome, { outcome: "blocked" }>;
-type Completed = Extract<Outcome, { outcome: "completed" }>;
+/** What the stages have in common. `begin`: `fresh` if Claude must not go on with an earlier session. `answer`: the title of a code run, or a review's "ready" or "changes". `end` can ask for Claude once more. */
+export type Begun = { task: TaskForRun; agents: string; fresh?: boolean };
+export type Change = {
+  begin: (signal: AbortSignal) => Promise<Begun | Outcome>;
+  end: (said: Completed, answer: string, signal: AbortSignal) => Promise<Begun | Outcome>;
+};
 
-const blocked = (reason: string, { summary, files }: Pick<Blocked, "summary" | "files"> = { summary: reason, files: [] }): Blocked => ({ outcome: "blocked", summary, reason, files });
+type Blocked = Extract<Outcome, { outcome: "blocked" }>;
+export type Completed = Extract<Outcome, { outcome: "completed" }>;
+
+export const blocked = (reason: string, { summary, files }: Pick<Blocked, "summary" | "files"> = { summary: reason, files: [] }): Blocked => ({ outcome: "blocked", summary, reason, files });
 
 /** Tries `go` again while GitHub is out of reach. What it refuses for good is thrown at once. */
 export async function keepTrying<T>(go: () => Promise<T>, { signal, time = TIME, again = AGAIN }: { signal: AbortSignal; time?: number; again?: number }): Promise<T> {
@@ -51,6 +61,14 @@ export async function keepTrying<T>(go: () => Promise<T>, { signal, time = TIME,
       await sleep(pause, signal);
     }
   }
+}
+
+/** The end of a run after an error that doesn't come from its signal. */
+export function judge(error: unknown, words: string, o: { clean: (text: string) => string; log: (line: string) => void }, said?: Completed): Outcome {
+  o.log(`${words} (${error instanceof GitHubError ? `GitHub ${error.status}` : error instanceof TaskyError ? error.message : ((error as Error | null)?.name ?? "Error")})`);
+  if (error instanceof GitHubError && !error.passing) return blocked(`GitHub refused what the runner asked for. ${o.clean(error.message)}`, said);
+  if (error instanceof TaskyError) return blocked("Tasky did not take the runner's report about the pull request.", said);
+  return fail("network", words, true);
 }
 
 /** The App, on the runner's commits. */
@@ -90,7 +108,7 @@ export async function unfit(repo: Repo, branch: string, redactor: Pick<Redactor,
   return null;
 }
 
-/** `clean`: from `cleaner`. `deps`: undefined without the App's settings. */
+/** The Plan and the code stage; review.ts has the review. `clean`: from `cleaner`. `deps`: undefined without the App's settings. */
 export function openChange(o: {
   job: RunJob;
   task: TaskForRun;
@@ -154,10 +172,7 @@ export function openChange(o: {
       return await go();
     } catch (error) {
       if (signal.aborted) throw error;
-      o.log(`${words} (${error instanceof GitHubError ? `GitHub ${error.status}` : error instanceof TaskyError ? error.message : ((error as Error | null)?.name ?? "Error")})`);
-      if (error instanceof GitHubError && !error.passing) return blocked(`GitHub refused what the runner asked for. ${o.clean(error.message)}`, said);
-      if (error instanceof TaskyError) return blocked("Tasky did not take the runner's report about the pull request.", said);
-      return fail("network", words, true);
+      return judge(error, words, o, said);
     }
   }
 
@@ -167,8 +182,6 @@ export function openChange(o: {
   async function begin(signal: AbortSignal): Promise<{ task: TaskForRun; agents: string } | Outcome> {
     // Tasky answered the claim, but the list on this server decides.
     if (!deps?.repos.includes(name)) return blocked("This runner may not work on the project's repository. REPO_ALLOWLIST on its server must name it.");
-    // shortcut: until the review stage is built (P3-11).
-    if (step === "review") return blocked("This runner can't review a change yet.");
     if (was?.state === "merging") return stoppedOutcome("paused");
 
     return judged(signal, "The files of the repository could not be prepared.", async () => {

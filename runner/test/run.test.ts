@@ -7,7 +7,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createId } from "../../lib/ids.ts";
 import { eventsBody, finishBody, type EventsBody, type FinishBody, type RunEvent, type RunJob, type TaskForRun } from "../../lib/runner.ts";
-import type { openChange } from "../src/change.ts";
+import type { Change } from "../src/change.ts";
 import { launchClaude } from "../src/launch.ts";
 import { createRedactor } from "../src/redact.ts";
 import { createRuns, type RunDeps } from "../src/run.ts";
@@ -973,7 +973,6 @@ describe("runs side by side", () => {
 describe("a run in a repository", () => {
   const TASK_DIR = "projects/project123/tasks/task123456";
   const repoJob = (o: { shell?: boolean; step?: "code" | "review" | null } = {}) => newJob({ config: { ...newJob().config, shell: !!o.shell, repo: { url: "https://github.com/acme/app", step: o.step ?? "code" } } });
-  type Change = ReturnType<typeof openChange>;
   /** In place of the code stage, which change.test.ts tests. `end` gets what Claude left. */
   const stand = (o: Partial<Change> = {}): Partial<RunDeps> => ({
     openChange: ({ task, dir }) => {
@@ -1035,6 +1034,57 @@ describe("a run in a repository", () => {
     await r.done;
     expect([titles, left]).toEqual([["feat: x"], [false, false]]);
     expect(r.finishes().map((f) => f.body)).toMatchObject([{ outcome: "blocked", reason: "Not pushed.", files: [expect.any(String)] }]);
+  });
+
+  describe("a review", () => {
+    const READY: Step[] = [["say", "Hm"], ["done", { review: "ready" }]];
+    const again = { agents: "", task: { ...TASK, name: "The newer change" } };
+    const SESSION = "11111111-1111-4111-8111-111111111111";
+    const argsOf = (r: { notes: () => Note[] }) => r.notes().flatMap((n) => (typeof n === "object" && n.args ? [n.args.join(" ")] : []));
+
+    it("isn't done by a runner that can't merge", async () => {
+      const repository = { repos: ["acme/app"] } as unknown as RunDeps["repository"];
+      const r = await (await setup({ deps: { repository } })).run(READY, repoJob({ step: "review" }));
+      expect(r.body).toMatchObject({ outcome: "blocked", reason: expect.stringContaining("can't review") });
+      expect(r.pids()).toEqual([]);
+    });
+
+    it("hands on what Claude answers, and goes on with its session unless the change is another one", async () => {
+      const answers: string[] = [];
+      const end: Change["end"] = async (said, answer) => (answers.push(answer), said);
+      const t = await setup({ deps: stand({ end }) });
+      const same = await t.run(READY, { ...repoJob({ step: "review" }), sessionId: SESSION });
+      expect(argsOf(same)[0]).toContain(SESSION);
+      const fresh = await setup({ deps: stand({ end, begin: async () => ({ ...again, fresh: true }) }) });
+      const other = await fresh.run([["say", "Hm"], ["done", { review: "changes" }]], { ...repoJob({ step: "review" }), sessionId: SESSION });
+      expect(argsOf(other)[0]).not.toContain(SESSION);
+      expect(answers).toEqual(["ready", "changes"]);
+    });
+
+    it("is done once more by a new session when the change moved, with what is left of the limits", async () => {
+      let ends = 0;
+      const t = await setup({ deps: stand({ end: async (said) => (ends++ ? said : again) }) });
+      const r = await t.run(READY, repoJob({ step: "review" }));
+      const args = argsOf(r);
+      expect([ends, args.length]).toEqual([2, 2]);
+      expect(args[0]).toMatch(/--max-turns[= ]60 .*--max-budget-usd[= ]5 /);
+      expect(args[1]).toMatch(/--max-turns[= ]59 .*--max-budget-usd[= ]4.5 /);
+      expect(args[1]).not.toMatch(/--resume/);
+      expect(r.notes()).toContainEqual(expect.objectContaining({ message: expect.stringContaining("The newer change") }));
+      // Both sessions' cost reaches Tasky, each once.
+      const told = r.calls().flatMap((c) => (c.usage ? [c.usage] : []));
+      expect(told).toMatchObject([{ usd: 0.5 }]);
+      expect(r.body).toMatchObject({ outcome: "completed", used: { turns: 2 }, usage: { usd: 0.5 } });
+      expect(r.body.usage!.sessionId).not.toBe(told[0].sessionId);
+    });
+
+    it.each([[{ turns: 1 }, "turn_limit"], [{ usd: 0.5 }, "size_limit"]])("starts no other session without anything left: %j", async (more, code) => {
+      const job = repoJob({ step: "review" });
+      job.config.limits = { ...job.config.limits, ...more };
+      const t = await setup({ deps: stand({ end: async () => again }) });
+      const r = await t.run(READY, job);
+      expect([r.pids().length, r.body]).toMatchObject([1, { outcome: "failed", code }]);
+    });
   });
 
   it.each(["begin", "end"] as const)("is paused by a stop during %s, and canceled by Tasky", async (step) => {

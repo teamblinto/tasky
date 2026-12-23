@@ -93,6 +93,16 @@ describe("calls", () => {
     expect(repoReport.parse(json(t.calls[1]))).toEqual(body);
   });
 
+  it("lists the changes to look at, and takes nothing else for an answer", async () => {
+    const list = { watch: [], close: [] };
+    const t = await serving(() => ({ json: list }));
+    await expect(t.tasky.changes()).resolves.toEqual(list);
+    expect(t.calls.map((c) => [c.method, c.url, c.headers["x-lease-token"]])).toEqual([["GET", "/api/runner/repo", undefined]]);
+    const stop = new AbortController();
+    const other = await serving(() => (stop.abort(), { json: { watch: [] } }));
+    await expect(other.tasky.changes(stop.signal)).rejects.toThrow();
+  });
+
   it("takes a file that is already saved as saved", async () => {
     const t = await serving(() => ({ status: 409, json: { error: "id_conflict" } }));
     await expect(t.tasky.putFile(RUN, LEASE, { id: "file123456", name: "a.txt", data: new Uint8Array([1]) })).resolves.toBe(true);

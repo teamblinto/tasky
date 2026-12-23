@@ -13,6 +13,7 @@ import { checkSystemd, RUNS_SLICE, stopLeftovers, withoutScope } from "./scope.t
 import { createShips } from "./ship.ts";
 import { createSpool } from "./spool.ts";
 import { BadToken, createTasky, sleep, TaskyError, type Tasky } from "./tasky.ts";
+import { watchPulls } from "./watch.ts";
 import { removeFolders, taskFolders } from "./workspace.ts";
 
 /**
@@ -150,7 +151,7 @@ export async function start(config: Config, o: { stop: AbortSignal; log: (line: 
   const runs = createRuns({
     meter,
     redactor,
-    repository: config.github && github && { github, repos: config.github.repos },
+    repository: config.github && github && ships && { github, repos: config.github.repos, review: { github, approvers: config.github.approvers, ships } },
     webDomains: config.webDomains,
     limits: { memoryMax: config.runMemoryMax, slice },
     spool: createSpool({ dir: spool, log }),
@@ -162,6 +163,7 @@ export async function start(config: Config, o: { stop: AbortSignal; log: (line: 
   // Before the first claim, which could bring one of these runs again.
   const recovered = runs.recover(tasky, stop);
   const following = ships?.follow(stop);
+  const watching = config.github && github && ships && watchPulls({ tasky, github, repos: config.github.repos, approvers: config.github.approvers, ships, redactor, log, home }, stop);
   await serve({
     tasky: { ...tasky, claim: (body, signal) => tasky.claim(body, signal).then(answered) },
     maxRuns: config.maxRuns,
@@ -173,7 +175,7 @@ export async function start(config: Config, o: { stop: AbortSignal; log: (line: 
     stop,
     log,
   });
-  await Promise.all([recovered, following]);
+  await Promise.all([recovered, following, watching]);
 }
 
 async function main(): Promise<void> {
