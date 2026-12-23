@@ -84,6 +84,8 @@ type Call = {
   stop?: AbortSignal;
   /** `lease_lost` doesn't mean here that the run is gone (`held`). */
   maybe?: boolean;
+  /** A try got no clear answer, so Tasky may have done it all the same. */
+  unsure?: () => void;
   /** No further try that would begin later than this. Without it, tries never end. */
   patience?: number;
 };
@@ -142,6 +144,7 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
         clearTimeout(timer);
         c.signal?.removeEventListener("abort", abort);
       }
+      c.unsure?.();
       either.throwIfAborted();
       if (c.patience !== undefined && performance.now() - began + wait > c.patience) throw new Unreachable();
       o.onRetry?.(name, why);
@@ -239,15 +242,19 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
     getFile: (run: string, lease: string, id: string, signal?: AbortSignal) =>
       held(run, lease, { signal, timeout: FILE_TIMEOUT, patience: DOWNLOAD_PATIENCE }, (c) => call("file", runPath(run, `files?${new URLSearchParams({ id })}`), c, async (res) => new Uint8Array(await res.arrayBuffer()))),
 
-    async putFile(run: string, lease: string, file: { id: string; name: string; data: Uint8Array<ArrayBuffer> }, signal?: AbortSignal): Promise<void> {
+    /** True when Tasky had a file with this id before this call sent one. */
+    async putFile(run: string, lease: string, file: { id: string; name: string; data: Uint8Array<ArrayBuffer> }, signal?: AbortSignal): Promise<boolean> {
       const path = runPath(run, `files?${new URLSearchParams({ id: file.id, name: file.name })}`);
+      let unsure = false;
       try {
-        const c: Call = { method: "POST", signal, type: "application/octet-stream", body: file.data, timeout: FILE_TIMEOUT, patience: UPLOAD_PATIENCE };
+        const c: Call = { method: "POST", signal, type: "application/octet-stream", body: file.data, timeout: FILE_TIMEOUT, patience: UPLOAD_PATIENCE, unsure: () => (unsure = true) };
         await held(run, lease, c, (own) => call("upload", path, own, answer<{ id: string }>((a) => typeof a.id === "string")));
       } catch (error) {
         // The runner chose the id, so this file is already there.
         if (!(error instanceof TaskyError && error.code === "id_conflict")) throw error;
+        return !unsure;
       }
+      return false;
     },
   };
 }

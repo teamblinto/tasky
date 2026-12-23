@@ -10,7 +10,7 @@ import { promisify } from "node:util";
 import { createSdkMcpServer, tool, type McpSdkServerConfigWithInstance } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { ATTACHMENT_LIMIT, blockedName, cleanFileName } from "../../lib/files.ts";
-import { createId, ID_PATTERN, isValidId } from "../../lib/ids.ts";
+import { createId, ID_PATTERN, idFrom, isValidId } from "../../lib/ids.ts";
 import type { RunEvent, RunJob, TaskForRun } from "../../lib/runner.ts";
 import type { Redactor } from "./redact.ts";
 import { LeaseLost, RunCanceled, TaskyError, Unreachable, type Tasky } from "./tasky.ts";
@@ -105,6 +105,9 @@ export function taskyTools(ctx: ToolContext): {
   /** `name` as asked for, `stored` as in Tasky. */
   type Saved = { path: string; name: string; stored: string; hash: string; id: string };
   const saved: Saved[] = [];
+  /** Ids this process has sent a file under, and those Tasky has from it. */
+  const tried = new Set<string>();
+  const taken = new Set<string>();
   /** Ends uploads: with the run, or when `saveListed` has no time left. */
   const uploads = new AbortController();
   const stopUploads = () => uploads.abort(signal?.reason);
@@ -123,8 +126,17 @@ export function taskyTools(ctx: ToolContext): {
     if (same?.hash === hash) return same;
     if (await redactor.isIn(data)) throw new Refused(SECRET);
 
-    const id = createId();
-    const put = (as: string, bytes: Buffer) => tasky.putFile(job.id, job.lease, { id, name: as, data: new Uint8Array(bytes) }, uploads.signal);
+    // The same after a restart, so an unchanged file meets `id_conflict` and isn't attached again.
+    // shortcut: a name given to save_output is forgotten in a restart, and the file listed by its path alone is then attached again under its own name.
+    const derived = idFrom(createHash("sha256").update(JSON.stringify([job.id, at, name, hash])).digest());
+    // Back to an earlier content: attached again, as the newest.
+    const id = taken.has(derived) ? createId() : derived;
+    let there = false;
+    const put = async (as: string, bytes: Buffer) => {
+      const first = !tried.has(id);
+      tried.add(id);
+      there = (await tasky.putFile(job.id, job.lease, { id, name: as, data: new Uint8Array(bytes) }, uploads.signal)) && first;
+    };
     let stored = name;
     let pack = blockedName(name);
     if (!pack) {
@@ -142,7 +154,9 @@ export function taskyTools(ctx: ToolContext): {
     const now = { path: at, name, stored, hash, id };
     if (same) saved.splice(saved.indexOf(same), 1);
     saved.push(now);
-    emit({ kind: "file", payload: { name: redactor.redact(stored), fileId: id } });
+    taken.add(id);
+    // One from before the restart was reported then.
+    if (!there) emit({ kind: "file", payload: { name: redactor.redact(stored), fileId: id } });
     return now;
   }
 
@@ -253,7 +267,7 @@ export function taskyTools(ctx: ToolContext): {
           });
         }
         if (all.length > MAX_LISTED) notSaved(`${all.length - MAX_LISTED} more files`, "The result lists more than 50 files, the most Tasky takes from one run.");
-        return [...saved.map((s) => s.id), ...others];
+        return [...new Set([...saved.map((s) => s.id), ...others])];
       } finally {
         limit.end();
       }

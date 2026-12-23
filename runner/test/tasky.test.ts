@@ -76,7 +76,7 @@ describe("calls", () => {
     });
     await expect(t.tasky.getTask(RUN, LEASE)).resolves.toEqual({ name: "A task" });
     await expect(t.tasky.getFile(RUN, LEASE, "file123456")).resolves.toEqual(new Uint8Array([0, 1, 255]));
-    await expect(t.tasky.putFile(RUN, LEASE, { id: "file123456", name: "a b&c.txt", data: new Uint8Array([7, 8]) })).resolves.toBeUndefined();
+    await expect(t.tasky.putFile(RUN, LEASE, { id: "file123456", name: "a b&c.txt", data: new Uint8Array([7, 8]) })).resolves.toBe(false);
     const put = t.calls[2];
     expect(t.calls[1].url).toBe(`/api/runner/runs/${RUN}/files?id=file123456`);
     expect(new URL(put.url, t.url).searchParams.get("name")).toBe("a b&c.txt");
@@ -86,7 +86,7 @@ describe("calls", () => {
 
   it("takes a file that is already saved as saved", async () => {
     const t = await serving(() => ({ status: 409, json: { error: "id_conflict" } }));
-    await expect(t.tasky.putFile(RUN, LEASE, { id: "file123456", name: "a.txt", data: new Uint8Array([1]) })).resolves.toBeUndefined();
+    await expect(t.tasky.putFile(RUN, LEASE, { id: "file123456", name: "a.txt", data: new Uint8Array([1]) })).resolves.toBe(true);
     await t.tasky.sendEvents(RUN, LEASE, { events: [] }).catch(() => undefined);
     expect(t.calls).toHaveLength(2);
   });

@@ -13,10 +13,14 @@ export function isValidId(value: unknown): value is string {
   return typeof value === "string" && ID_PATTERN.test(value);
 }
 
-/** A new random ID: 10 characters of base36, one per random byte. */
+/** A new random ID. */
 export function createId(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(ID_LENGTH));
+  return idFrom(crypto.getRandomValues(new Uint8Array(ID_LENGTH)));
+}
+
+/** 10 characters of base36, one per byte of `bytes`, which holds at least 10. */
+export function idFrom(bytes: Uint8Array): string {
   let id = "";
-  for (const byte of bytes) id += ALPHABET[byte % ALPHABET.length];
+  for (const byte of bytes.subarray(0, ID_LENGTH)) id += ALPHABET[byte % ALPHABET.length];
   return id;
 }
