@@ -306,6 +306,79 @@ describe("save_output", () => {
     expect(checked()).toMatchObject([{ kind: "file", payload: { name: "a.md", fileId: null, reason: answer.text } }]);
   });
 
+  describe("after a restart of the runner", () => {
+    const conflicts = () => {
+      const have = new Set<string>();
+      upload = (call) => {
+        if (have.has(idOf(call)!)) return { status: 409, json: { error: "id_conflict" } };
+        have.add(idOf(call)!);
+        return { status: 201, json: { id: idOf(call) } };
+      };
+      return have;
+    };
+
+    it("does not attach an unchanged file again, nor say so twice", async () => {
+      const have = conflicts();
+      put("a.md", "one");
+      put("page.html", "<p>one");
+      await ask("save_output", { path: "outputs/a.md" });
+      const [first] = await tools.saveListed(["a.md"]);
+      events = [];
+      const ids = await taskyTools(ctx).saveListed(["a.md", "outputs/a.md"]);
+      expect([ids, have.size, events]).toEqual([[first], 1, []]);
+    });
+
+    it("attaches a changed file, and the same content under another name or path", async () => {
+      const have = conflicts();
+      put("a.md", "one");
+      await tools.saveListed(["a.md"]);
+      put("a.md", "two");
+      put("b.md", "one");
+      const after = taskyTools(ctx);
+      const ids = await after.saveListed(["a.md", "b.md"]);
+      expect([ids.length, have.size, events.length]).toEqual([2, 3, 3]);
+    });
+
+    it("attaches content that comes back as the newest", async () => {
+      const have = conflicts();
+      put("a.md", "one");
+      await tools.saveListed(["a.md"]);
+      const after = taskyTools(ctx);
+      await after.saveListed(["a.md"]);
+      for (const text of ["two", "one"]) {
+        put("a.md", text);
+        await after.saveListed(["a.md"]);
+      }
+      expect([have.size, events.length]).toEqual([3, 3]);
+      expect(events.at(-1)).toMatchObject({ payload: { fileId: idOf(uploads().at(-1)!) } });
+    });
+  });
+
+  it("says so once for a file that Tasky got before the connection dropped", async () => {
+    let tries = 0;
+    upload = () => (tries++ ? { status: 409, json: { error: "id_conflict" } } : { status: 502, json: {} });
+    put("a.md");
+    expect((await ask("save_output", { path: "outputs/a.md" })).error).toBe(false);
+    expect([uploads().length, events.length]).toEqual([2, 1]);
+  });
+
+  it("says so for a file that an upload given up on had left in Tasky", async () => {
+    upload = () => ({ status: 409, json: { error: "id_conflict" } });
+    const real = ctx.tasky.putFile;
+    let gaveUp = false;
+    const putFile: typeof real = (...args) => {
+      if (gaveUp) return real(...args);
+      gaveUp = true;
+      return Promise.reject(new Unreachable());
+    };
+    const after = taskyTools({ ...ctx, tasky: { ...ctx.tasky, putFile } });
+    put("a.md");
+    await after.saveListed(["a.md"]);
+    events = [];
+    await after.saveListed(["a.md"]);
+    expect(events).toMatchObject([{ payload: { name: "a.md", fileId: expect.any(String) } }]);
+  });
+
   it("takes a file that Tasky already has as saved", async () => {
     upload = () => ({ status: 409, json: { error: "id_conflict" } });
     put("a.md");
