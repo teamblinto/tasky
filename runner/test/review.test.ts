@@ -289,6 +289,19 @@ describe.skipIf(windows)("the review stage", () => {
       expect(w.calls).toEqual(["rerun"]);
     });
 
+    it("runs only the jobs of the pull request again", async () => {
+      start();
+      w.set.ci = (_, attempt) => (attempt === 1 ? "failure" : "success");
+      const ids: number[] = [];
+      const workflowRuns: World["github"]["workflowRuns"] = async (...args) => {
+        const [one] = await w.github.workflowRuns(...args);
+        return [{ ...one, id: 200, event: "push", conclusion: "failure", run_attempt: 1 }, one];
+      };
+      const rerunFailedJobs: World["github"]["rerunFailedJobs"] = async (name, id) => (ids.push(id), w.github.rerunFailedJobs(name, id));
+      expect((await run({ github: { workflowRuns, rerunFailedJobs } })).end.outcome).toBe("completed");
+      expect(ids).toEqual([100]);
+    });
+
     it("looks before it asks again for a rerun without an answer", async () => {
       start();
       w.set.ci = (_, attempt) => (attempt === 1 ? "failure" : "success");
@@ -412,6 +425,34 @@ describe.skipIf(windows)("the review stage", () => {
       expect(log.join()).toContain("can't be merged yet");
     });
 
+    it.each<[string, Partial<World["ships"]>]>([
+      ["it can't be read", { any: () => { throw new Error("no"); } }],
+      ["it can't be begun", { begin: async () => Promise.reject(new Error("no")) }],
+    ])("ends blocked, with nothing merged, when for too long %s", async (_, more) => {
+      start();
+      const { end, log } = await run({ review: { ships: { ...w.ships, ...more }, unsureTime: 60 } });
+      expect(end).toMatchObject({ outcome: "blocked", reason: expect.stringMatching(/another change is on its way[^]*ship\.json/) });
+      nothingMerged();
+      expect(w.reports.some((r) => r.state === "merging")).toBe(false);
+      expect(log.length).toBeGreaterThan(0);
+    });
+
+    it("may take as long as it needs while it can be read, and time without an answer isn't added up", async () => {
+      start();
+      w.setFile(file({ taskId: OTHER }));
+      let n = 0;
+      // Every other look fails while the other change is there.
+      const any = () => {
+        if (w.ships.any() && n++ % 2) throw new Error("no");
+        return w.ships.any();
+      };
+      const going = run({ review: { ships: { ...w.ships, any }, unsureTime: 40 } });
+      await new Promise((ok) => setTimeout(ok, 400));
+      expect(w.calls).toEqual([]);
+      w.setFile(null);
+      expect((await going).end.outcome).toBe("completed");
+    });
+
     it("is in the real ship.json before Tasky is asked, stays after the merge, and goes after a no", async () => {
       start();
       const dir = path.join(w.root, "ships");
@@ -481,13 +522,20 @@ describe.skipIf(windows)("the review stage", () => {
       expect(w.calls).toEqual(["open", "begin", "merging", "merge 1", "open", "drop", "begin", "merging", "merge 1", "hand over"]);
     });
 
-    it("405 each time: blocked after 5 more tries", async () => {
+    it("405 each time: blocked after 5 more tries, not all at once, with what GitHub said", async () => {
       start();
-      w.set.merge = async () => Promise.reject(new GitHubError(405, false, "no"));
-      expect((await run()).end).toMatchObject({ outcome: "blocked", reason: expect.stringContaining("moved") });
+      const at: number[] = [];
+      w.set.merge = async () => {
+        at.push(performance.now());
+        throw new GitHubError(405, false, `At least 1 approving review is required ${SECRET}`);
+      };
+      const { end } = await run({ review: { poll: 400 } });
+      expect(end).toMatchObject({ outcome: "blocked", reason: expect.stringContaining("At least 1 approving review is required") });
+      expect(JSON.stringify(end)).not.toContain(SECRET);
       expect(merges()).toHaveLength(6);
+      expect(Math.min(...at.slice(1).map((t, i) => t - at[i]))).toBeGreaterThanOrEqual(395);
       expect(w.ships.any()).toBeNull();
-    });
+    }, 15_000);
 
     it.each([0, 200, 502])("%i without a clear answer, but it is merged", async (status) => {
       start();
@@ -558,6 +606,23 @@ describe.skipIf(windows)("the review stage", () => {
       nothingMerged();
     });
 
+    it("asks again after a comment that didn't reach GitHub, and heeds only its own", async () => {
+      risky();
+      await run({ github: { comment: async () => Promise.reject(new GitHubError(502, true, "no")) } });
+      expect(w.comments).toEqual([]);
+      await run({ id: "run2345678" });
+      expect(w.comments).toHaveLength(1);
+      const others: World["github"]["comments"] = async (...args) => (await w.github.comments(...args)).map((c) => ({ ...c, user: EVE }));
+      await run({ id: "run3456789", github: { comments: others } });
+      expect(w.comments).toHaveLength(2);
+    });
+
+    it("shows the name of a file as one piece of code in the comment", async () => {
+      start({ "server/a`b\n\n# c.ts": "x\n" });
+      await run();
+      expect(w.comments[0].text).toContain("- `server/a b # c.ts`: ");
+    });
+
     it("merges once approved, without another review", async () => {
       risky();
       await run();
@@ -616,6 +681,46 @@ describe.skipIf(windows)("the review stage", () => {
       if (w.calls.includes("begin")) expect([where, w.calls.filter((c) => c === "drop" || c === "hand over").length]).toEqual([where, 1]);
     }
   }, 120_000);
+
+  it.each<[string, string, number]>([["begin", "open", 1], ["go", "open", 1], ["merge", "live", 0]])("killed after %s: the loop ends it as %s, and it is merged once", async (point, state, more) => {
+    start();
+    const dir = path.join(w.root, "ships");
+    const github = {
+      ...w.github,
+      workflowRuns: async () => [{ id: 500, path: ".github/workflows/deploy.yml", head_sha: w.headOf("main"), event: "push", status: "completed", conclusion: "success", run_attempt: 1, run_started_at: new Date().toISOString() }],
+      jobs: async () => [{ id: 1, name: "Deploy (live)", status: "completed", conclusion: "success", steps: [{}] }],
+    };
+    const runner = () => createShips({ dir, home: w.home, github: github as never, tasky: { report: w.report }, redactor: { redact: (t) => t, isIn: async () => false }, isRunning: () => true, log: () => {}, open: () => w.clone(OTHER), times: { look: 5, merge: 30 } });
+
+    // The call works, and its answer never comes: as good as dead.
+    const first = runner();
+    const killed = new Promise<void>((dead) => {
+      const deadly = <A extends unknown[]>(name: string, f: (...args: A) => Promise<unknown>) => (...args: A) => f(...args).then(() => (name === point ? (dead(), new Promise<never>(() => {})) : undefined)) as Promise<never>;
+      void run({
+        review: { ships: { ...first, begin: deadly("begin", first.begin) } },
+        ...(point === "go" && { report: (body: RepoReport) => (body.state === "merging" ? deadly("go", w.report)(body) : w.report(body)) }),
+        ...(point === "merge" && { github: { merge: deadly("merge", w.github.merge) } }),
+      });
+    });
+    await killed;
+    await first.follow(AbortSignal.abort());
+
+    const second = runner();
+    const stop = new AbortController();
+    const following = second.follow(stop.signal);
+    const gone = () => vi.waitFor(() => expect([second.any(), w.saved.get(TASK)!.state]).toEqual([null, expect.stringMatching(/open|live/)]), 5_000);
+    await gone();
+    expect(w.saved.get(TASK)!.state).toBe(state);
+    for (let i = 0; i < more; i++) {
+      expect(await run({ attempt: 2, review: { ships: second } })).toMatchObject({ rounds: 0, end: { outcome: "completed" } });
+      second.over({ id: `run${TASK}`, attempt: 2 });
+      await vi.waitFor(() => expect(w.saved.get(TASK)!.state).toBe("live"), 5_000);
+      await gone();
+    }
+    expect([merges().length, w.saved.get(TASK)!.state]).toEqual([1, "live"]);
+    stop.abort();
+    await following;
+  }, 20_000);
 
   it("is tried again when git fails", async () => {
     start();

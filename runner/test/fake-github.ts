@@ -56,6 +56,18 @@ export function world() {
     return git(seed, "rev-parse", "HEAD");
   }
 
+  /** As `push`, with a submodule at `commit` in lib/, which .gitmodules asks git to pass over. */
+  function pushSubmodule(branch: string, commit: string, from = branch): string {
+    git(seed, "fetch", "--quiet", "origin");
+    git(seed, "checkout", "--quiet", "--force", "-B", "work", `origin/${from}`);
+    writeFileSync(path.join(seed, ".gitmodules"), '[submodule "lib"]\n\tpath = lib\n\turl = https://example.com/lib\n\tignore = all\n');
+    git(seed, "add", ".gitmodules");
+    git(seed, "update-index", "--add", "--cacheinfo", `160000,${commit},lib`);
+    git(seed, "commit", "--quiet", "-m", "submodule");
+    git(seed, "push", "--quiet", "origin", `HEAD:refs/heads/${branch}`);
+    return git(seed, "rev-parse", "HEAD");
+  }
+
   git(remote, "init", "--quiet", "--bare", "--initial-branch=main");
   git(seed, "init", "--quiet", "--initial-branch=main");
   git(seed, "remote", "add", "origin", remote);
@@ -150,6 +162,7 @@ export function world() {
       comments.push({ text, ...to });
       return { id: comments.length };
     },
+    comments: async () => comments.map(({ text }, i) => ({ id: i + 1, user: { id: 1, login: "app[bot]" }, body: `@bob\n\n${text}` })),
     rules: async () => set.rules,
     environment: async () => ({ deployment_branch_policy: set.policy }),
     environmentBranches: async () => set.branches,
@@ -215,7 +228,7 @@ export function world() {
   };
 
   return {
-    root, home, git, inRemote, headOf, push, open, squash, review, pulls, reviews, lines, comments, calls, set, github, saved, change, reports, report, ships, shipped, loop,
+    root, home, git, inRemote, headOf, push, pushSubmodule, open, squash, review, pulls, reviews, lines, comments, calls, set, github, saved, change, reports, report, ships, shipped, loop,
     setFile: (ship: Ship | null) => void (file = ship),
     close: () => rmSync(root, { recursive: true, force: true }),
     clone: (taskId = TASK): Repo => openRepoAt(remote, { home, dir: path.join(home, "projects/project123/tasks", taskId), taskId }),

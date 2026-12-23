@@ -24,14 +24,17 @@ const TIME = 10 * 60_000;
 /** For "may I merge?": what the gate read must still be fresh when the answer comes. */
 const ASK_TIME = 60_000;
 const LOG_TIME = 30_000;
+/** For so long at most nobody may know whether another change is on its way. */
+const UNSURE_TIME = 30 * 60_000;
 
 export type ReviewDeps = {
-  github: GateGitHub & Pick<GitHub, "token" | "merge" | "comment" | "workflowRuns" | "jobs" | "jobLog" | "rerunFailedJobs">;
+  github: GateGitHub & Pick<GitHub, "token" | "merge" | "comment" | "workflowRuns" | "jobs" | "jobLog" | "rerunFailedJobs" | "comments">;
   /** `REPO_APPROVERS`. */
   approvers: { id: number }[];
   ships: Ships;
   /** The rest is for tests. */
   ciTime?: number;
+  unsureTime?: number;
   poll?: number;
 };
 
@@ -44,7 +47,7 @@ export function openReview(o: Parameters<typeof openChange>[0]): Change {
   const review = deps?.review as ReviewDeps;
   const github = review?.github;
   const { time = TIME, again } = deps ?? {};
-  const { ciTime = CI_TIME, poll = POLL } = review ?? {};
+  const { ciTime = CI_TIME, poll = POLL, unsureTime = UNSURE_TIME } = review ?? {};
 
   /** The task's change as Tasky knows it. */
   const known = { ...task.repo! };
@@ -61,6 +64,10 @@ export function openReview(o: Parameters<typeof openChange>[0]): Change {
   let last: string | undefined;
   let moved = false;
   let moves = 0;
+  /** What GitHub said when it last refused the merge. */
+  let refused = "";
+  /** For how long, without a break, ship.json gave no answer: it can't be read, or this run's change can't be put in it. */
+  let unsure = 0;
 
   const tries = <T>(signal: AbortSignal, go: () => Promise<T>, ms = time) => keepTrying(go, { signal, time: ms, again });
   const block = (reason: string) => blocked(clean(reason), said);
@@ -103,15 +110,34 @@ export function openReview(o: Parameters<typeof openChange>[0]): Change {
       return "unknown";
     }
   }
-  /** Rule 7: waits until no change is on its way. True if one of them was this run's own. */
-  async function clearWay(signal: AbortSignal): Promise<boolean> {
+  /** Waits without an answer from ship.json. Gives the end of the run once that took too long. */
+  async function waitUnsure(ms: number, signal: AbortSignal): Promise<Outcome | null> {
+    if (!unsure) log(`run ${job.id}: its change can't be merged yet, because ship.json gives no answer`);
+    await sleep(ms, signal);
+    signal.throwIfAborted();
+    unsure += ms;
+    return unsure < unsureTime ? null : block("The runner can't tell whether another change is on its way, so nothing was merged. See the runner's log about ship.json, then move the task back to In Review.");
+  }
+  /** Rule 7: waits until no change is on its way. `own`: one of them was this run's own. */
+  async function clearWay(signal: AbortSignal): Promise<{ own: boolean } | Outcome> {
     let own = false;
-    for (let ship = onItsWay(); ship; ship = onItsWay()) {
-      own ||= ship !== "unknown" && ship.runId === job.id;
+    let blind = false;
+    for (;;) {
+      const ship = onItsWay();
+      if (ship === "unknown") {
+        blind = true;
+        const end = await waitUnsure(poll, signal);
+        if (end) return end;
+        continue;
+      }
+      // It can be read again, or it is another change that keeps this one out. Null alone doesn't say that `begin` will work.
+      if (blind || ship) unsure = 0;
+      if (!ship) return { own };
+      blind = false;
+      own ||= ship.runId === job.id;
       await sleep(poll, signal);
       signal.throwIfAborted();
     }
-    return own;
   }
 
   /** The end of each failed job's log. It is what a program printed: data for the next code run. */
@@ -176,12 +202,12 @@ export function openReview(o: Parameters<typeof openChange>[0]): Change {
     const database = risks.some(isDatabase) ? " It changes the database, and that can't be undone automatically." : "";
     const text = `This change needs an approving review before it is merged. It goes to the live site.${database}`;
     try {
-      const mark = `refs/tasky/asked/${await repo.changeHash(head).catch(() => head)}`;
-      if (!(await repo.rev(mark).catch(() => null))) {
-        // First: no call lists comments, and Tasky tells the person anyway. So rather none than one each time.
-        await repo.git("update-ref", mark, head);
+      // By this the runner knows its own comment again.
+      const mark = `Change \`${(await repo.changeHash(head).catch(() => head)).slice(0, 12)}\`.`;
+      const bot = await github.botLogin();
+      if (!(await github.comments(name, number)).some((c) => c.user?.login === bot && c.body.includes(mark))) {
         const list = risks.slice(0, 100).map(({ file, reason }) => `- ${file ? `\`${file.replace(/[`\s]+/g, " ")}\`: ` : ""}${reason}`);
-        await github.comment(name, number, clean(`${text}\n\n${list.join("\n")}\n\nApprove it, or request changes, with a review.`), { approvers: true });
+        await github.comment(name, number, clean(`${text}\n\n${list.join("\n")}\n\nApprove it, or request changes, with a review. ${mark}`), { approvers: true });
       }
     } catch (error) {
       log(`the approvers were not asked on GitHub (${(error as Error | null)?.name ?? "Error"})`);
@@ -201,12 +227,10 @@ export function openReview(o: Parameters<typeof openChange>[0]): Change {
     signal.throwIfAborted();
     try {
       await ships.begin(mine);
+      unsure = 0;
     } catch {
       // Another run was quicker, another runner has the lock, or the file can't be written. Not now, then.
-      log(`run ${job.id}: its change can't be merged yet`);
-      await sleep(4 * poll, signal);
-      signal.throwIfAborted();
-      return null;
+      return waitUnsure(4 * poll, signal);
     }
 
     let done = false;
@@ -238,6 +262,9 @@ export function openReview(o: Parameters<typeof openChange>[0]): Change {
       await reportReady(head, signal);
       await drop();
       if (![405, 409].includes(refusal.status)) return block(`GitHub refused the merge. ${refusal.message}`);
+      refused = refusal.message;
+      log(`run ${job.id}: GitHub refused the merge (${refusal.status})`);
+      await sleep(poll, signal);
       moved = true;
       return null;
     } catch (error) {
@@ -252,9 +279,10 @@ export function openReview(o: Parameters<typeof openChange>[0]): Change {
   /** Steps 1 to 5, as far as they go without Claude. */
   async function proceed(signal: AbortSignal): Promise<Begun | Outcome> {
     for (;;) {
-      const own = await clearWay(signal);
+      const way = await clearWay(signal);
+      if ("outcome" in way) return way;
       const pull = await look(signal);
-      if (pull.merged_at) return own ? merged() : block("A person merged the pull request on GitHub.");
+      if (pull.merged_at) return way.own ? merged() : block("A person merged the pull request on GitHub.");
       if (pull.state !== "open") {
         await report({ state: "none", reason: "The pull request was closed on GitHub." }, signal);
         return block("The pull request was closed on GitHub.");
@@ -266,7 +294,11 @@ export function openReview(o: Parameters<typeof openChange>[0]): Change {
       if (conflicts.length) return change("conflict", "The change conflicts with main.", clean(`main can't be merged in, because these files conflict: ${conflicts.join(", ")}`));
       if (moved || (last && head !== last)) moves++;
       [last, moved] = [head, false];
-      if (moves > MAX_MOVES) return block(`main or the branch moved more than ${MAX_MOVES} times while the change was reviewed. Move the task back to In Review to try again.`);
+      if (moves > MAX_MOVES) {
+        const again = "Move the task back to In Review to try again.";
+        if (refused) return block(`The change could not be merged in ${moves} tries: GitHub refused the merge, or main or the branch moved. GitHub's last answer: ${refused} If a setting of the repository stops the merge, change that first. ${again}`);
+        return block(`main or the branch moved more than ${MAX_MOVES} times while the change was reviewed. ${again}`);
+      }
 
       if (await isEmpty(repo, head)) return block(EMPTY);
 
@@ -307,7 +339,9 @@ export function openReview(o: Parameters<typeof openChange>[0]): Change {
         // A session goes on only with the commit it began with: its answer is about that one.
         const mark = `refs/tasky/review/${job.id}`;
         const fresh = (await repo.rev(mark).catch(() => null)) !== head;
-        await repo.git("update-ref", mark, head);
+        // An earlier session can come back until the new one has an id, so there must be no note then that it knows this commit.
+        if (fresh && (job.sessionId || said)) await repo.git("update-ref", "-d", mark);
+        else await repo.git("update-ref", mark, head);
         const agents = (await repo.git("cat-file", "blob", `${MAIN}:AGENTS.md`).catch(() => "")).toString();
         return { task, agents, fresh };
       }

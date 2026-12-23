@@ -8,12 +8,15 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { createId } from "../../lib/ids.ts";
 import { eventsBody, finishBody, type EventsBody, type FinishBody, type RunEvent, type RunJob, type TaskForRun } from "../../lib/runner.ts";
 import type { Change } from "../src/change.ts";
+import { openRepoAt } from "../src/repo.ts";
+import { openReview } from "../src/review.ts";
 import { launchClaude } from "../src/launch.ts";
 import { createRedactor } from "../src/redact.ts";
 import { createRuns, type RunDeps } from "../src/run.ts";
 import { stopScope } from "../src/scope.ts";
 import { createSpool, type Claim } from "../src/spool.ts";
 import { createTasky } from "../src/tasky.ts";
+import { BOB, NAME, world } from "./fake-github.ts";
 import { fakeTasky, type Answer, type Call } from "./fake-tasky.ts";
 
 const SLICE = `tasky-test-${createId()}.slice`;
@@ -72,7 +75,7 @@ const alive = (pid: number) => {
 };
 
 /** `answer` may answer a call to Tasky itself. */
-async function setup(o: { answer?: (call: Call, what: string) => Answer | Promise<Answer | undefined> | undefined; task?: Partial<TaskForRun>; deps?: Partial<RunDeps>; times?: RunDeps["times"] } = {}) {
+async function setup(o: { answer?: (call: Call, what: string) => Answer | Promise<Answer | undefined> | undefined; task?: Partial<TaskForRun>; deps?: Partial<RunDeps>; times?: RunDeps["times"]; launching?: () => void } = {}) {
   type Seen = { run: string; at: number } & ({ what: "events"; body: EventsBody } | { what: "finish"; body: FinishBody; alive: boolean } | { what: "other" });
   const seen: Seen[] = [];
   const logs = new Map<string, string>();
@@ -108,6 +111,7 @@ async function setup(o: { answer?: (call: Call, what: string) => Answer | Promis
     log: (line) => lines.push(line),
     scope: (job) => `tasky-test-${job.id}-${job.attempt}`,
     launch: (options, scope, ...rest) => {
+      o.launching?.();
       const id = scope.split("-")[2];
       const env = [`FAKE_CLAUDE=${JSON.stringify(plays.get(id))}`, `FAKE_LOG=${logs.get(id)}`];
       return launchClaude({ ...options, command: "/usr/bin/env", args: [...env, process.execPath, path.join(import.meta.dirname, "fake-claude.mjs"), ...options.args] }, scope, ...rest);
@@ -1077,6 +1081,51 @@ describe("a run in a repository", () => {
       expect(r.body).toMatchObject({ outcome: "completed", used: { turns: 2 }, usage: { usd: 0.5 } });
       expect(r.body.usage!.sessionId).not.toBe(told[0].sessionId);
     });
+
+    it("saves a ready only for the commit that this very session was given, also when the next session never starts", async () => {
+      const w = world();
+      cleanups.push(w.close);
+      const branch = `tasky/${newJob().taskId}-1`;
+      w.open({ "ui/a.ts": "export const a = 2;\n" });
+      const repo = w.change();
+      const [A, launches] = [w.headOf(branch), [] as string[]];
+      let B = "";
+      // Someone pushes just after A's review, and the runner can't start Claude for that.
+      const rules: typeof w.github.rules = async (name) => {
+        B ||= w.push(branch, { "ui/b.ts": "export const b = 1;\n" });
+        return w.github.rules(name);
+      };
+      const github = { ...w.github, rules };
+      const t = await setup({
+        task: { repo },
+        launching: () => {
+          launches.push(w.headOf(branch));
+          if (launches.length === 2) throw new Error("no memory");
+        },
+        deps: {
+          openChange: (o) => openReview({ ...o, tasky: { report: w.report } }),
+          repository: { github, repos: [NAME], open: (at) => openRepoAt(path.join(w.root, "remote.git"), at), review: { github, approvers: [BOB], ships: w.ships, poll: 5 } },
+        },
+      });
+      const job = repoJob({ step: "review", shell: true });
+      const one = t.start(READY, job);
+      await one.done;
+      const [first] = one.finishes();
+      expect(first.body).toMatchObject({ outcome: "failed", code: "start_failed" });
+      const S1 = first.body.sessionId!;
+      expect(S1).toBeTruthy();
+      expect(w.reports.map((r) => "ready" in r && r.ready)).toEqual([A]);
+
+      const two = t.start(READY, { ...job, attempt: 2, sessionId: S1, used: { turns: 1, seconds: 1, usd: 0.5 } });
+      await two.done;
+      const last = two.finishes().at(-1)!;
+      expect(launches).toEqual([A, B, B]);
+      const args = argsOf(two);
+      expect(args.at(-1)).not.toContain(S1);
+      expect(last.body.outcome).toBe("completed");
+      expect(last.body.sessionId).not.toBe(S1);
+      expect(w.reports.flatMap((r) => ("ready" in r && r.ready ? [r.ready] : [])).at(-1)).toBe(B);
+    }, 20_000);
 
     it.each([[{ turns: 1 }, "turn_limit"], [{ usd: 0.5 }, "size_limit"]])("starts no other session without anything left: %j", async (more, code) => {
       const job = repoJob({ step: "review" });

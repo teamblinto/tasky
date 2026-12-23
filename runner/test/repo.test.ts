@@ -787,7 +787,7 @@ describe.skipIf(windows)("the files", () => {
       commands.add(command);
       const url = call.args.find((a) => a === remote || a.startsWith("https:"));
       expect(call.env).toEqual(command === "fetch" || command === "push" ? tokenEnv(url!) : command === "commit-tree" ? authorEnv : env);
-      if (command === "diff") expect(call.args.slice(lead.length)).toEqual(["diff", "--no-renames", "--full-index", "--no-ext-diff", "--no-textconv", "--no-color", "--end-of-options", `refs/remotes/origin/main...${head}`]);
+      if (command === "diff") expect(call.args.slice(lead.length)).toEqual(["diff", "--no-renames", "--full-index", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=none", "--end-of-options", `refs/remotes/origin/main...${head}`]);
     }
     expect([...commands]).toEqual(expect.arrayContaining(["init", "fetch", "commit-tree", "push", "diff", "write-tree"]));
     expect(calls.filter((c) => c.args.includes("fetch")).map((c) => c.args[c.args.indexOf("fetch") + 5]).sort()).toEqual([remote, "https://github.com/octo/demo.git"].sort());

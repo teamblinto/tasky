@@ -39,6 +39,7 @@ describe("each rule alone holds it back", () => {
     ["1: its repository is gone", () => (w.pulls[0].head.repo = null)],
     ["1: it goes to another branch", () => (w.pulls[0].base.ref = "other")],
     ["1: it comes from another branch", () => { w.push("tasky/other12345-1", {"ui/b.ts": "1\n"}, "main"); w.pulls[0].head.ref = "tasky/other12345-1"; }],
+    ["1: it comes from another branch with the same commit", () => { w.git(`${w.root}/seed`, "push", "--quiet", "origin", `${ready}:refs/heads/tasky/other12345-1`); w.pulls[0].head.ref = "tasky/other12345-1"; }],
     ["2: the head is another commit", () => w.push(BRANCH, { "ui/c.ts": "export {};\n" })],
     ["3: a check failed", () => (w.set.ci = () => "failure")],
     ["3: a check isn't finished", () => (w.set.ci = () => null)],
@@ -52,6 +53,25 @@ describe("each rule alone holds it back", () => {
   ])("%s", async (_, act) => {
     act();
     expect(await pass()).toEqual({ is: "again" });
+  });
+
+  it("an approval never counts for another commit of a submodule, whatever .gitmodules says", async () => {
+    const at = (head: string) => ((ready = head), repo.fetch("t").then(() => repo.checkout(head)));
+    await at(w.pushSubmodule(BRANCH, "a".repeat(40)));
+    w.review(BOB, "APPROVED");
+    expect(await pass()).toMatchObject({ is: "open" });
+    await at(w.pushSubmodule(BRANCH, "b".repeat(40)));
+    expect(await pass()).toMatchObject({ is: "risky" });
+  });
+
+  it("5: another commit of a submodule is risky, whatever .gitmodules says", async () => {
+    w.pushSubmodule("main", "a".repeat(40));
+    w.git(`${w.root}/seed`, "push", "--quiet", "origin", `:refs/heads/${BRANCH}`);
+    w.pushSubmodule(BRANCH, "b".repeat(40), "main");
+    ready = w.push(BRANCH, { "ui/a.ts": "export const a = 3;\n" });
+    await repo.fetch("t");
+    await repo.checkout(ready);
+    expect(await pass()).toEqual({ is: "risky", risks: [expect.objectContaining({ file: "lib" })] });
   });
 
   it("an empty change is never merged, also when it is approved", async () => {
@@ -155,7 +175,7 @@ describe("an approval", () => {
       expect(conflicts).toEqual([]);
       ready = await repo.push(BRANCH, "t");
     };
-    w.git(w.root + "/seed", "push", "--quiet", "--force", "origin", `main:refs/heads/${BRANCH}`);
+    w.git(`${w.root}/seed`, "push", "--quiet", "--force", "origin", `main:refs/heads/${BRANCH}`);
     // A change of the last line, of a file that main has too.
     w.push(BRANCH, { "server/x.ts": "1\n2\n3\n4\n5\n6\n7\n8\nnine\n" }, "main");
     await repo.fetch("t");

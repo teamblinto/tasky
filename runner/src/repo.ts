@@ -400,7 +400,7 @@ export function openRepoAt(url: string, { home = homedir(), dir, taskId }: Task)
 
     /** The hash of what `commit` changes against main: the same as long as main changes other files only. */
     async changeHash(commit: string): Promise<string> {
-      const diff = await git("diff", "--no-renames", "--full-index", "--no-ext-diff", "--no-textconv", "--no-color", "--end-of-options", `${MAIN}...${commit}`);
+      const diff = await git("diff", "--no-renames", "--full-index", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=none", "--end-of-options", `${MAIN}...${commit}`);
       return createHash("sha256").update(diff).digest("hex");
     },
 
