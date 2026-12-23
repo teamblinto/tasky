@@ -105,3 +105,183 @@ pnpm typecheck
 ```
 
 The tests that need systemd are left out where `systemd-run --user` doesn't work. `REQUIRE_SYSTEMD=1` makes that a failure. `REQUIRE_ZIP=1` does the same for the tests that need `zip`.
+
+## Server setup
+
+For a new server with Ubuntu 24.04, about 4 vCPU, 8 GB of memory and 100 GB of disk, used for nothing else. Words in `<...>` are yours to fill in. The files are in `deploy/`.
+
+### 1. SSH and packages (as root)
+
+Put your public key in `/root/.ssh/authorized_keys` and log in with it once. Keep that session open while you turn passwords off:
+
+```sh
+echo 'PasswordAuthentication no' > /etc/ssh/sshd_config.d/10-keys.conf
+sshd -t && systemctl reload ssh      # then log in again from a second terminal
+```
+
+```sh
+apt-get update && apt-get install -y git curl bubblewrap socat zip nftables restic unattended-upgrades systemd-container
+curl -fsSL https://deb.nodesource.com/setup_22.x -o /root/node-setup.sh   # read it, then:
+bash /root/node-setup.sh && apt-get install -y nodejs
+npm install -g pnpm@10.34.9
+adduser --disabled-password --gecos "" tasky     # no sudo group, no docker group
+loginctl enable-linger tasky
+id tasky                                          # only its own group, and "users"
+git clone <repository URL> /root/tasky-src        # root's own copy of the files below
+git -C /root/tasky-src checkout <commit>
+```
+
+Root installs only from `/root/tasky-src`, never from the folders of `tasky`, which runs can reach.
+
+### 2. Sandbox and limits (as root)
+
+Every run needs `bubblewrap`, and Ubuntu 24.04 lets it work only with an AppArmor profile:
+
+```sh
+install -m 0644 /root/tasky-src/runner/deploy/apparmor-bwrap /etc/apparmor.d/bwrap
+systemctl reload apparmor
+runuser -u tasky -- bwrap --ro-bind / / --unshare-net true && echo bwrap ok
+```
+
+Check that `tasky` can limit memory, processes and CPU. `machinectl shell tasky@` is how you become `tasky`, here and below; `exit` leaves it.
+
+```sh
+machinectl shell tasky@
+cat /sys/fs/cgroup/user.slice/user-$(id -u).slice/user@$(id -u).service/cgroup.controllers   # cpu memory pids
+systemd-run --user --scope --quiet --property=MemoryMax=100M --property=TasksMax=20 -- true && echo scope ok
+exit
+```
+
+If `cpu` is missing, create `/etc/systemd/system/user@.service.d/delegate.conf` with the lines `[Service]` and `Delegate=cpu cpuset io memory pids`, run `systemctl daemon-reload` and reboot.
+
+### 3. Firewall (as root)
+
+It drops everything that comes in but SSH (port 22) and what the network itself needs. The user `tasky`, so the runner and every run, reaches DNS and public addresses only: not this server, not private or link-local addresses.
+
+```sh
+/root/tasky-src/runner/deploy/firewall.sh apply
+# Within 3 minutes, in a NEW terminal: log in again, then
+/root/tasky-src/runner/deploy/firewall.sh keep
+```
+
+Without `keep`, the rules are removed after 3 minutes, so a mistake can't lock you out. On a server that had these rules already, `systemctl reload nftables` then brings the old ones back. To remove them by hand: `nft delete table inet tasky` and `systemctl disable nftables`.
+
+`nft list table inet tasky` counts what was refused. If a run fails only with the firewall on, and the counter of the `fib daddr type local` line goes up, something needs this server's own addresses: find out what before you loosen that line.
+
+### 4. The runner
+
+Make a key, add its public half to the repository as a **read-only** deploy key, then clone:
+
+```sh
+machinectl shell tasky@
+ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519 && cat ~/.ssh/id_ed25519.pub
+git clone <SSH address of the repository> ~/runner/app      # check GitHub's host key when asked
+```
+
+Make a token and its hash as in `docs/deploy.md`, "AI runner". Keep the hash for step 6. Write the settings (see "Settings" above), readable by `tasky` only:
+
+```sh
+install -m 0600 /dev/null ~/runner/.env
+nano ~/runner/.env       # TASKY_URL=https://<your Tasky>
+                         # RUNNER_TOKEN=tskr_<the token>
+```
+
+Claude keeps sessions for 30 days if not told otherwise:
+
+```sh
+mkdir -p ~/.claude && echo '{"cleanupPeriodDays": 365}' > ~/.claude/settings.json
+```
+
+Then install and start it, with the same command that updates it later:
+
+```sh
+~/runner/app/runner/deploy/update.sh <commit>          # ends with "active (running)"
+```
+
+### 5. Sign in to Claude (as tasky)
+
+In a real terminal. Runs can be watched in the Claude app of this account only, and they share its usage limit.
+
+```sh
+CLAUDE=$(find ~/runner/app/runner/node_modules -path '*linux-x64/*' -name claude -type f | head -1)
+"$CLAUDE" auth login                              # open the address in that account, paste the code back
+"$CLAUDE" auth status                             # a claude.ai login and an end date
+stat -c '%a %U' ~/.claude/.credentials.json       # 600 tasky
+cd ~/runner/app && "$CLAUDE"                      # type /remote-control, accept any question, then /exit
+```
+
+To sign in again, when the login has ended, run the same `auth login`. Runs that failed for it start again by themselves.
+
+### 6. Turn it on
+
+Set the hash as `RUNNER_TOKEN_HASH` in Tasky and deploy (`docs/deploy.md`, "AI runner"). The runner's log then says `claim works again`.
+
+## Daily work on the server
+
+As `tasky` (`machinectl shell tasky@`):
+
+| Task | How |
+|---|---|
+| Logs | `journalctl --user -u tasky-runner` (`-f` to follow) |
+| State | `systemctl --user status tasky-runner` |
+| Update | `~/runner/app/runner/deploy/update.sh <commit>`. Nothing updates by itself |
+| Change the token | Follow `docs/deploy.md`, "AI runner", put the new token in `~/runner/.env`, then `systemctl --user restart tasky-runner` |
+| Stop, start | `systemctl --user stop tasky-runner`, `systemctl --user start tasky-runner` |
+
+After a change to a file that root installed (the firewall, the AppArmor profile, the backup), update `/root/tasky-src` and install it again.
+
+### When it stops
+
+The service starts again after 5 seconds. After 5 starts within 5 minutes systemd gives up.
+
+1. Read the log. The last lines say what is wrong, such as a setting that is missing, or no systemd user manager (`loginctl enable-linger tasky`, as root).
+2. Fix it, then `systemctl --user reset-failed tasky-runner && systemctl --user start tasky-runner`.
+3. After an update that broke it, run `update.sh` with the commit that worked.
+
+## Backups
+
+Every night at 03:00 root copies `/home/tasky/projects` and `/home/tasky/.claude`, without the Claude login, to an S3 bucket with restic, and keeps 14 daily copies. Without a bucket, leave this out: everything else works.
+
+### Turn them on (as root)
+
+1. A private R2 bucket and an API token for that bucket only, Object Read & Write. A token can delete everything in its bucket, so use a bucket of the runner's own, or give the other prefixes of a shared one lock rules (`docs/deploy.md`, "Backup bucket"). No lock or lifecycle rule on `runner/`: restic deletes old data itself.
+2. Make the settings file. Keep a copy of the password elsewhere: without it the backup can't be read.
+
+   ```sh
+   install -m 0600 /dev/null /etc/tasky-backup.env
+   nano /etc/tasky-backup.env
+   ```
+
+   ```sh
+   RESTIC_REPOSITORY=s3:https://<account id>.r2.cloudflarestorage.com/<bucket>/runner
+   RESTIC_PASSWORD=<a long random password, letters and digits>
+   AWS_ACCESS_KEY_ID=<key>
+   AWS_SECRET_ACCESS_KEY=<secret>
+   AWS_DEFAULT_REGION=auto
+   ```
+
+3. Install, make the repository, and run it once:
+
+   ```sh
+   cd /root/tasky-src/runner/deploy
+   install -m 0755 backup.sh /usr/local/sbin/tasky-backup
+   install -m 0644 tasky-backup.service tasky-backup.timer /etc/systemd/system/
+   (set -a; . /etc/tasky-backup.env; restic init)
+   systemctl daemon-reload && systemctl enable --now tasky-backup.timer
+   systemctl start tasky-backup.service; journalctl -u tasky-backup -n 20
+   ```
+
+`systemctl --failed` shows a backup that failed.
+
+### Restore
+
+As root, into a folder of its own first:
+
+```sh
+set -a; . /etc/tasky-backup.env; set +a
+restic snapshots
+restic restore latest --target /root/restore      # or a snapshot's id
+ls /root/restore/home/tasky/projects
+```
+
+To put it back, stop the runner, copy what you need from `/root/restore/home/tasky/` to the same place in `/home/tasky/` with `cp -a`, run `chown -R tasky:tasky /home/tasky/projects /home/tasky/.claude` and start the runner. On a new server, do the setup above first, and sign in again. Delete `/root/restore` afterwards.

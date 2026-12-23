@@ -1517,13 +1517,13 @@ Later messages: `answer` sends "Answers to your questions:" and the text, `chang
 
 **Goal:** the server can be set up again from the repository, by following one document.
 **Depends on:** P2-10.
-**Files:** create `runner/deploy/tasky-runner.service`, `runner/deploy/tasky-runs.slice`, `runner/deploy/nftables.conf`, `runner/deploy/apparmor-bwrap`, `runner/deploy/backup.sh`, `runner/deploy/tasky-backup.service`, `runner/deploy/tasky-backup.timer`, `runner/deploy/update.sh`. Change `runner/README.md`.
+**Files:** create `runner/deploy/tasky-runner.service`, `runner/deploy/tasky-runs.slice`, `runner/deploy/nftables.conf`, `runner/deploy/apparmor-bwrap`, `runner/deploy/backup.sh`, `runner/deploy/tasky-backup.service`, `runner/deploy/tasky-backup.timer`, `runner/deploy/update.sh`, `runner/deploy/firewall.sh`, `runner/deploy/test.sh`. Change `runner/README.md` and `.github/workflows/ci.yml`.
 
 **Changes**
 
 - **Service** (systemd user unit of `tasky`): `ExecStart=/usr/bin/node src/main.ts`, `WorkingDirectory=/home/tasky/runner/app/runner`, `EnvironmentFile=/home/tasky/runner/.env` (0600), `Restart=always`, `RestartSec=5`, `StartLimitIntervalSec=300`, `StartLimitBurst=5`, `KillMode=mixed`, `TimeoutStopSec=60`, `OOMPolicy=continue`, `MemoryLow=512M`, `WantedBy=default.target`.
 - **Slice:** `MemoryMax=6G`, `TasksMax=1024`, so all runs together leave room for the runner and the system.
-- **Firewall:** drop all incoming except SSH. For `meta skuid tasky`, reject outgoing traffic to private, link-local (including 169.254.169.254) and carrier ranges, for IPv4 and IPv6. Allow loopback and DNS to the local resolver. Allow everything else, because Claude and Tasky need https.
+- **Firewall:** drop all incoming except SSH, and what the network itself needs (ICMP, DHCP replies). For `meta skuid tasky`, allow DNS to the local resolver, then reject outgoing traffic to the server itself (loopback and its own addresses), and to private, link-local (including 169.254.169.254) and carrier ranges, for IPv4 and IPv6. Claude's guard can't see redirects or public names that lead inside, so loopback is rejected too; a trial run on the server shows whether something needs it. Allow everything else, because Claude and Tasky need https. `firewall.sh` loads it with an undo timer.
 - **Backups:** a **root** timer, daily at 03:00, runs `restic backup /home/tasky/projects /home/tasky/.claude --exclude .credentials.json` to the bucket from open question 3, prefix `runner/`, and keeps 14 daily copies. Its keys are in `/etc/tasky-backup.env` (0600, root), so runs can't read them.
 - **Updates:** `update.sh <commit>` as `tasky`: `git fetch`, `git checkout --detach <commit>`, `pnpm install --frozen-lockfile` at the root and in `runner/`, `systemctl --user restart tasky-runner`, then show the status. Runs pause and continue (P2-15). The clone uses a read-only deploy key. There is no automatic deploy.
 - **README:** P0-1's steps, the files above, making a token, signing in with `claude auth login`, signing in again, logs (`journalctl --user -u tasky-runner`), changing the token, restoring a backup, and what to do when it stops.

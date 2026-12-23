@@ -1,0 +1,14 @@
+# A system unit, run by root, so that runs can't read the backup's keys.
+[Unit]
+Description=Backup of the Tasky runner
+# No file, no backup: the server works without a bucket.
+ConditionPathExists=/etc/tasky-backup.env
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/tasky-backup.env
+CacheDirectory=tasky-backup
+Environment=RESTIC_CACHE_DIR=/var/cache/tasky-backup
+ExecStart=/usr/local/sbin/tasky-backup

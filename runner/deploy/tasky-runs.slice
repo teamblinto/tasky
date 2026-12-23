@@ -1,0 +1,8 @@
+# All runs together, so room is left for the runner and the system.
+# A user unit of tasky: ~/.config/systemd/user/tasky-runs.slice.
+[Unit]
+Description=Tasky AI runs
+
+[Slice]
+MemoryMax=6G
+TasksMax=1024

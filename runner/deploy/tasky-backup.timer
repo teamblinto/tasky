@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly backup of the Tasky runner
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+# A backup missed while the server was off runs after the start.
+Persistent=true
+
+[Install]
+WantedBy=timers.target
