@@ -116,6 +116,7 @@ listen() {
 all=0.0.0.0
 if [ "$ipv6" ]; then all=::; fi
 listen 8000 "$all"
+listen 40000 "$all"
 listen 22 0.0.0.0
 listen 53 127.0.0.53
 sudo ip netns exec "$peer" python3 -m http.server 8000 --bind 10.9.0.2 >/dev/null 2>&1 &
@@ -132,7 +133,7 @@ s.settimeout(1)
 s.connect(("127.0.0.53", 53))
 s.send(b"?")
 s.recv(64)'
-for url in http://127.0.0.1:8000/ http://127.0.0.1:22/ http://127.0.0.53:53/; do
+for url in http://127.0.0.1:8000/ http://127.0.0.1:40000/ http://127.0.0.1:22/ http://127.0.0.53:53/; do
 	in_ns curl -sS -o /dev/null --noproxy '*' --retry 10 --retry-connrefused "$url"
 done
 
@@ -153,6 +154,10 @@ done
 in_ns runuser -u tasky -- python3 -c "$ask" || fail "tasky gets no DNS over UDP"
 expect 7 "$ns" tasky http://127.0.0.1:8000/
 expect 7 "$ns" tasky http://10.0.0.2:8000/
+# The range of the sandbox's proxy: by loopback only.
+expect 0 "$ns" tasky http://127.0.0.1:40000/
+expect 7 "$ns" tasky http://10.0.0.2:40000/
+expect 7 "$ns" tasky http://192.0.2.2:40000/
 expect 0 "$ns" root http://192.0.2.2:8000/
 expect 7 "$ns" tasky http://192.0.2.2:8000/
 # Without their rule these would leave by d0 and get no answer (28).

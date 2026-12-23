@@ -183,7 +183,7 @@ If `cpu` is missing, create `/etc/systemd/system/user@.service.d/delegate.conf` 
 
 ### 3. Firewall (as root)
 
-It drops everything that comes in but SSH (port 22) and what the network itself needs. The user `tasky`, so the runner and every run, reaches DNS and public addresses only: not this server, not private or link-local addresses.
+It drops everything that comes in but SSH (port 22) and what the network itself needs. The user `tasky`, so the runner and every run, reaches DNS and public addresses only: not this server, not private or link-local addresses. One exception: ports 32768 to 60999 on 127.0.0.1, where Claude Code's own proxy for its sandboxed shell listens. Don't run a service there that trusts whoever connects.
 
 ```sh
 /root/tasky-src/runner/deploy/firewall.sh apply
