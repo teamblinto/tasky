@@ -115,6 +115,32 @@ describe("prepareFolder", () => {
     expect([...missingInputs(dir, files)]).toEqual(["bbbbbbbbbb", "cccccccccc"]);
   });
 
+  it("deletes attached files that are gone in Tasky, so that they don't count towards the 1 GB", async () => {
+    const dir = await prepare([file("aaaaaaaaaa", "a.txt"), file("bbbbbbbbbb", "b.txt")]);
+    truncateSync(path.join(dir, "inputs/aaaaaaaaaa-a.txt"), 1024 ** 3);
+    writeFileSync(path.join(dir, "inputs/notes.txt"), "Claude's own");
+    symlinkSync(path.join(outside, "secret.txt"), path.join(dir, "inputs/dddddddddd-d.txt"));
+    await prepare([file("bbbbbbbbbb", "b.txt"), file("cccccccccc", "c.txt")]);
+    expect(readdirSync(path.join(dir, "inputs")).sort()).toEqual(["bbbbbbbbbb-b.txt", "cccccccccc-c.txt", "notes.txt"]);
+    expect(readdirSync(outside)).toEqual(["secret.txt"]);
+  });
+
+  it("goes on without the files that take too long together, but not when the run is stopped", async () => {
+    const files = [file("aaaaaaaaaa", "a"), file("bbbbbbbbbb", "b"), file("cccccccccc", "c")];
+    const { tasky } = fake(files);
+    const getFile = vi.fn(async (_run: string, _lease: string, id: string, signal?: AbortSignal) => {
+      if (id === "bbbbbbbbbb") await new Promise((_, no) => signal!.addEventListener("abort", () => no(signal!.reason)));
+      return new Uint8Array(1);
+    });
+    const slow = { ...tasky, getFile } as unknown as Tasky;
+    const dir = await prepareFolder(JOB, slow, { home, fileTime: 50 });
+    expect(getFile).toHaveBeenCalledTimes(2);
+    expect([...missingInputs(dir, files)]).toEqual(["bbbbbbbbbb", "cccccccccc"]);
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(new Error("stopped")), 50);
+    await expect(prepareFolder(JOB, slow, { home, signal: stop.signal })).rejects.toThrow("stopped");
+  });
+
   it.each(["projects", `projects/${PROJECT}`, `projects/${PROJECT}/tasks`, `projects/${PROJECT}/tasks/${TASK}`, `projects/${PROJECT}/tasks/${TASK}/inputs`, `projects/${PROJECT}/tasks/${TASK}/outputs`])(
     "does not work through a link at %s, and names no path",
     async (at) => {
@@ -216,6 +242,24 @@ describe("readOutput", () => {
     await refused("outputs/a.txt");
     expect(spy).toHaveBeenCalled();
     spy.mockRestore();
+  });
+
+  it("refuses a file that is touched between the last look at it and the one at its name", async () => {
+    put("outputs/a.txt", "text");
+    const probe = await open(path.join(outside, "secret.txt"));
+    const proto = Object.getPrototypeOf(probe) as { stat: (...args: unknown[]) => Promise<unknown> };
+    await probe.close();
+    const real = proto.stat;
+    let calls = 0;
+    const spy = vi.spyOn(proto, "stat").mockImplementation(async function (this: unknown, ...args: unknown[]) {
+      const stat = await real.apply(this, args);
+      if (++calls === 2) chmodSync(path.join(dir, "outputs/a.txt"), 0o644);
+      return stat;
+    });
+    await refused("outputs/a.txt");
+    spy.mockRestore();
+    expect((await readOutput(dir, "outputs/a.txt")).data.toString()).toBe("text");
+    expect(readdirSync(path.join(dir, "outputs"))).toEqual(["a.txt"]);
   });
 
   it("refuses when outputs/ is a link itself", async () => {

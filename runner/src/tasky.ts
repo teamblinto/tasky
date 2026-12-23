@@ -11,7 +11,11 @@ import type { ClaimBody, ClaimReply, EventsBody, EventsReply, FinishBody, Finish
 const TIMEOUT = 30_000;
 /** For a file's bytes: 25 MiB, Tasky's limit, takes 210 s at 1 Mbit/s. */
 const FILE_TIMEOUT = 300_000;
-/** For how long a file is tried again. Longer for an upload: a deploy of Tasky must not cost a result. */
+/**
+ * For how long a file is tried again. Longer for an upload: a deploy of Tasky
+ * must not cost a result. A `retry-after` that is longer than what is left ends
+ * the tries at once.
+ */
 const DOWNLOAD_PATIENCE = 120_000;
 const UPLOAD_PATIENCE = 600_000;
 const MAX_WAIT = 30_000;
