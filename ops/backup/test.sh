@@ -43,7 +43,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# On the shared proxy-network, another product's `db` or `minio` would win.
+# The backup has no use for the other products on the shared proxy-network.
 nets=$(APP_IMAGE=x APP_HOST=x BETTER_AUTH_SECRET=x POSTGRES_PASSWORD=x S3_SECRET=x \
   docker compose -f deploy/docker-compose.yml --profile backup config --format json |
   node -e 'console.log(Object.keys(JSON.parse(require("fs").readFileSync(0)).services.backup.networks).sort().join())')

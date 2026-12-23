@@ -49,13 +49,15 @@ services:
     image: ${APP_IMAGE:?APP_IMAGE is required}
     restart: unless-stopped
     environment:
-      DATABASE_URL: postgres://tasky:${POSTGRES_PASSWORD}@db:5432/tasky
+      # Container names, not `db` and `minio`: unique on the host, so every
+      # network the app is on gives the same answer.
+      DATABASE_URL: postgres://tasky:${POSTGRES_PASSWORD}@${COMPOSE_PROJECT:-tasky}-db-1:5432/tasky
       TASKY_ENV: ${TASKY_ENV:-preview}
       BETTER_AUTH_URL: https://${APP_HOST:?APP_HOST is required}
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?BETTER_AUTH_SECRET is required}
       GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
-      S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+      S3_ENDPOINT: ${S3_ENDPOINT:-http://${COMPOSE_PROJECT:-tasky}-minio-1:9000}
       S3_BUCKET: ${S3_BUCKET:-tasky}
       S3_KEY: ${S3_KEY:-tasky}
       S3_SECRET: ${S3_SECRET}
@@ -95,17 +97,17 @@ services:
     image: ${BACKUP_IMAGE:-tasky-backup}
     profiles: [backup]
     environment:
-      DATABASE_URL: postgres://tasky:${POSTGRES_PASSWORD}@db:5432/tasky
+      DATABASE_URL: postgres://tasky:${POSTGRES_PASSWORD}@${COMPOSE_PROJECT:-tasky}-db-1:5432/tasky
       BACKUP_S3_ENDPOINT: ${BACKUP_S3_ENDPOINT:-}
       BACKUP_S3_BUCKET: ${BACKUP_S3_BUCKET:-}
       BACKUP_S3_KEY: ${BACKUP_S3_KEY:-}
       BACKUP_S3_SECRET: ${BACKUP_S3_SECRET:-}
-      FILES_S3_ENDPOINT: ${S3_ENDPOINT:-http://minio:9000}
+      FILES_S3_ENDPOINT: ${S3_ENDPOINT:-http://${COMPOSE_PROJECT:-tasky}-minio-1:9000}
       FILES_S3_BUCKET: ${S3_BUCKET:-tasky}
       FILES_S3_KEY: ${S3_KEY:-tasky}
       FILES_S3_SECRET: ${S3_SECRET:-}
     # internal: the database and files; egress: the way out to R2. Never
-    # proxy-network: another product's `db` or `minio` there would be picked.
+    # proxy-network: the backup has no use for the other products on it.
     networks: [internal, egress]
     deploy:
       resources:
