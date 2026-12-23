@@ -1,0 +1,44 @@
+# As in the real repository: the same names, events and order. Nothing is built or deployed.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: GitHub environment to deploy to
+        default: test
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build and push image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - run: echo nothing to build
+
+  deploy:
+    name: Deploy (${{ inputs.environment || 'test' }})
+    needs: [ci, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: ${{ inputs.environment || 'test' }}
+    concurrency:
+      group: deploy-${{ inputs.environment || 'test' }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - run: ./rehearse.sh deploy ${{ github.run_attempt }}

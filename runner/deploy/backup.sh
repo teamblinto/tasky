@@ -7,5 +7,6 @@ set -euo pipefail
 
 # A killed backup leaves its lock behind. This removes stale locks only.
 restic unlock
-restic backup /home/tasky/projects /home/tasky/.claude --exclude '.credentials.json*'
+# Installed packages and each task's package store can be fetched again.
+restic backup /home/tasky/projects /home/tasky/.claude --exclude '.credentials.json*' --exclude node_modules --exclude '/home/tasky/projects/*/tasks/*/tmp/store'
 restic forget --keep-daily 14 --prune
