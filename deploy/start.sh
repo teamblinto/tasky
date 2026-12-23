@@ -4,6 +4,8 @@
 # .env and docker-compose.yml), and runs it in DEPLOY_PATH. The running version's
 # two files stay as *.old until the new one is healthy.
 set -euo pipefail
+# In braces, so bash has read all of it before anything runs, also if the connection is cut.
+{
 
 # One deploy at a time in this folder: a script whose connection was cut goes on
 # here after GitHub has let the next job start. The wait covers two start limits.
@@ -83,3 +85,4 @@ rm -f .env.old docker-compose.yml.old
 flock -u 9
 docker image prune -f >/dev/null
 docker compose ps
+}

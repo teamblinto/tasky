@@ -81,6 +81,9 @@ for c in docker ssh scp; do
   [ "$(command -v "$c")" = "$tmp/bin/$c" ] || { echo "STOP: $c is not the stand-in"; exit 1; }
 done
 
+# A second line in every .env, with what a shell would change if it isn't quoted.
+odd=$'\nODD=\'"$HOME `id` \\'
+
 step() { # <name>: the script of that step in deploy.yml
   awk -v name="      - name: $1" '
     $0 == name { s = 1; next }
@@ -93,7 +96,7 @@ new_host() {
   host=$tmp/$1
   mkdir "$host" && cd "$host" || exit 1
   if [ -n "${2:-}" ]; then
-    (umask 077 && echo "APP_IMAGE=$2" >.env)
+    (umask 077 && echo "APP_IMAGE=$2$odd" >.env)
     echo "compose $2" >docker-compose.yml
   fi
 }
@@ -104,7 +107,7 @@ deploy() { # <image> [VAR=value...]: a runner that deploys it to $host
   mkdir "$run/deploy"
   cp "$root/deploy/start.sh" "$run/deploy/"
   echo "compose $image" >"$run/deploy/docker-compose.yml"
-  (umask 077 && echo "APP_IMAGE=$image" >"$run/deploy.env")
+  (umask 077 && echo "APP_IMAGE=$image$odd" >"$run/deploy.env")
   out=$(cd "$run" || exit 1
     for s in 'Copy files' 'Pull, migrate, start'; do
       [[ $s == 'Copy files' || " $* " != *" NO_SCRIPT=1 "* ]] || rm deploy/start.sh
@@ -121,7 +124,7 @@ check() { # <what> <command...>
 said() { grep -qF -- "$1" <<<"$out"; }
 called() { grep -qF -- "$1" calls 2>/dev/null; }
 not() { ! "$@"; }
-runs() { [ "$(cat .env)" = "APP_IMAGE=$1" ] && [ "$(cat docker-compose.yml)" = "compose $1" ]; }
+runs() { [ "$(cat .env)" = "APP_IMAGE=$1$odd" ] && [ "$(cat docker-compose.yml)" = "compose $1" ]; }
 one_copy() (
   shopt -s nullglob
   set -- .env* docker-compose.yml* up.log*
@@ -206,7 +209,7 @@ check "doesn't blame the app" not said "bringing the previous version back faile
 
 case_name="after a deploy that was cut off"
 new_host cut half
-(umask 077 && echo APP_IMAGE=old >.env.old)
+(umask 077 && echo "APP_IMAGE=old$odd" >.env.old)
 echo "compose old" >docker-compose.yml.old
 deploy new BAD=new
 check "goes back to the last healthy one, not the half-deployed one" runs old
@@ -262,6 +265,7 @@ else
 
   case_name="another deploy holds the lock"
   new_host held old
+  echo kept >.env.old
   exec 8<.
   "$real_flock" 8
   deploy new WAIT=1
@@ -269,7 +273,7 @@ else
   check "the job fails" [ "$code" != 0 ]
   check "says why" said "::error::Another deploy is still running on the server. Nothing was changed."
   check "nothing changed" runs old
-  check "nothing added" one_copy
+  check "what the other one kept stays" [ "$(cat .env.old)" = kept ]
   check "docker is not called" not called "compose"
 
   for bad in none new; do

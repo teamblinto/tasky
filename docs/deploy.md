@@ -113,6 +113,9 @@ A test stack runs at https://tasky.blinto.co on a single Docker host
   don't take a missing `*.old` to mean the new version runs. A `*.old` that
   stays means a script is still running or was stopped halfway (a reboot); the
   next deploy treats it as the last healthy version.
+- **"Another deploy is still running" again and again:** an earlier script hangs
+  on the server. Find it with `fuser -v` on the deploy folder, look at what it
+  waits for, then end it with `kill`: it puts the previous files back.
 - **Backups:** a `pg_dump` is taken before every migration, into
   `/srv/tasky/backups` (the newest 10 stay). If it fails or can't be read, the
   deploy stops with nothing changed. The dumps are on the same disk as the
