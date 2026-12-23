@@ -40,7 +40,7 @@ import { pendingFiles, type PendingFile } from "@/ui/files";
 import { PRIORITY_COLORS } from "@/ui/palette";
 import type { RunSignals } from "@/lib/live";
 import { nextStage, type StageMode } from "@/lib/workflow";
-import { movingTask, panelTarget } from "@/ui/runs/runValues";
+import { changeView, movingTask, panelTarget } from "@/ui/runs/runValues";
 import type { DialogValues } from "./dialogValues";
 import type { TaskDeps } from "./taskValues";
 import { taskLogged, timerField } from "@/ui/time/timeValues";
@@ -726,6 +726,7 @@ export function detailValues(
   const dt = {
     open: true as const,
     run,
+    change: detail?.repo ? changeView(detail.repo, task.status) : null,
     editorKey: id,
     loaded: !!detail,
     readOnly: false,
