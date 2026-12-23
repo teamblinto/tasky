@@ -10,8 +10,8 @@ import { createServer, type Server } from "node:net";
 import path from "node:path";
 import { z } from "zod";
 import { FEEDBACK_MAX, repoReport, type RepoReport } from "../../lib/runner.ts";
-import { botWho, unfit } from "./change.ts";
-import { GitHubError, type CheckRun, type GitHub, type Pull, type WorkflowRun } from "./github.ts";
+import { botWho } from "./change.ts";
+import { cleanTitle, GitHubError, type CheckRun, type GitHub, type Pull, type WorkflowRun } from "./github.ts";
 import type { Redactor } from "./redact.ts";
 import { GitError, openRepo, PushRefused, type Repo } from "./repo.ts";
 import { BadToken, sleep, TaskyError, type Tasky } from "./tasky.ts";
@@ -59,19 +59,22 @@ export const SHIP_TIMES = {
 
 type State<R> = R extends RepoReport ? Omit<R, "taskId" | "runId" | "number"> : never;
 type End = State<RepoReport>;
-const SAVED = z.object({
-  taskId: z.string(),
-  runId: z.string(),
-  attempt: z.number(),
-  url: z.string(),
-  number: z.number(),
-  n: z.number(),
-  branch: z.string(),
-  commit: z.string(),
-  byPerson: z.boolean().optional(),
-  revert: z.literal(true).optional(),
-  end: z.custom<End>((end) => typeof end === "object" && end !== null && "state" in end).optional(),
-});
+const SAVED = z
+  .object({
+    taskId: z.string(),
+    runId: z.string(),
+    attempt: z.number(),
+    url: z.string(),
+    number: z.number(),
+    n: z.number(),
+    branch: z.string(),
+    commit: z.string(),
+    byPerson: z.boolean().optional(),
+    revert: z.literal(true).optional(),
+    end: z.custom<End>((end) => typeof end === "object" && end !== null && "state" in end).optional(),
+  })
+  // An end that can't be reported would be tried forever.
+  .refine((s) => !s.end || repoReport.safeParse({ taskId: s.taskId, runId: s.runId, number: s.number, ...s.end }).success);
 type Saved = z.infer<typeof SAVED>;
 
 /** The newest check of each required name counts, and only from GitHub Actions. */
@@ -100,11 +103,19 @@ type Following = {
   repo?: Repo;
   /** When new tries were asked for, by workflow run. */
   reruns: Map<number, number>;
+  /** Since when GitHub lists no deploy at all. */
+  noRun?: number;
+  /** The newest commit of `main`, while its deploy isn't listed. */
+  main?: { sha: string; since: number };
   /** The revert's commit whose checks are awaited. */
   head?: { sha: string; since: number };
   refused: number;
   told: boolean;
   tellings: number;
+  /** Since when GitHub limits the comment, and until when. */
+  limit?: { since: number; until: number };
+  /** What became of the revert, while the comment waits. */
+  end?: End;
 };
 
 export function createShips(o: {
@@ -112,7 +123,7 @@ export function createShips(o: {
   dir: string;
   /** Where projects/ is. */
   home?: string;
-  github: Pick<GitHub, "token" | "botLogin" | "pull" | "pulls" | "createPull" | "merge" | "comment" | "comments" | "checkRuns" | "workflowRuns" | "jobs" | "rerunFailedJobs">;
+  github: Pick<GitHub, "token" | "botLogin" | "pull" | "pulls" | "createPull" | "updatePull" | "merge" | "comment" | "comments" | "checkRuns" | "workflowRuns" | "jobs" | "rerunFailedJobs">;
   tasky: Pick<Tasky, "report">;
   redactor: Pick<Redactor, "redact" | "isIn">;
   /** Whether a run of the task is at work here. */
@@ -147,6 +158,13 @@ export function createShips(o: {
       return SAVED.parse(JSON.parse(text));
     } catch {
       throw new Error("ship.json can't be read, so nothing merges. See on GitHub whether its change is live, then delete the file.");
+    }
+  }
+  function readOr(ship: Saved): Saved {
+    try {
+      return read() ?? ship;
+    } catch {
+      return ship;
     }
   }
   function syncFolder(): void {
@@ -186,11 +204,14 @@ export function createShips(o: {
     (locking ??= new Promise((done) => {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const made = createServer((socket) => socket.destroy());
-      made.on("error", () => {
+      const failed = () => {
         locking = undefined;
         done(false);
-      });
+      };
+      made.on("error", failed);
       made.listen(`\0tasky-ship-${createHash("sha256").update(realpathSync(dir)).digest("hex").slice(0, 40)}`, () => {
+        // Later on it can only be a connection that failed, and those mean nothing here.
+        made.off("error", failed).on("error", () => {});
         server = made.unref();
         done(true);
       });
@@ -198,6 +219,12 @@ export function createShips(o: {
   function unlock(): void {
     server?.close();
     server = locking = undefined;
+  }
+  /** The loop has ended, so the lock goes with the last change a run decides about. */
+  let ended = false;
+  function release(): void {
+    mine = undefined;
+    if (ended) unlock();
   }
 
   // ---- GitHub ----
@@ -238,28 +265,64 @@ export function createShips(o: {
   }
   const holds = async (repo: Repo, head: string, commit: string) => !(await repo.git("rev-list", "--max-count=1", commit, "--not", head, "--")).length;
 
+  const deployJob = async (run: WorkflowRun, f: Following) => (await github.jobs(f.name, run.id)).find((job) => /^Deploy \(/.test(job.name));
+  /** By a push, or by "Run workflow", which may be for another environment. */
+  async function isHere(run: WorkflowRun, f: Following): Promise<boolean> {
+    if (run.event !== "workflow_dispatch") return run.event === "push";
+    const name = (await deployJob(run, f))?.name ?? "";
+    // A job that hasn't begun may be missing, or have its name as it is in the file.
+    return /^Deploy \(test\)$/i.test(name) || (run.status !== "completed" && !/^Deploy \([^$]/.test(name));
+  }
+
   /** What became of the Deploy runs that hold this commit of `main`. */
   async function deployOf(merge: string, mergedAt: string, f: Following): Promise<Deploy> {
+    const isCommit = (sha: string) => /^[0-9a-f]{40}$/.test(sha);
     const from = Date.parse(mergedAt);
-    const all = await github.workflowRuns(f.name, { branch: "main", event: "push", created: `>=${new Date(from - 60_000).toISOString().slice(0, 19)}Z` });
+    const all = await github.workflowRuns(f.name, { branch: "main", created: `>=${new Date(from - 60_000).toISOString().slice(0, 19)}Z` });
+    const deploys = all.filter((r) => isOf(r, DEPLOY)).sort((a, b) => b.id - a.id);
+    // They are given to git.
+    if (![merge, ...deploys.map((r) => r.head_sha)].every(isCommit)) throw new GitHubError(0, true, "GitHub gave something that is not a commit");
     const runs: WorkflowRun[] = [];
-    for (const run of all.filter((r) => isOf(r, DEPLOY)).sort((a, b) => b.id - a.id)) {
-      if (run.head_sha === merge || (await holds(await cloneWith(f, run.head_sha, merge), run.head_sha, merge))) runs.push(run);
+    for (const run of deploys) {
+      if ((run.head_sha === merge || (await holds(await cloneWith(f, run.head_sha, merge), run.head_sha, merge))) && (await isHere(run, f))) runs.push(run);
     }
-    const deployJob = async (run: WorkflowRun) => (await github.jobs(f.name, run.id)).find((job) => /^Deploy \(/.test(job.name));
     const [newest] = runs;
-    if (!newest) return now() - from < times.deploy ? { state: "wait" } : { state: "nowhere", reason: "GitHub started no deploy for it within 90 minutes." };
-    for (const run of runs) if (run.status === "completed" && (await deployJob(run))?.conclusion === "success") return { state: "live" };
+    // A runner that was off for long looks for a while too: one empty list proves nothing.
+    f.noRun = newest ? undefined : (f.noRun ?? now());
+    if (!newest) return now() - from < times.deploy || now() - f.noRun! < times.rerun ? { state: "wait" } : { state: "nowhere", reason: "GitHub started no deploy for it within 90 minutes." };
+    let undone = false;
+    for (const run of runs) {
+      if (run.status !== "completed" || (await deployJob(run, f))?.conclusion !== "success") continue;
+      undone = run.head_sha !== merge && (await (await cloneWith(f, run.head_sha, merge)).undone(merge, run.head_sha));
+      if (!undone) return { state: "live" };
+      break;
+    }
+    // Any of them can still bring the change, also an older one that a person runs again.
+    if (runs.some((run) => run.status !== "completed" && now() - Date.parse(run.run_started_at) < times.deploy)) return { state: "wait" };
+    if (undone) return { state: "nowhere", reason: "A later push took it back." };
     // An older one is followed no further: run again, it would take the newer version off the site.
-    if (newest.status !== "completed") return now() - Date.parse(newest.run_started_at) < times.deploy ? { state: "wait" } : { state: "nowhere", reason: "Its deploy had no result after 90 minutes, so it isn't known whether it is live." };
+    if (newest.status !== "completed") return { state: "nowhere", reason: "Its deploy had no result after 90 minutes, so it isn't known whether it is live." };
 
-    const job = await deployJob(newest);
+    const job = await deployJob(newest, f);
     // GitHub lists no steps for a job that never began.
     const began = job && job.conclusion !== "skipped" && job.steps?.length !== 0;
-    if (began && job.conclusion !== "failure") return { state: "nowhere", reason: `Its deploy was cut off (${job.conclusion ?? "no result"}), so it isn't known whether it is live.` };
+    // A lost runner is a failure too, but one without a step that failed: the deploy may have worked.
+    if (began && !(job.conclusion === "failure" && job.steps?.some((s) => s.conclusion === "failure"))) return { state: "nowhere", reason: `Its deploy was cut off (${job.conclusion ?? "no result"}), so it isn't known whether it is live.` };
     if (began) return { state: "failed", reason: "Its deploy failed.", sha: newest.head_sha };
+    // Run again, it must not take a newer push off the site.
+    if (newest.run_attempt === 1 && !f.reruns.has(newest.id) && (await unsettled(newest.head_sha, f))) return { state: "wait" };
     if (await again(newest, f)) return { state: "wait" };
     return { state: "nowhere", reason: "It is merged, but not live: CI or the build before its deploy did not succeed, also not when it was run again. Nothing was deployed." };
+  }
+
+  /** Whether `main` is past this commit and the deploy of its newest one may still be on its way. Not every push gets one. */
+  async function unsettled(sha: string, f: Following): Promise<boolean> {
+    const repo = await clone(f);
+    await repo.fetch(await github.token(f.name));
+    const head = await repo.rev(MAIN);
+    if (head === sha) return false;
+    if (f.main?.sha !== head) f.main = { sha: head, since: now() };
+    return now() - f.main.since < times.rerun;
   }
 
   /** Whether the commit before this one was deployed. Otherwise the deploy brought more than this one. */
@@ -268,9 +331,10 @@ export function createShips(o: {
     return (await github.workflowRuns(f.name, { head_sha: sha, branch: "main", event: "push" })).some((run) => isOf(run, DEPLOY) && run.conclusion === "success");
   }
 
-  /** One comment for the approvers, since Tasky may be down too. False: not sent yet, and worth another try. */
+  /** One comment for the approvers, since Tasky may be down too. False: not sent yet, and worth another try. Never throws. */
   async function tell(ship: Ship, f: Following, text: string): Promise<boolean> {
     if (f.told) return true;
+    if (f.limit && now() < f.limit.until) return false;
     try {
       const bot = await github.botLogin();
       const there = await github.comments(f.name, ship.number);
@@ -278,7 +342,9 @@ export function createShips(o: {
       f.told = true;
     } catch (error) {
       log(`the comment on the pull request was not sent: ${nameOf(error)}`);
-      f.told = !(error instanceof GitHubError && error.passing) || ++f.tellings >= TELLINGS;
+      const wait = error instanceof GitHubError && error.retryAfter;
+      if (wait) f.limit = { since: f.limit?.since ?? now(), until: now() + wait };
+      f.told = !(error instanceof GitHubError && error.passing) || ++f.tellings >= TELLINGS || (!!f.limit && now() - f.limit.since >= times.deploy);
     }
     return f.told;
   }
@@ -313,19 +379,47 @@ export function createShips(o: {
       stop.throwIfAborted();
       write((ship = { ...ship, revert: true }));
     }
-    await tell(ship, f, "The runner takes it back now, in a pull request of its own. If that doesn't work either, the task in Tasky says so.");
-    return revert(ship, pull, merge, f, stop);
+    // The revert doesn't wait for the comment. A comment that is late says how it ended.
+    if (!f.end) await tell(ship, f, "The runner takes it back now, in a pull request of its own. If that doesn't work either, the task in Tasky says so.");
+    const end = (f.end ??= await revert(ship, pull, merge, f, stop));
+    return !end || !("reason" in end) || (await tell(ship, f, end.reason ?? "")) ? end : undefined;
   }
 
   const touchesDb = async (merge: string, f: Following) =>
     (await (await cloneWith(f, merge)).git("diff", "--name-only", "-z", "--no-renames", `${merge}^`, merge, "--")).toString().split("\0").some((name) => name.startsWith("db/"));
 
+  /**
+   * Whether something newer on `main` decides now, instead of the revert `found`. Null: no. Without an end:
+   * not known yet. With one, the runner's open pull request is closed, so that nobody merges it later.
+   */
+  async function overtaken(pull: Pull, merge: string, found: Pull | undefined, f: Following): Promise<{ end?: End } | null> {
+    const deploy = await deployOf(merge, pull.merged_at!, f);
+    if (deploy.state === "wait") return {};
+    if (deploy.state === "failed" && deploy.sha === merge) return (await unsettled(merge, f)) ? {} : null;
+    const last = found && (await github.pull(f.name, found.number));
+    // Merged in this moment: then that deploy may be the revert's own.
+    if (last?.merged_at) return {};
+    if (last?.state === "open" && last.user.login === (await github.botLogin())) {
+      try {
+        if ((await github.updatePull(f.name, last.number, { state: "closed" })).merged_at) return {};
+      } catch (error) {
+        if (!(error instanceof GitHubError) || error.passing) throw error;
+        log(`the pull request of the revert was not closed: ${error.message}`);
+        if ((await github.pull(f.name, last.number)).merged_at) return {};
+      }
+    }
+    return { end: deploy.state === "live" ? { state: "live" } : stopped(`Its deploy failed. There was another deploy meanwhile, so the runner did not take it back. ${deploy.state === "failed" ? "That one failed too." : deploy.reason}`) };
+  }
+
   /** Takes the change back, with a gate of its own. It asks Tasky nothing. */
   async function revert(ship: Saved, pull: Pull, merge: string, f: Following, stop: AbortSignal): Promise<End | undefined> {
     const branch = `${ship.branch}-revert`;
-    const failed = (why: string) => stopped(`Its deploy failed, and it could not be taken back. ${why}`);
     const all = (await github.pulls(f.name, branch)).filter((p) => isOurs(f, p, branch));
-    const found = all.find((p) => p.merged_at) ?? all.find((p) => p.state === "open") ?? all[0];
+    const listed = all.find((p) => p.merged_at) ?? all.find((p) => p.state === "open") ?? all[0];
+    // The list can be behind.
+    const found = listed && (await github.pull(f.name, listed.number));
+    // It may have been merged since. Then the next look follows its deploy.
+    const failed = async (why: string) => (found && (await github.pull(f.name, found.number)).merged_at ? undefined : stopped(`Its deploy failed, and it could not be taken back. ${why}`));
     if (found?.merged_at) {
       if (!found.merge_commit_sha) return undefined;
       const deploy = await deployOf(found.merge_commit_sha, found.merged_at, f);
@@ -333,13 +427,15 @@ export function createShips(o: {
       if (deploy.state === "live") return { state: "reverted", reason: `Its deploy failed, so it was taken back with pull request #${found.number}.`, feedback: await patch(merge, f) };
       return stopped(`Its deploy failed. It was taken back with pull request #${found.number}, but that isn't live either. ${deploy.reason}`);
     }
+    const newer = await overtaken(pull, merge, found, f);
+    if (newer) return newer.end;
     if (found && found.state !== "open") return failed(`Pull request #${found.number}, which does that, was closed.`);
 
     const repo = await clone(f);
     const token = await github.token(f.name);
     await repo.fetch(token);
     const who = await botWho(github);
-    const words = { title: `revert: ${pull.title}`, message: `Takes back #${ship.number}, because its deploy failed.` };
+    const words = { title: cleanTitle(`revert: ${pull.title}`), message: `Takes back #${ship.number}, because its deploy failed.` };
     const inverse = await repo.revert(merge, `${words.title.slice(0, 200)}\n\n${words.message}`, who);
     if (!inverse) return failed("Later commits touch the same lines, or have taken it back already.");
 
@@ -357,8 +453,6 @@ export function createShips(o: {
     if ((await repo.rev(`${head}^{tree}`)) !== (await repo.rev(`${inverse}^{tree}`))) return failed("Its branch holds something else.");
     if (Number(await repo.git("rev-list", "--count", "--min-parents=2", head, "--not", MAIN, "--")) > AGAIN) return failed(`main moved more than ${AGAIN} times meanwhile.`);
     if (head !== theirs) {
-      const bad = await unfit(repo, branch, redactor);
-      if (bad) return failed(bad.reason);
       stop.throwIfAborted();
       try {
         await repo.push(branch, token);
@@ -374,13 +468,16 @@ export function createShips(o: {
     }
 
     if (f.head?.sha !== head) f.head = { sha: head, since: now() };
+    const late = now() - f.head.since >= times.ci;
+    const unfinished = `CI on pull request #${found.number} did not finish within 60 minutes.`;
     const checks = checksOf(await github.checkRuns(f.name, head));
     if (checks === "red") {
       const [run] = (await github.workflowRuns(f.name, { head_sha: head })).filter((r) => isOf(r, CI)).sort((a, b) => b.id - a.id);
-      if (run && (run.status !== "completed" || (await again(run, f)))) return undefined;
+      if (run && run.status !== "completed") return late ? failed(unfinished) : undefined;
+      if (run && (await again(run, f))) return undefined;
       return failed(`CI is red on pull request #${found.number}.`);
     }
-    if (checks === "waiting") return now() - f.head.since < times.ci ? undefined : failed(`CI on pull request #${found.number} did not finish within 60 minutes.`);
+    if (checks === "waiting") return late ? failed(unfinished) : undefined;
 
     // The gate: all read fresh, just before the merge.
     const last = await github.pull(f.name, found.number);
@@ -388,6 +485,8 @@ export function createShips(o: {
     if (last.user.login !== who.name || !isOurs(f, last, branch) || last.base.ref !== "main") return failed(`Pull request #${found.number} is not the runner's own any more.`);
     await repo.fetch(token);
     if (!(await holds(repo, head, MAIN))) return undefined;
+    const sinceThen = await overtaken(pull, merge, found, f);
+    if (sinceThen) return sinceThen.end;
     stop.throwIfAborted();
     try {
       await github.merge(f.name, found.number, { sha: head, ...words });
@@ -469,21 +568,22 @@ export function createShips(o: {
     async drop(ship) {
       const there = read();
       if (there && keyOf(there) === keyOf(ship)) remove();
-      mine = undefined;
+      release();
     },
-    handOver: () => void (mine = undefined),
+    handOver: release,
   };
 
   return {
     ...ships,
     /** This attempt of a run has ended here. A file it still had is the loop's now. */
     over(run: { id: string; attempt: number }): void {
-      if (mine?.runId === run.id && mine.attempt === run.attempt) mine = undefined;
+      if (mine?.runId === run.id && mine.attempt === run.attempt) release();
     },
     /** The loop beside the claims, until `stop`. Never rejects. */
     async follow(stop: AbortSignal): Promise<void> {
       let f: Following | undefined;
       let trouble = "";
+      ended = false;
       const say = (words: string) => {
         if (words && words !== trouble) log(words);
         trouble = words;
@@ -512,13 +612,17 @@ export function createShips(o: {
           say(error instanceof Error && error.message.startsWith("ship.json") ? error.message : `a change on its way can't be followed: ${nameOf(error)}`);
           wait = Math.max(wait, (error as GitHubError | null)?.retryAfter ?? 0);
           if (ship && f && now() - f.okAt >= times.deploy) {
-            await finish(read() ?? ship, stopped("The runner could not find out for 90 minutes what became of this change."), stop).catch(() => {});
+            const unknown = f.end ?? stopped("The runner could not find out for 90 minutes what became of this change.");
+            // An end may have been saved since. A file that broke meanwhile is replaced.
+            await finish(readOr(ship), unknown, stop).catch(() => {});
           }
         }
         await sleep(wait, stop);
       }
       f?.quit.abort();
-      unlock();
+      ended = true;
+      // A run that still decides keeps its change from other runners.
+      if (!mine) unlock();
     },
   };
 }

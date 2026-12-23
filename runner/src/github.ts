@@ -111,7 +111,7 @@ export type WorkflowRun = {
   created_at: string;
   run_started_at: string;
 };
-export type Job = { id: number; name: string; status: string; conclusion: string | null; started_at: string | null; completed_at: string | null; /** Empty for a job that never began. */ steps?: unknown[] };
+export type Job = { id: number; name: string; status: string; conclusion: string | null; started_at: string | null; completed_at: string | null; /** Empty for a job that never began. */ steps?: { conclusion: string | null }[] };
 export type Rule = { type: string; parameters?: Record<string, unknown> };
 export type Environment = { deployment_branch_policy: { protected_branches: boolean; custom_branch_policies: boolean } | null };
 export type BranchPolicy = { name: string; type?: "branch" | "tag" };
