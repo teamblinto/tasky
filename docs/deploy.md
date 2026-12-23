@@ -84,7 +84,8 @@ A test stack runs at https://tasky.blinto.co on a single Docker host
   (below), migrate, add
   `CREATOR_EMAILS` to the creator allow-list, start the app and wait for its
   health check, then check `https://<APP_HOST>/healthz`. The host's part is
-  `deploy/start.sh`. A run for the same
+  `deploy/start.sh`. It runs one at a time on the host: a later one waits up to
+  11 minutes, then fails and changes nothing. A run for the same
   commit with the same settings usually leaves the running app as it is: only a
   new image or changed settings restart it. Nothing is seeded;
   data lives in the `tasky-test_db` and `tasky-test_files` volumes and
@@ -96,17 +97,22 @@ A test stack runs at https://tasky.blinto.co on a single Docker host
     old files go back and the app is not touched.
   - The new app isn't healthy (within 5 minutes at most): the old files go back
     and the previous image starts again. Migrations stay applied; they only add.
-  - "bringing the previous version back failed too": the site may be down. Read
-    the logs (below), fix the cause, then in `/srv/tasky`:
-    `docker compose up -d --wait app`.
-  - A first deploy has nothing to go back to.
+  - "bringing the previous version back failed too", or "the database or bucket
+    didn't start again": the site may be down. Read the logs (below), fix the
+    cause, then in `/srv/tasky`: `docker compose up -d --wait app`.
+  - A first deploy has nothing to go back to. Its files stay, so if it failed,
+    the next one treats them as the previous version, healthy or not.
   - Only "Check the public URL" fails: nothing is rolled back. The app is
     healthy on the host, so look at DNS, Cloudflare and Traefik (or it was a
-    network error: re-run the failed job). If the new version is the cause,
-    revert it on `main`.
+    network error: re-run the failed job, if nothing newer was deployed). If the
+    new version is the cause, revert it on `main`.
 
-  A leftover `*.old` file means a deploy was cut off. The next deploy treats it
-  as the last healthy version.
+  A cancelled or timed-out job, or a lost connection, doesn't stop the script
+  on the host: it usually goes on to the new version or brings the previous one
+  back, with nobody reading its messages. Look at the site and the server, and
+  don't take a missing `*.old` to mean the new version runs. A `*.old` that
+  stays means a script is still running or was stopped halfway (a reboot); the
+  next deploy treats it as the last healthy version.
 - **Backups:** a `pg_dump` is taken before every migration, into
   `/srv/tasky/backups` (the newest 10 stay). If it fails or can't be read, the
   deploy stops with nothing changed. The dumps are on the same disk as the

@@ -1,29 +1,47 @@
 #!/usr/bin/env bash
 # The host's part of a deploy (docs/deploy.md). deploy.yml sends it over ssh on
-# stdin, after GHCR_TOKEN, GHCR_USER and CREATORS, and runs it in DEPLOY_PATH,
-# where the new files wait as .env.new and docker-compose.yml.new. Those of the
-# running version stay as *.old until the new one is healthy.
+# stdin, after GHCR_TOKEN, GHCR_USER, CREATORS, ENV_NEW and COMPOSE_NEW (the new
+# .env and docker-compose.yml), and runs it in DEPLOY_PATH. The running version's
+# two files stay as *.old until the new one is healthy.
 set -euo pipefail
+
+# One deploy at a time in this folder: a script whose connection was cut goes on
+# here after GitHub has let the next job start. The wait covers two start limits.
+exec 9<.
+flock -w 660 9 || { echo "::error::Another deploy is still running on the server. Nothing was changed."; exit 1; }
 
 # What brings the old version back: before the new one starts, the app is left as it is.
 services=(db minio)
 done_so_far="The deploy failed before the new version started. The running app was not touched."
+failed_too="The deploy failed before the new version started, and the database or bucket didn't start again. The app may still be running."
+
+# Into a file: docker stops when it writes to a pipe nobody reads, which is what
+# a cut ssh connection leaves. Printed afterwards, if anyone is there.
+up() {
+  local code=0
+  timeout 300 docker compose up -d --wait "$@" >up.log 2>&1 || code=$?
+  cat up.log || true
+  rm -f up.log
+  return "$code"
+}
 
 bring_back() {
   code=$?
-  # Goes on even if the ssh connection that reads the messages is gone.
+  # So that a message nobody reads doesn't end the script.
   trap '' PIPE
   set +e
   if [ ! -f .env.old ]; then
     echo "::error::The deploy failed. There is no previous version to bring back."
-    exit "$code"
-  fi
-  for f in .env docker-compose.yml; do [ ! -f "$f.old" ] || mv "$f.old" "$f"; done
-  if timeout 300 docker compose up -d --wait "${services[@]}"; then
-    echo "::error::$done_so_far"
   else
-    echo "::error::The deploy failed, and bringing the previous version back failed too. Look at the server now (docs/deploy.md)."
+    for f in .env docker-compose.yml; do [ ! -f "$f.old" ] || mv "$f.old" "$f"; done
+    if up "${services[@]}"; then
+      echo "::error::$done_so_far"
+    else
+      echo "::error::$failed_too Look at the server now (docs/deploy.md)."
+    fi
   fi
+  # By name: a process left behind would otherwise keep the lock.
+  flock -u 9
   exit "$code"
 }
 trap bring_back EXIT
@@ -32,13 +50,14 @@ trap bring_back EXIT
 # there is from a deploy that was cut off: it is the last healthy one, so it stays.
 for f in .env docker-compose.yml; do
   [ -f "$f.old" ] || [ ! -f "$f" ] || mv "$f" "$f.old"
-  mv "$f.new" "$f"
 done
+(umask 077 && printf '%s\n' "$ENV_NEW" >.env)
+printf '%s\n' "$COMPOSE_NEW" >docker-compose.yml
 
 printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin >/dev/null
 docker compose --profile backup pull --quiet app backup
 docker logout ghcr.io >/dev/null
-docker compose up -d --wait db minio
+up "${services[@]}"
 # A readable dump first, or nothing is migrated. The newest 10 are kept.
 umask 077
 mkdir -p backups
@@ -56,9 +75,11 @@ echo "insert into creator_allowlist (email) select distinct e from unnest(string
 
 services=(--remove-orphans app)
 done_so_far="The deploy failed. The previous version runs again."
-timeout 300 docker compose up -d --wait "${services[@]}"
+failed_too="The deploy failed, and bringing the previous version back failed too."
+up "${services[@]}"
 # Healthy: nothing to go back to from here on.
 trap - EXIT
 rm -f .env.old docker-compose.yml.old
+flock -u 9
 docker image prune -f >/dev/null
 docker compose ps
