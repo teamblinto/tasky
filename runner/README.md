@@ -271,8 +271,6 @@ The service starts again after 5 seconds. After 5 starts within 5 minutes system
 
 Every night at 03:00 (the server's time) root copies `/home/tasky/projects` and `/home/tasky/.claude`, without the Claude login, to an S3 bucket with restic, and keeps 14 daily copies. Without a bucket, leave this out: everything else works.
 
-On our runner's server this is not turned on yet: nothing there is backed up off the server.
-
 ### Turn them on (as root)
 
 1. A private R2 bucket and an API token for that bucket only, Object Read & Write. A token can delete everything in its bucket, so use a bucket of the runner's own, or give the other prefixes of a shared one lock rules (`docs/deploy.md`, "Backup bucket"). No lock or lifecycle rule on `runner/`: restic deletes old data itself.
