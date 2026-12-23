@@ -106,7 +106,7 @@ describe("the outbox", () => {
   });
 
   it("says when there is room again", async () => {
-    let answer = (_: EventsReply) => {};
+    let answer: (reply: EventsReply) => void = () => {};
     const { box } = setup(() => new Promise((done) => (answer = done)));
     box.open();
     for (let n = 0; n < 255; n++) box.add(say("a"));

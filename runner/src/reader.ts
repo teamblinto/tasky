@@ -113,7 +113,6 @@ export function cleaner(redact: (text: string) => string, dir: string, home = ho
   const paths = [[`${dir}/`, ""], [dir, "the task's folder"], ...(home.length > 1 ? [[home, "~"]] : [])];
   return (raw) => {
     let text = raw
-      // eslint-disable-next-line no-control-regex
       .replace(/\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|[@-Z\\^_])/g, "")
       .replace(/\r+\n/g, "\n")
       .replace(/^[^\n]*\r(?=[^\r\n])/gm, "")

@@ -1271,7 +1271,7 @@ New in `server/policy.ts`: `canRun(actor: Actor, action: "view" | "events" | "st
 - Refuse to start, with a clear message, if: the user is root; Node is older than 22.18; any of `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_OAUTH_TOKEN`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` or `CLAUDE_CODE_USE_FOUNDRY` is set; or one of `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`, `CLAUDE_CODE_DISABLE_FEATURE_FLAGS` or `DISABLE_GROWTHBOOK` is set, because they break Remote Control.
 - `tasky.ts`: `claim`, `sendEvents`, `finish`, `getTask`, `getFile`, `putFile` with `fetch`, a 30 s timeout, and retries with growing delays (1 s up to 30 s) on network errors, 429 and 5xx. 409 and 401 throw `LeaseLost` and `BadToken`. Never log a body or the token.
 - `main.ts`: claim every 2 s while a place is free, otherwise every 10 s with `want: 0`. On `SIGTERM` stop claiming, pause the runs and exit within 50 s.
-- Until P2-13 gives `main.ts` something to hand a run to (`execute`), it claims none: `want: 0` every 10 s. It reports the login as ok until P2-17 reads it.
+- It reports the login as ok until P2-17 reads it.
 
 **T3 Code to reuse:** none.
 **Tests:** `pnpm --dir runner test`: each refusal; retry on 503, none on 409; `SIGTERM`. A test server stands in for Tasky and checks bodies against the real schemas (vitest may import `lib/runner.ts` with an alias for `zod`).
@@ -1379,16 +1379,16 @@ Later messages: `answer` sends "Answers to your questions:" and the text, `chang
 
 **Goal:** a claimed run is carried out from start to finish, and each ending is reported correctly.
 **Depends on:** P2-3, P2-4, P2-11, P2-12, P2-14.
-**Files:** create `runner/src/run.ts`, `runner/src/result.ts`, `runner/src/labels.ts`, `runner/test/fake-claude.mjs`, `runner/test/run.test.ts`, `runner/test/result.test.ts`. Change `runner/src/main.ts` (set `execute`).
+**Files:** create `runner/src/run.ts`, `runner/src/reader.ts` (messages to events), `runner/src/outbox.ts` (events to Tasky), `runner/src/result.ts`, `runner/src/labels.ts`, `runner/test/fake-claude.mjs`, and a test for each but `labels.ts`, which `result.test.ts` covers. Change `runner/src/main.ts`, and `lib/runner.ts` and `server/runs.ts` for `used` (6.2, Limits).
 
 **Changes**
 
-- `executeRun(job: RunJob, deps: RunDeps): Promise<void>`: prepare the folder (P2-14), start the session with a prompt stream that stays open until the result, turn messages into events, **stop the scope, and only then finish**. A `finally` stops the scope on every other way out. Tasky may start the next stage right after the finish, in the same folder.
+- `createRuns(deps)` gives `execute`, for `main.ts`, and `isRunning(taskId)`, true from the claim until no process of the run is left. It keeps the order of a task's runs and calls `executeRun`: prepare the folder (P2-14), start the session with a prompt stream that stays open until the result, turn messages into events, **stop the scope, and only then finish**. A `finally` stops the scope on every other way out. Tasky may start the next stage right after the finish, in the same folder.
 - Send a run's events in order, one `sendEvents` call at a time, and call `finish` only after the last one is answered. The client doesn't do this: events still on their way after a finish can be refused with 409 and lost.
-- Never start a job while a process of the same task still runs here. Wait for it to stop first. This also covers a cancelled run whose lease ran out while Tasky was deploying.
+- Never start a job while a process of the same task still runs here. Wait for it to stop first, 5 minutes at most, with the lease kept; then `start_failed`, retryable. This also covers a cancelled run whose lease ran out while Tasky was deploying.
 - Send no event, not even a `note`, before Claude has accepted the first message (6.2). Until then only empty batches keep the lease.
-- Events: collect for 1 second or up to 64 events or 1 MiB. Send an empty batch after 5 seconds of silence. If 256 are waiting, stop reading from Claude until some are sent, and pause the timer for `stalled`. P2-15 replaces this rule with the file.
-- `classify(result, context): FinishBody` in `result.ts`:
+- Events: collect for 1 second or up to 64 events or 1 MiB. Send an empty batch after 5 seconds of silence. If 256 are waiting, stop reading from Claude until some are sent, and pause the timer for `stalled`. P2-15 replaces this rule with the file, in `outbox.ts`.
+- `classify(ended): FinishBody` in `result.ts`:
 
   | Signal | Outcome |
   |---|---|
@@ -1400,17 +1400,24 @@ Later messages: `answer` sends "Answers to your questions:" and the text, `chang
   | `error_max_structured_output_retries`, or success without a valid result | `failed`, `bad_result` |
   | Status 429, or a usage limit reason | `waiting` until the reset time. If unknown, 15 minutes |
   | Status 529 or 5xx, connection lost | `failed`, `network`, **retryable** |
-  | `authentication_failed` or 401 | `failed`, `login` |
+  | `authentication_failed` or 401 | `failed`, `login`, **retryable** |
   | No message for 10 minutes while no tool runs | `failed`, `stalled`, **retryable** |
   | No first message within 5 minutes, or Tasky tools not ready in 90 seconds | `failed`, `start_failed`, **retryable** |
   | `No conversation found with session ID:` | Start once more without `resume`, with the first message and earlier summaries |
   | Anything else with `is_error` | `failed`, `claude_error` |
+  | The process ends without a result, or `wasKilledForMemory` can't tell after 3 tries | `failed`, `claude_error`, **retryable** |
+  | The runner stops (`SIGTERM`) | `paused` |
 
+- A valid result wins over every reason of the runner's own to end the run, but a cancel wins over it. When the runner stops while files are saved, it waits 20 seconds for them and then pauses.
+- If a scope can't be stopped for 5 minutes, finish `failed`, `claude_error`, and keep the task taken here until it is gone.
+- A refused token (401) is tried again every 30 seconds for 10 minutes. After that the lease counts as lost.
+- Guests see events and results. So a failed tool call's event doesn't say why, messages of failures are fixed sentences, and paths of the server are taken out of Claude's texts.
+- `main.ts`: `stopLeftovers()` before the first claim. With the first claim and then hourly, `folders`; what Tasky answers in `remove` is deleted.
 - A reset time that isn't later than the moment of the failure counts as unknown. This prevents a loop.
 - Cancel (`cancel: true`, `RunCanceled` or `LeaseLost`): `interrupt()`, wait 10 seconds, `close()`, `stopScope`. Then `finish canceled`, except after `LeaseLost`, where nothing may be sent.
 - `usageReport(result)`: `total_cost_usd` and the sum of `modelUsage`, as session totals. [P0: S2]
 - `labels.ts`: a short label for each tool, such as "Read notes.md". Paths are relative to the task folder.
-- `fake-claude.mjs` speaks the CLI's line protocol: it answers `initialize` (with the hook flags the SDK checks), `interrupt`, `remote_control` and the usage request, and plays a scenario named in an environment variable.
+- `fake-claude.mjs` speaks the CLI's line protocol: it answers `initialize` (with the hook flags the SDK checks), `interrupt`, `remote_control` and the usage request, and plays the scenario in an environment variable.
 
 **T3 Code to reuse:** `ClaudeAdapterV2.ts` 5386–5467 and 5643–5746 (results), 437 and 5556–5562 (missing session), 16004–16095 (interrupt); `UsageLimitRecoveryWorker.ts` 16–80 (reset times); `ProviderCommitBatch.ts` 15–22 (limits); `ClaudeTurnTokenUsage.ts` 64–78 (totals); `packages/shared/src/toolActivity.ts` 84, 412, 434 (labels). All adapted.
 **Tests:** `run.test.ts` with the fake process: one test for each row above, the scope is gone before `finish` is called, two stages of one task never overlap, cancel with a process that ignores the interrupt, a lost lease, and slow sending. Assert on what the fake Tasky received.
