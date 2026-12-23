@@ -2,7 +2,7 @@
 // files people attached and outputs/ for what Claude delivers. A run can write
 // in it, so nothing here goes by a path that was checked earlier: each folder is
 // opened in the one before it, no link is followed, and what was opened is used.
-import { closeSync, constants, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync } from "node:fs";
+import { closeSync, constants, fchmodSync, lstatSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, unlinkSync } from "node:fs";
 import { open, rename, rm, writeFile, type FileHandle } from "node:fs/promises";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
@@ -20,7 +20,10 @@ const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK } = constants;
 /** Of all files in inputs/ together. */
 const MAX_INPUTS = 1024 ** 3;
 const PART = ".tasky-part-";
+const LOOK = ".tasky-look-";
 const REMOVING = ".tasky-removing-";
+/** How long the files of a task may take together, however slow or silent Tasky is. */
+const FILE_TIME = 15 * 60_000;
 /** Claude Code shortens the name of a session folder in some places above this. */
 const MAX_SESSION_NAME = 143;
 
@@ -75,12 +78,13 @@ function makeFolder(mode: number | null, base: string, ...steps: string[]): void
 const sessionName = (dir: string) => dir.replace(/[^a-zA-Z0-9]/g, "-");
 
 /**
- * Makes the task's folder, or completes it, and downloads the files that aren't
- * there yet. `task` saves a call when the caller has it already. The answer is
- * the folder's real path, which is Claude's working folder. A file that is too
- * much or that Tasky can't give is left out: see `missingInputs`.
+ * Makes the task's folder, or completes it, deletes attached files that are gone
+ * in Tasky and downloads the ones that aren't there yet. `task` saves a call
+ * when the caller has it already. The answer is the folder's real path, which is
+ * Claude's working folder. A file that is too much, that Tasky can't give or
+ * that `fileTime` leaves no time for is left out: see `missingInputs`.
  */
-export async function prepareFolder(job: RunJob, tasky: Tasky, o: { home?: string; task?: TaskForRun; signal?: AbortSignal } = {}): Promise<string> {
+export async function prepareFolder(job: RunJob, tasky: Tasky, o: { home?: string; task?: TaskForRun; signal?: AbortSignal; fileTime?: number } = {}): Promise<string> {
   if (!isValidId(job.projectId) || !isValidId(job.taskId)) throw new Error("The task or its project has no valid id");
   try {
     const home = realpathSync(o.home ?? homedir());
@@ -91,22 +95,33 @@ export async function prepareFolder(job: RunJob, tasky: Tasky, o: { home?: strin
     steps.forEach((_, n) => makeFolder(n ? 0o700 : null, home, ...steps.slice(0, n + 1)));
     for (const name of ["inputs", "outputs"]) makeFolder(0o700, dir, name);
 
+    const { files } = o.task ?? (await tasky.getTask(job.id, job.lease, o.signal));
+    const wanted = new Set(files.map(inputName));
     const inputs = openFolder(dir, "inputs");
     try {
-      for (const name of readdirSync(inputs.at("."))) if (name.startsWith(PART)) await rm(inputs.at(name), { recursive: true, force: true });
+      for (const name of readdirSync(inputs.at("."))) {
+        // Only names that `inputName` gives: another one is Claude's own file.
+        const gone = isValidId(name.slice(0, 10)) && name[10] === "-" && !wanted.has(name);
+        if (gone || name.startsWith(PART)) await rm(inputs.at(name), { recursive: true, force: true });
+      }
     } finally {
       inputs.close();
     }
-    const { files } = o.task ?? (await tasky.getTask(job.id, job.lease, o.signal));
-    for (const file of files) {
-      try {
-        await fetchInput(dir, file, () => tasky.getFile(job.id, job.lease, file.id, o.signal));
-      } catch (error) {
-        // Then the next ones would wait as long for nothing.
-        if (error instanceof Unreachable) break;
-        // Too much, or deleted since the task was read.
-        if (!(error instanceof Refused) && !(error instanceof TaskyError && error.status === 404)) throw error;
+    const time = limited(o.fileTime ?? FILE_TIME, o.signal);
+    try {
+      for (const file of files) {
+        try {
+          await fetchInput(dir, file, () => tasky.getFile(job.id, job.lease, file.id, time.signal));
+        } catch (error) {
+          o.signal?.throwIfAborted();
+          // Then the next ones would wait as long for nothing.
+          if (error instanceof Unreachable || time.signal.aborted) break;
+          // Too much, or deleted since the task was read.
+          if (!(error instanceof Refused) && !(error instanceof TaskyError && error.status === 404)) throw error;
+        }
       }
+    } finally {
+      time.end();
     }
     return dir;
   } catch (error) {
@@ -114,6 +129,22 @@ export async function prepareFolder(job: RunJob, tasky: Tasky, o: { home?: strin
     if ((error as NodeJS.ErrnoException).syscall) throw new Error(`The task's folder could not be prepared (${(error as NodeJS.ErrnoException).code})`);
     throw error;
   }
+}
+
+/** A signal that aborts with `signal`, or after `ms`. Call `end` when it isn't needed any more. */
+export function limited(ms: number, signal?: AbortSignal): { signal: AbortSignal; end: () => void } {
+  const both = new AbortController();
+  const abort = () => both.abort(signal?.reason);
+  if (signal?.aborted) abort();
+  signal?.addEventListener("abort", abort);
+  const timer = setTimeout(() => both.abort(), ms);
+  return {
+    signal: both.signal,
+    end: () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    },
+  };
 }
 
 const isInput = (inputs: Folder, name: string) => {
@@ -165,6 +196,15 @@ function outputSteps(dir: string, given: unknown): string[] {
   return steps;
 }
 
+/** The path of a file in outputs/ as `readOutput` gives it. Null for anything else. */
+export function outputPath(dir: string, given: string): string | null {
+  try {
+    return outputSteps(dir, given).join("/");
+  } catch {
+    return null;
+  }
+}
+
 /** Reads a file in outputs/ whole. Throws `Refused` for anything but an ordinary file of 1 byte to 25 MiB. */
 export async function readOutput(dir: string, given: string): Promise<{ path: string; data: Buffer }> {
   const steps = outputSteps(dir, given);
@@ -196,9 +236,14 @@ export async function readOutput(dir: string, given: string): Promise<{ path: st
     if (BigInt(size) !== before.size || after.size !== before.size || after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs) {
       throw new Refused("This file changed while it was read. Try again when it is finished.");
     }
-    // Only now is it sure that this is no second name of a file elsewhere: its one name is the one in outputs/.
+    // Whether this is a second name of a file elsewhere: its one name must be the one in outputs/.
+    // The kernel lowers the count of names a moment before a name disappears. Making and removing
+    // an entry here waits for a removal under way. No proof: what makes links needs a sandbox too.
+    const look = folder.at(LOOK + randomBytes(8).toString("hex"));
+    closeSync(openSync(look, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | O_NOFOLLOW, 0o600));
+    unlinkSync(look);
     const there = lstatSync(folder.at(name), { bigint: true, throwIfNoEntry: false });
-    if (!there || there.dev !== after.dev || there.ino !== after.ino || there.nlink !== 1n) {
+    if (!there || there.dev !== after.dev || there.ino !== after.ino || there.nlink !== 1n || there.ctimeNs !== after.ctimeNs) {
       throw new Refused("This file was replaced or removed while it was read. Try again when it is finished.");
     }
     return { path: steps.join("/"), data: data.subarray(0, size) };

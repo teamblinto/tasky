@@ -385,6 +385,41 @@ describe("saveListed", () => {
     expect(checked()).toMatchObject([{ payload: { name: "a.md", fileId: null } }, { payload: { name: "b.md", fileId: null } }]);
   });
 
+  it("says nothing false about a file that is saved already", async () => {
+    put("a.md", "a");
+    put("b.md", "b");
+    await ask("save_output", { path: "outputs/b.md" });
+    const putFile = vi.fn(async () => {
+      throw new Unreachable();
+    });
+    const real = ctx.tasky.putFile;
+    ctx.tasky.putFile = putFile;
+    const ids = await tools.saveListed(["a.md", "b.md"]);
+    ctx.tasky.putFile = real;
+    expect(ids).toEqual([idOf(uploads()[0])]);
+    expect(checked()).toMatchObject([{ payload: { name: "b.md", fileId: ids[0] } }, { payload: { name: "a.md", fileId: null } }]);
+  });
+
+  it("waits for a save that is still running, also with nothing to save itself", async () => {
+    let go = () => {};
+    upload = () => new Promise((done) => (go = () => done({ status: 201, json: { id: "x" } })));
+    put("a.md");
+    const saving = ask("save_output", { path: "outputs/a.md" });
+    await vi.waitFor(() => expect(uploads()).toHaveLength(1));
+    const listing = tools.saveListed([]);
+    setTimeout(go, 50);
+    expect(await listing).toEqual([idOf(uploads()[0])]);
+    await saving;
+  });
+
+  it("gives up what takes too long, says so and keeps what is saved", async () => {
+    upload = (call) => (sent().length === 2 ? new Promise(() => {}) : { status: 201, json: { id: idOf(call) } });
+    for (const name of ["a.md", "b.md", "c.md"]) put(name, name);
+    const ids = await tools.saveListed(["a.md", "b.md", "c.md"], 200);
+    expect([sent(), ids]).toEqual([["a.md", "b.md"], [idOf(uploads()[0])]]);
+    expect(checked()).toMatchObject([{ payload: { name: "a.md", fileId: ids[0] } }, { payload: { name: "b.md", fileId: null } }, { payload: { name: "c.md", fileId: null } }]);
+  });
+
   it("tells the caller when the run is cancelled", async () => {
     const putFile = async () => {
       throw new RunCanceled();

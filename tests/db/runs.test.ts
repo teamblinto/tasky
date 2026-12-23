@@ -1411,6 +1411,31 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
           expect((await decide(last.id, "approve")).status).toBe(200);
         });
 
+        it("tells the runner what the run used, over all its attempts, until a person decides again", async () => {
+          const id = await leased();
+          const dollars = (usd: number) => ({ ...usage, usd });
+          const due = () => db().update(schema.aiRuns).set({ nextAt: new Date(0) }).where(eq(schema.aiRuns.id, id));
+          await saveEvents(id, "lease", { events: [], used: { turns: 4, seconds: 50 } });
+          // A lost lease: only what the events said is known.
+          await db().update(schema.aiRuns).set(requeued).where(eq(schema.aiRuns.id, id));
+          let job = (await claim())!;
+          expect(job.used).toEqual({ turns: 4, seconds: 50, usd: 0 });
+          await finishRun(id, job.lease, { ...broke(), usage: dollars(1), used: { turns: 9, seconds: 70 } });
+          await due();
+          job = (await claim())!;
+          expect(job.used).toEqual({ turns: 9, seconds: 70, usd: 1 });
+          // Late or wrong: it never goes down.
+          await saveEvents(id, job.lease, { events: [], used: { turns: 2, seconds: 80 } });
+          await finishRun(id, job.lease, { ...asks, usage: dollars(1.5) });
+          expect((await run(id)).usage).toMatchObject({ since: { turns: 9, seconds: 80 }, total: { usd: 1.5 } });
+          await decide((await pending(id)).id, "answer", "Blue");
+          job = (await claim())!;
+          expect(job.used).toEqual({ turns: 0, seconds: 0, usd: 0 });
+          await finishRun(id, job.lease, { outcome: "paused", usage: dollars(1.75), used: { turns: 1, seconds: 2 } });
+          job = (await claim())!;
+          expect(job.used).toEqual({ turns: 1, seconds: 2, usd: 0.25 });
+        });
+
         it("refuses what a request doesn't take, a blank text and one that is too long or can't be stored", async () => {
           const wrong: Record<Kind, Decision[]> = { start: ["changes", "answer"], result: ["answer"], input: ["approve", "changes"] };
           for (const kind of ["start", "result", "input"] as const) {

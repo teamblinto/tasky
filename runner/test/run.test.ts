@@ -1,0 +1,673 @@
+// A run from its claim to its finish, with real processes: a stand-in for Claude
+// Code, and one for Tasky. All that counts is what Tasky received.
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createId } from "../../lib/ids.ts";
+import { eventsBody, finishBody, type EventsBody, type FinishBody, type RunEvent, type RunJob, type TaskForRun } from "../../lib/runner.ts";
+import { launchClaude } from "../src/launch.ts";
+import { createRedactor } from "../src/redact.ts";
+import { createRuns, type RunDeps } from "../src/run.ts";
+import { stopScope } from "../src/scope.ts";
+import { createTasky } from "../src/tasky.ts";
+import { fakeTasky, type Answer, type Call } from "./fake-tasky.ts";
+
+const SLICE = `tasky-test-${createId()}.slice`;
+const RUNTIME = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid!()}`;
+const systemd = (command: string, ...args: string[]) => spawnSync(command, ["--user", ...args], { env: { ...process.env, XDG_RUNTIME_DIR: RUNTIME }, encoding: "utf8", timeout: 10_000 });
+const works = systemd("systemd-run", "--scope", "--quiet", `--slice=${SLICE}`, "true").status === 0;
+if (process.env.REQUIRE_SYSTEMD && !works) throw new Error("systemd-run --user does not work here");
+
+const TOKEN = `tskr_${"a1".repeat(21)}b`;
+const TASK: TaskForRun = { name: "Homepage copy", description: "Write it", blockedReason: "", priority: "", due: "", project: "Site", links: [], comments: [], subtasks: [], earlier: [], files: [] };
+
+let home: string;
+const cleanups: (() => unknown)[] = [];
+beforeEach(() => {
+  home = realpathSync(mkdtempSync(path.join(tmpdir(), "tasky-run-")));
+  if (!works) {
+    vi.stubEnv("RUNNER_ALLOW_NO_SCOPE", "1");
+    vi.stubEnv("XDG_RUNTIME_DIR", home);
+  }
+});
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0)) await cleanup();
+  vi.unstubAllEnvs();
+  rmSync(home, { recursive: true, force: true });
+});
+afterAll(() => {
+  if (works) systemd("systemctl", "stop", SLICE);
+});
+
+const newJob = (more: Partial<RunJob> = {}): RunJob => ({
+  id: createId(),
+  lease: "the-lease",
+  attempt: 1,
+  nextSeq: 1,
+  workspaceId: "space12345",
+  projectId: "project123",
+  taskId: "task123456",
+  name: "Homepage copy · Plan",
+  sessionId: null,
+  remoteSessionId: null,
+  config: { stage: { id: "stage12345", name: "Plan" }, projectInstruction: "", stageInstruction: "", model: "haiku", limits: { turns: 60, minutes: 30, usd: 5 }, approveAfter: false, network: "restricted", shell: false },
+  used: { turns: 0, seconds: 0, usd: 0 },
+  next: { kind: "start", text: "" },
+  ...more,
+});
+const limits = (more: object) => ({ config: { ...newJob().config, limits: { turns: 60, minutes: 30, usd: 5, ...more } } });
+
+type Step = [string, ...unknown[]];
+type Note = { start?: number; args?: string[]; session_id?: string; message?: string; tool?: string; answer?: { content: { text: string }[]; isError?: boolean } } | string;
+const alive = (pid: number) => {
+  try {
+    return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, "utf8"));
+  } catch {
+    return false;
+  }
+};
+
+/** `answer` may answer a call to Tasky itself. */
+async function setup(o: { answer?: (call: Call, what: string) => Answer | Promise<Answer | undefined> | undefined; task?: Partial<TaskForRun>; deps?: Partial<RunDeps>; times?: RunDeps["times"] } = {}) {
+  type Seen = { run: string; at: number } & ({ what: "events"; body: EventsBody } | { what: "finish"; body: FinishBody; alive: boolean } | { what: "other" });
+  const seen: Seen[] = [];
+  const logs = new Map<string, string>();
+  const notes = (id: string): Note[] => (existsSync(logs.get(id)!) ? readFileSync(logs.get(id)!, "utf8").trim().split("\n").map((l) => JSON.parse(l) as Note) : []);
+  const pids = (id: string) => notes(id).flatMap((n) => (typeof n === "object" && n.start ? [n.start] : []));
+
+  const server = await fakeTasky(async (call) => {
+    const [, run, what] = /^\/api\/runner\/runs\/([^/]+)\/(\w+)/.exec(call.url)!;
+    const at = performance.now();
+    if (what === "events") seen.push({ run, at, what, body: eventsBody.parse(JSON.parse(call.body.toString())) });
+    else if (what === "finish") seen.push({ run, at, what, body: finishBody.parse(JSON.parse(call.body.toString())), alive: pids(run).some(alive) });
+    else seen.push({ run, at, what: "other" });
+    const own = await o.answer?.(call, what);
+    if (own) return own;
+    if (what === "events") return { json: { cancel: false } };
+    if (what === "finish") return { json: { state: "succeeded" } };
+    if (what === "task") return { json: { ...TASK, ...o.task } };
+    return { json: { id: new URL(call.url, "http://x").searchParams.get("id") } };
+  });
+  cleanups.push(server.close);
+
+  const lines: string[] = [];
+  const plays = new Map<string, Step[]>();
+  const jobs = new Map<string, RunJob>();
+  const runs = createRuns({
+    redactor: createRedactor({ token: TOKEN, home }),
+    webDomains: [],
+    limits: { memoryMax: "500M", slice: SLICE },
+    home,
+    log: (line) => lines.push(line),
+    scope: (job) => `tasky-test-${job.id}-${job.attempt}`,
+    launch: (options, scope, ...rest) => {
+      const id = scope.split("-")[2];
+      const env = [`FAKE_CLAUDE=${JSON.stringify(plays.get(id))}`, `FAKE_LOG=${logs.get(id)}`];
+      return launchClaude({ ...options, command: "/usr/bin/env", args: [...env, process.execPath, path.join(import.meta.dirname, "fake-claude.mjs"), ...options.args] }, scope, ...rest);
+    },
+    ...o.deps,
+    times: { check: 20, interrupt: 400, exit: 400, stopAgain: 20, stopFor: 200, memoryAgain: 10, gather: 30, silence: 60, ...o.times },
+  });
+  const tasky = createTasky({ url: server.url, token: TOKEN });
+
+  function start(steps: Step[], job = newJob()) {
+    logs.set(job.id, path.join(home, `${job.id}.log`));
+    plays.set(job.id, steps);
+    jobs.set(job.id, job);
+    const stop = new AbortController();
+    cleanups.push(() => stopScope(`tasky-test-${job.id}-${job.attempt}`));
+    const mine = () => seen.filter((s) => s.run === job.id);
+    return {
+      job,
+      stop,
+      done: runs.execute(job, tasky, stop.signal),
+      notes: () => notes(job.id),
+      pids: () => pids(job.id),
+      seen: mine,
+      calls: () => mine().flatMap((s) => (s.what === "events" ? [s.body] : [])),
+      events: (): RunEvent[] => mine().flatMap((s) => (s.what === "events" ? s.body.events : [])),
+      finishes: () => mine().flatMap((s) => (s.what === "finish" ? [s] : [])),
+      /** Claude has begun. */
+      begun: () => vi.waitFor(() => expect(notes(job.id).some((n) => typeof n === "object" && n.message)).toBe(true), 10_000),
+    };
+  }
+  /** Runs it and gives its one finish. */
+  async function run(steps: Step[], job?: RunJob) {
+    const r = start(steps, job);
+    await r.done;
+    expect(r.finishes().length).toBe(1);
+    const [{ body, alive: left }] = r.finishes();
+    // Tasky may start the next stage from here on.
+    expect(left).toBe(false);
+    expect(r.seen().at(-1)!.what).toBe("finish");
+    expect(r.events().map((e) => e.seq)).toEqual(r.events().map((_, n) => r.job.nextSeq + n));
+    return { ...r, body };
+  }
+  return { start, run, runs, lines, server };
+}
+
+const HANG: Step[] = [["say", "Working"], ["hang"]];
+const cancel = { answer: (_: Call, what: string) => (what === "events" ? { json: { cancel: true } } : undefined) };
+
+describe("a run that Claude ends", () => {
+  it("is carried out from the folder to the finish", async () => {
+    const t = await setup();
+    const r = await t.run([
+      ["think", "Hm."],
+      ["say", `I write ${home}/projects/project123/tasks/task123456/outputs/plan.md`],
+      ["write", "outputs/plan.md", "# Plan"],
+      ["tasky", "save_output", { path: "outputs/plan.md" }],
+      ["use", "t1", "Read", { file_path: "notes.md" }],
+      ["answer", "t1", true],
+      ["done", { summary: `Done, with ${TOKEN}.`, files: ["outputs/plan.md"] }],
+    ]);
+    const [file] = r.events().flatMap((e) => (e.kind === "file" ? [e.payload] : []));
+    expect(file).toEqual({ name: "plan.md", fileId: expect.stringMatching(/^[a-z0-9]{10}$/) });
+    expect(r.body).toMatchObject({ outcome: "completed", files: [file.fileId], used: { turns: 4 }, usage: { usd: 0.5, input: 10, output: 20, cacheRead: 30, cacheWrite: 40 } });
+    expect((r.body as { summary: string }).summary).toMatch(/^Done, with \[.*\]\.$/);
+    expect(r.body.sessionId).toBe(r.body.usage!.sessionId);
+    expect(r.events().map((e) => (e.kind === "tool" ? [e.payload.label, e.payload.state] : e.kind === "file" ? "file" : (e.payload as { text: string }).text))).toEqual([
+      "Hm.",
+      "I write outputs/plan.md",
+      ["Save outputs/plan.md", "started"],
+      "file",
+      ["", "done"],
+      ["Read notes.md", "started"],
+      ["", "failed"],
+    ]);
+    expect(t.lines.join()).not.toMatch(/tskr_|Plan|Homepage/);
+  });
+
+  it("gives Claude the task, its limits and an environment without the token", async () => {
+    const t = await setup();
+    const r = await t.run([["say", "Hello"], ["done"]], newJob({ ...limits({ turns: 10, usd: 3 }), used: { turns: 4, seconds: 60, usd: 1 } }));
+    const notes = r.notes() as Exclude<Note, string>[];
+    expect(notes[0].args!.join(" ")).toMatch(/--max-turns[= ]6 .*--max-budget-usd[= ]2 /);
+    expect(JSON.stringify(notes)).not.toContain("tskr_");
+    expect(notes[1].message).toContain("Homepage copy");
+    expect(r.body.used).toMatchObject({ turns: 5, seconds: expect.toSatisfy((s: number) => s >= 60 && s < 70) });
+  });
+
+  it("gives the session with the first call after Claude started, and no event before Claude answered", async () => {
+    const t = await setup();
+    const r = await t.run([["sleep", 200], ["say", "Hello"], ["done"]]);
+    const calls = r.calls();
+    const at = calls.findIndex((c) => c.sessionId);
+    expect(calls[at]).toMatchObject({ events: [], sessionId: r.body.sessionId });
+    expect(calls.slice(at + 1).some((c) => c.events.length)).toBe(true);
+  });
+
+  it("tells what it has used while it works, not only at the end", async () => {
+    const t = await setup();
+    const r = await t.run([["say", "one"], ["sleep", 150], ["say", "two"], ["sleep", 150], ["done"]], newJob({ used: { turns: 4, seconds: 60, usd: 1 } }));
+    expect([...new Set(r.calls().flatMap((c) => c.used?.turns ?? []))]).toEqual([5, 6]);
+    expect(r.body.used!.turns).toBe(6);
+  });
+
+  it("asks its questions", async () => {
+    const t = await setup();
+    const r = await t.run([["say", "Hm"], ["done", { outcome: "needs_input", summary: "Stuck", questions: ["Which colour?", " "] }]]);
+    expect(r.body).toMatchObject({ outcome: "needs_input", summary: "Stuck", questions: ["Which colour?"] });
+  });
+
+  it("goes on in its session with the answer", async () => {
+    const t = await setup();
+    const r = await t.run([["say", "Hm"], ["done"]], newJob({ sessionId: "11111111-1111-4111-8111-111111111111", next: { kind: "answer", text: "Blue" } }));
+    const notes = r.notes() as Exclude<Note, string>[];
+    expect(notes[0].args!.join(" ")).toMatch(/--resume[= ]11111111/);
+    expect(notes[1].message).toBe("Answers to your questions:\n\nBlue");
+  });
+
+  it("starts anew once if the session is gone, with the task and the answer", async () => {
+    const t = await setup();
+    const r = await t.run([["gone"], ["say", "Hm"], ["done"]], newJob({ sessionId: "11111111-1111-4111-8111-111111111111", next: { kind: "answer", text: "Blue" } }));
+    const messages = r.notes().flatMap((n) => (typeof n === "object" && n.message ? [n.message] : []));
+    expect(messages.length).toBe(2);
+    expect(messages[1]).toContain("Homepage copy");
+    expect(messages[1]).toContain("Blue");
+    expect(r.body.outcome).toBe("completed");
+    expect(r.body.sessionId).not.toContain("11111111");
+    expect(r.calls().flatMap((c) => c.sessionId ?? [])).toEqual([r.body.sessionId]);
+  });
+
+  it("still keeps to its times after it started anew", async () => {
+    const t = await setup({ times: { stalled: 300 } });
+    const r = await t.run([["gone"], ...HANG], newJob({ sessionId: "11111111-1111-4111-8111-111111111111" }));
+    expect(r.body).toMatchObject({ outcome: "failed", code: "stalled" });
+  });
+
+  // The session's error is a result too, but not the run's.
+  describe.each(["the scope is stopped", "the memory question"])("while a session that is gone is cleaned up, during %s", (when) => {
+    const gone = { sessionId: "11111111-1111-4111-8111-111111111111" };
+    const hooked = (during: () => Promise<unknown>) => ({
+      stopScope: async (name: string) => {
+        if (when.startsWith("the scope")) await during();
+        await stopScope(name);
+      },
+      wasKilledForMemory: async () => {
+        if (when.startsWith("the memory")) await during();
+        return false;
+      },
+    });
+
+    it.each([
+      ["a stop of the runner", "paused", ["paused"]],
+      ["a cancel", "cancel", ["canceled"]],
+      ["a lost lease", "lost", []],
+    ])("%s is heeded", async (_, what, finishes) => {
+      let on = false;
+      let stopRunner = () => {};
+      const t = await setup({
+        answer: (_call, call) => (call !== "events" || !on || what === "paused" ? undefined : what === "cancel" ? { json: { cancel: true } } : { status: 409, json: { error: "lease_lost" } }),
+        deps: hooked(async () => {
+          on = true;
+          if (what === "paused") stopRunner();
+          await new Promise((done) => setTimeout(done, 300));
+        }),
+      });
+      const r = t.start([["gone"], ["say", "Hm"], ["done"]], newJob(gone));
+      stopRunner = () => r.stop.abort();
+      await r.done;
+      expect(r.finishes().map((f) => f.body.outcome)).toEqual(finishes);
+      expect(r.pids().length).toBe(1);
+    });
+  });
+
+  it("starts no new session when the gone one used up the time", async () => {
+    const t = await setup({ times: { check: 60_000 } });
+    const r = await t.run([["gone"], ["say", "Hm"], ["done"]], newJob({ sessionId: "11111111-1111-4111-8111-111111111111", used: { turns: 0, seconds: 30 * 60 - 0.01, usd: 0 } }));
+    expect(r.body).toMatchObject({ outcome: "failed", code: "time_limit" });
+    expect(r.pids().length).toBe(1);
+  });
+
+  it("says which files could not be saved", async () => {
+    const t = await setup();
+    const r = await t.run([["say", "Hm"], ["write", "outputs/a.md", "a"], ["done", { files: ["outputs/a.md", "outputs/b.md"] }]]);
+    expect(r.body).toMatchObject({ outcome: "completed", files: [expect.any(String)] });
+    expect((r.body as { summary: string }).summary).toContain("could not be saved:\n- b.md: There is no such file");
+  });
+
+  const failed = (code: string, retryable = false) => ({ outcome: "failed", code, retryable });
+  it.each<[string, Step[], object]>([
+    ["its own failure", [["done", { outcome: "failed", summary: "I can't." }]], { ...failed("claude_error"), message: "I can't." }],
+    ["the turn limit", [["failed", { subtype: "error_max_turns" }]], failed("turn_limit")],
+    ["the cost limit", [["failed", { subtype: "error_max_budget_usd" }]], failed("size_limit")],
+    ["no valid result", [["failed", { subtype: "error_max_structured_output_retries" }]], failed("bad_result")],
+    ["a success without a result", [["result", {}]], failed("bad_result")],
+    ["an overloaded API", [["refused", "overloaded"], ["result", { is_error: true, api_error_status: 529 }]], failed("network", true)],
+    ["a lost connection", [["retry", null], ["exit", 1]], failed("network", true)],
+    ["a login that is refused", [["refused", "authentication_failed", "Run /login in /home/x"], ["result", { is_error: true, api_error_status: 401, result: "Run /login in /home/x" }]], failed("login", true)],
+    ["any other error", [["stderr", "Error in /home/x"], ["failed", { errors: ["Error in /home/x"] }]], failed("claude_error")],
+    ["a process that ends without a word", [["stderr", "Error in /home/x"], ["exit", 1]], failed("claude_error", true)],
+  ])("reports %s", async (_, steps, body) => {
+    const t = await setup();
+    const r = await t.run([["say", "Working"], ...steps]);
+    expect(r.body).toMatchObject(body);
+    expect(JSON.stringify([r.body, r.events()])).not.toContain("/home/x");
+  });
+
+  it("waits for a usage limit, and names its end in no text", async () => {
+    const resetsAt = Math.round(Date.now() / 1000) + 3600;
+    const t = await setup();
+    const steps = (at?: number): Step[] => [["say", "Working"], ["limit", { status: "rejected", resetsAt: at }], ["refused", "rate_limit", "resets 3pm"], ["result", { is_error: true, api_error_status: 429, result: "resets 3pm" }]];
+    const r = await t.run(steps(resetsAt));
+    expect(r.body).toMatchObject({ outcome: "waiting", resumesAt: new Date(resetsAt * 1000).toISOString() });
+    expect(JSON.stringify([r.body, r.events()])).not.toContain("3pm");
+    for (const past of [undefined, 1000]) {
+      const { body } = await t.run(steps(past));
+      const wait = Date.parse((body as { resumesAt: string }).resumesAt) - Date.now();
+      expect(wait).toBeGreaterThan(14 * 60_000);
+      expect(wait).toBeLessThanOrEqual(15 * 60_000);
+    }
+  });
+});
+
+describe("a run that the runner ends", () => {
+  it("when it takes too long, also with a tool running", async () => {
+    const t = await setup();
+    const r = await t.run([["say", "Working"], ["use", "t1", "Read", {}], ["hang"]], newJob({ used: { turns: 0, seconds: 30 * 60 - 1, usd: 0 } }));
+    expect(r.body).toMatchObject({ outcome: "failed", code: "time_limit", retryable: false });
+    expect(r.notes()).toContain("interrupt");
+  });
+
+  it.each([
+    ["turns", { turns: 60, seconds: 0, usd: 0 }, "turn_limit"],
+    ["dollars", { turns: 0, seconds: 0, usd: 5 }, "size_limit"],
+    ["minutes", { turns: 0, seconds: 1800, usd: 0 }, "time_limit"],
+  ])("before it starts, with no %s left", async (_, used, code) => {
+    const t = await setup();
+    const r = await t.run([["done"]], newJob({ used }));
+    expect(r.body).toMatchObject({ outcome: "failed", code, retryable: false, used: { turns: used.turns, seconds: used.seconds } });
+    expect(r.notes()).toEqual([]);
+  });
+
+  it("when Claude falls silent, but not while a tool runs", async () => {
+    const t = await setup({ times: { stalled: 300 } });
+    const r = await t.run([["use", "t1", "Read", {}], ["sleep", 900], ["answer", "t1"], ["hang"]]);
+    expect(r.body).toMatchObject({ outcome: "failed", code: "stalled", retryable: true });
+    expect(r.events().map((e) => e.kind === "tool" && e.payload.state)).toEqual(["started", "done"]);
+  });
+
+  it("when no first message comes", async () => {
+    const t = await setup({ times: { start: 700 } });
+    const r = await t.run([["silent"]]);
+    expect(r.body).toMatchObject({ outcome: "failed", code: "start_failed", retryable: true });
+    expect(r.events()).toEqual([]);
+  });
+
+  it("when Tasky's tools don't come", async () => {
+    const t = await setup({ times: { tools: 300 } });
+    const r = await t.run([["noTools"], ...HANG]);
+    expect(r.body).toMatchObject({ outcome: "failed", code: "start_failed", retryable: true });
+  });
+
+  it("when Claude can't be launched, without asking for an older memory kill", async () => {
+    const wasKilledForMemory = vi.fn(async () => true);
+    const t = await setup({ deps: { wasKilledForMemory, launch: () => { throw new Error("no systemd in /home/x"); } } });
+    const r = await t.run([["done"]]);
+    expect(r.body).toMatchObject({ outcome: "failed", code: "start_failed", retryable: true });
+    expect(wasKilledForMemory).not.toHaveBeenCalled();
+    expect(t.lines.join()).not.toContain("/home/x");
+  });
+
+  it("because of its memory, even after a success", async () => {
+    const t = await setup({ deps: { wasKilledForMemory: async () => true } });
+    expect((await t.run([["say", "Hm"], ["done"]])).body).toMatchObject({ outcome: "failed", code: "memory", retryable: false });
+  });
+
+  it("never as completed while systemd doesn't say how it ended", async () => {
+    const wasKilledForMemory = vi.fn(async () => Promise.reject(new Error("no answer")));
+    const t = await setup({ deps: { wasKilledForMemory } });
+    expect((await t.run([["say", "Hm"], ["done"]])).body).toMatchObject({ outcome: "failed", code: "claude_error", retryable: true });
+    expect(wasKilledForMemory).toHaveBeenCalledTimes(3);
+  });
+
+  it("when its folder can't be prepared", async () => {
+    const t = await setup({ answer: (_, what) => (what === "task" ? { status: 400, json: { error: "bad_request" } } : undefined) });
+    const r = await t.run([["done"]]);
+    expect(r.body).toMatchObject({ outcome: "failed", code: "start_failed", retryable: true });
+  });
+
+  it("pauses it when the runner stops, also one that has just come", async () => {
+    const t = await setup();
+    const r = t.start(HANG);
+    await r.begun();
+    r.stop.abort();
+    await r.done;
+    expect(r.finishes().map((f) => [f.body.outcome, f.alive])).toEqual([["paused", false]]);
+    expect(r.finishes()[0].body.sessionId).toBeTruthy();
+
+    const late = t.start(HANG);
+    late.stop.abort();
+    await late.done;
+    expect([late.finishes().map((f) => f.body.outcome), late.notes()]).toEqual([["paused"], []]);
+  });
+
+  it("delivers a result that is in when the runner stops, or pauses if the files take too long", async () => {
+    let slow = false;
+    const t = await setup({ times: { saveInStop: 300 }, answer: (_, what) => (slow && what === "files" ? new Promise(() => {}) : undefined) });
+    const steps: Step[] = [["say", "Hm"], ["write", "outputs/a.md", "a"], ["done", { files: ["outputs/a.md"] }]];
+    for (const outcome of ["completed", "paused"]) {
+      const r = t.start(steps);
+      await vi.waitFor(() => expect(r.notes()).toContain("stdin closed"), 10_000);
+      r.stop.abort();
+      await r.done;
+      expect(r.finishes().map((f) => f.body.outcome)).toEqual([outcome]);
+      slow = true;
+    }
+  });
+});
+
+describe("cancel", () => {
+  it("ends Claude and says so once", async () => {
+    const t = await setup(cancel);
+    const r = await t.run(HANG);
+    expect(r.body.outcome).toBe("canceled");
+  });
+
+  it("ends a process that ignores the interrupt", async () => {
+    let on = false;
+    const t = await setup({ answer: (_, what) => (what === "events" ? { json: { cancel: on } } : undefined) });
+    const r = t.start([["stubborn"], ...HANG]);
+    await r.begun();
+    on = true;
+    await r.done;
+    expect(r.notes()).toContain("interrupt");
+    expect(r.finishes().map((f) => [f.body.outcome, f.alive])).toEqual([["canceled", false]]);
+    expect(r.pids().some(alive)).toBe(false);
+  });
+
+  it("wins over a result, also when it comes with the last events or files", async () => {
+    const t = await setup({ answer: (call, what) => (what === "events" ? { json: { cancel: call.body.includes("last words") } } : undefined) });
+    expect((await t.run([["say", "last words"], ["done"]])).body.outcome).toBe("canceled");
+
+    let refused = false;
+    const files = await setup({
+      times: { silence: 60_000 },
+      answer: (_, what) => {
+        if (what === "files") refused = true;
+        return what === "files" ? { status: 409, json: { error: "lease_lost" } } : what === "events" ? { json: { cancel: refused } } : undefined;
+      },
+    });
+    expect((await files.run([["say", "Hm"], ["write", "outputs/a.md", "a"], ["done", { files: ["outputs/a.md"] }]])).body.outcome).toBe("canceled");
+  });
+
+  it("reaches a run whose files are still being prepared", async () => {
+    const t = await setup({ answer: (call, what) => (what === "task" ? new Promise(() => {}) : cancel.answer(call, what)) });
+    const r = await t.run([["done"]]);
+    expect([r.body.outcome, r.notes()]).toEqual(["canceled", []]);
+  });
+});
+
+describe("a lost lease", () => {
+  const lost = (_: Call, what: string) => (what === "events" ? { status: 409, json: { error: "lease_lost" } } : undefined);
+
+  it("ends Claude, and nothing more is sent", async () => {
+    let on = false;
+    const t = await setup({ answer: (call, what) => (on ? lost(call, what) : undefined) });
+    const r = t.start([["stubborn"], ...HANG]);
+    await r.begun();
+    on = true;
+    await r.done;
+    const calls = r.seen().length;
+    await new Promise((done) => setTimeout(done, 200));
+    expect([r.finishes(), r.seen().length, r.pids().some(alive)]).toEqual([[], calls, false]);
+    expect(t.runs.isRunning(r.job.taskId)).toBe(false);
+  });
+
+  it("is noticed by the finish too", async () => {
+    const t = await setup({ answer: (_, what) => (what === "finish" ? { status: 409, json: { error: "lease_lost" } } : undefined) });
+    const r = t.start([["say", "Hm"], ["done"]]);
+    await r.done;
+    expect(r.finishes().length).toBe(1);
+  });
+});
+
+describe("sending", () => {
+  it("reads no further while Tasky is slow, which counts as no silence, and loses nothing", async () => {
+    let slow = true;
+    const t = await setup({ times: { stalled: 300 }, answer: async (call, what) => {
+      if (what === "events" && slow && call.body.includes("word")) await new Promise((done) => setTimeout(done, 1500));
+      return undefined;
+    } });
+    const words = Array.from({ length: 600 }, (_, n): Step => ["say", `word ${n}`]);
+    const r = t.start([...words, ["done"]]);
+    await vi.waitFor(() => expect(r.events().length).toBeGreaterThan(0), 10_000);
+    slow = false;
+    await r.done;
+    expect(r.finishes().map((f) => f.body.outcome)).toEqual(["completed"]);
+    expect(r.events().map((e) => (e.payload as { text: string }).text)).toEqual(words.map(([, text]) => text));
+    expect(r.seen().at(-1)!.what).toBe("finish");
+    expect(Math.max(...r.calls().map((c) => c.events.length))).toBe(64);
+    expect(r.notes()).not.toContain("interrupt");
+  });
+
+  it("goes on after errors of Tasky, with one finish that it takes", async () => {
+    let n = 0;
+    const t = await setup({ answer: (_, what) => (what !== "task" && n++ < 2 ? { status: 503 } : undefined) });
+    const r = t.start([["say", "Hm"], ["done"]]);
+    await r.done;
+    expect(r.finishes().map((f) => f.body.outcome)).toEqual(["completed"]);
+    expect(new Set(r.events().map((e) => e.seq))).toEqual(new Set([1]));
+  });
+});
+
+describe("a finish that Tasky doesn't take at once", () => {
+  it("keeps its lease meanwhile", async () => {
+    let tries = 0;
+    const t = await setup({ answer: (_, what) => (what === "finish" && ++tries < 3 ? { status: 503 } : undefined) });
+    const r = t.start([["say", "Hm"], ["done"]]);
+    await r.done;
+    const seen = r.seen();
+    const between = seen.slice(seen.findIndex((s) => s.what === "finish"));
+    expect(between.filter((s) => s.what === "events").length).toBeGreaterThan(5);
+    expect(between.every((s) => s.what !== "events" || !s.body.events.length)).toBe(true);
+    expect(r.finishes().length).toBe(3);
+    const calls = seen.length;
+    await new Promise((done) => setTimeout(done, 300));
+    expect(r.seen().length).toBe(calls);
+  });
+
+  /** The first attempt ends with `steps`, but its lease is lost with its finish. Then this runner claims the run again. */
+  async function claimedAgain(steps: Step[], next: Partial<RunJob>, lostWith = "finish", was: Partial<RunJob> = {}) {
+    const job = newJob(was);
+    const refuse = (call: Call, what: string) => call.headers["x-lease-token"] === job.lease && (what === "finish" || (what === lostWith && call.body.includes("last words")));
+    let tries = 0;
+    // Events are refused at the second try only, a second later: Claude is done by then.
+    const t = await setup({ answer: (call, what) => (!refuse(call, what) ? undefined : what === "events" && !tries++ ? { status: 503 } : { status: 409, json: { error: "lease_lost" } }) });
+    const first = t.start(steps, job);
+    if (lostWith === "finish") await vi.waitFor(() => expect(first.finishes().length).toBe(1), 10_000);
+    else await first.done;
+    const before = first.seen().length;
+    const again = t.start([["say", "Again"], ["done", { summary: "Twice" }]], { ...job, lease: "new-lease", attempt: 2, nextSeq: 1 + first.events().length, ...next });
+    await Promise.all([first.done, again.done]);
+    const seen = again.seen().slice(before);
+    return { finish: seen.flatMap((s) => (s.what === "finish" ? [s.body] : [])), events: seen.flatMap((s) => (s.what === "events" ? s.body.events : [])), said: first.notes().filter((n) => typeof n === "object" && n.message).length };
+  }
+
+  it.each<[string, Step[], object]>([
+    ["a result", [["say", "Hm"], ["done"]], { outcome: "completed", summary: "All done.", used: { turns: 1 }, usage: { usd: 0.5 }, sessionId: expect.any(String) }],
+    ["questions", [["say", "Hm"], ["done", { outcome: "needs_input", questions: ["Which?"] }]], { outcome: "needs_input", questions: ["Which?"] }],
+    ["a failure for good", [["say", "Hm"], ["failed", { subtype: "error_max_turns" }]], { outcome: "failed", code: "turn_limit" }],
+  ])("is given with the new lease when the run comes back, without doing %s twice", async (_, steps, body) => {
+    const r = await claimedAgain(steps, { next: { kind: "resume", text: "" } });
+    expect(r.finish).toMatchObject([body]);
+    expect([r.events, r.said]).toEqual([[], 1]);
+  });
+
+  it("comes after the events that were lost with the lease", async () => {
+    const r = await claimedAgain([["say", "Hm"], ["sleep", 200], ["say", "last words"], ["done"]], { nextSeq: 2 }, "events");
+    expect(r.events).toEqual([{ seq: 2, kind: "message", payload: { text: "last words" } }]);
+    expect(r.finish).toMatchObject([{ outcome: "completed", summary: "All done." }]);
+    expect(r.said).toBe(1);
+    // Tasky had it after all, only its answer was lost.
+    expect((await claimedAgain([["say", "Hm"], ["sleep", 200], ["say", "last words"], ["done"]], { nextSeq: 3 }, "events")).events).toEqual([]);
+  });
+
+  it.each<[string, Step[], Partial<RunJob>]>([
+    ["it was taken after all, and a person asked for changes", [["say", "Hm"], ["done"]], { attempt: 1, next: { kind: "changes", text: "More" } }],
+    ["it only asked for another try", [["say", "Hm"], ["exit", 1]], {}],
+    // The first claim after the decision never got here, so this is the second.
+    ["a person asked for changes and a claim was lost", [["say", "Hm"], ["done"]], { next: { kind: "changes", text: "Make it blue" } }],
+    ["a person answered and a claim was lost", [["say", "Hm"], ["done", { outcome: "needs_input", questions: ["Which?"] }]], { next: { kind: "answer", text: "Blue" } }],
+    ["a person asked for the same changes once more", [["say", "Hm"], ["done"]], { next: { kind: "changes", text: "Shorter" } }],
+  ])("is dropped when %s", async (_, steps, next) => {
+    const r = await claimedAgain(steps, next, "finish", { next: { kind: "changes", text: "Shorter" } });
+    expect(r.finish).toMatchObject([{ outcome: "completed", summary: "Twice" }]);
+    expect(r.said).toBe(2);
+  });
+});
+
+describe("an end that Tasky can never take", () => {
+  it.each([
+    ["the finish", (_: Call, what: string) => what === "finish"],
+    ["the last events", (call: Call, what: string) => what === "events" && call.body.includes("last words")],
+  ])("is given up after a while with %s, and tried once more by the next attempt", async (what, refuse) => {
+    let on = true;
+    const t = await setup({ times: { deliver: 1500 }, answer: (call, name) => (on && refuse(call, name) ? { status: 500 } : undefined) });
+    const r = t.start([["say", "last words"], ["done"]]);
+    await r.done;
+    await vi.waitFor(() => expect(t.runs.isRunning(r.job.taskId)).toBe(false));
+    const calls = r.seen().length;
+    await new Promise((done) => setTimeout(done, 1200));
+    // No call that would renew the lease.
+    expect(r.seen().length).toBe(calls);
+
+    on = false;
+    const again = t.start([["done", { summary: "Twice" }]], { ...r.job, lease: "new-lease", attempt: 2, nextSeq: what === "the finish" ? 2 : 1, next: { kind: "resume", text: "" } });
+    await again.done;
+    const seen = again.seen().slice(calls);
+    expect(seen.flatMap((s) => (s.what === "finish" ? [s.body] : []))).toMatchObject([{ outcome: "completed", summary: "All done." }]);
+    expect(seen.flatMap((s) => (s.what === "events" ? s.body.events : [])).map((e) => e.seq)).toEqual(what === "the finish" ? [] : [1]);
+  }, 10_000);
+});
+
+describe("runs side by side", () => {
+  it("never has two of one task at once", async () => {
+    const t = await setup();
+    const first = t.start([["say", "one"], ["sleep", 500], ["done"]]);
+    const second = t.start([["say", "two"], ["done"]]);
+    const other = t.start([["say", "three"], ["done"]], newJob({ taskId: "other12345" }));
+    expect([t.runs.isRunning("task123456"), t.runs.isRunning("none123456")]).toEqual([true, false]);
+    await other.done;
+    expect(first.finishes()).toEqual([]);
+    await second.begun();
+    expect(first.finishes().map((f) => f.alive)).toEqual([false]);
+    await Promise.all([first.done, second.done]);
+    expect(second.finishes().map((f) => f.body.outcome)).toEqual(["completed"]);
+    // It kept its lease while it waited.
+    expect(second.calls().length).toBeGreaterThan(3);
+    await vi.waitFor(() => expect(t.runs.isRunning("task123456")).toBe(false));
+  });
+
+  it("doesn't start while a process of an earlier one may be left, and says so", async () => {
+    const stuck = newJob();
+    let free = false;
+    const t = await setup({ times: { earlier: 300 }, deps: { stopScope: (name) => (name.includes(stuck.id) && !free ? Promise.reject(new Error("did not stop")) : stopScope(name)) } });
+    const first = t.start([["say", "one"], ["done"]], stuck);
+    await first.done;
+    expect(first.finishes().map((f) => f.body)).toMatchObject([{ outcome: "failed", code: "claude_error" }]);
+    expect(t.runs.isRunning("task123456")).toBe(true);
+    const second = t.start([["done"]]);
+    await second.done;
+    expect(second.finishes().map((f) => f.body)).toMatchObject([{ outcome: "failed", code: "start_failed", retryable: true }]);
+    expect(second.notes()).toEqual([]);
+    free = true;
+  });
+
+  it.each<[string, Step[]]>([
+    ["Claude's process ends", [["exit", 1]]],
+    ["the run is stopped", [["hang"]]],
+  ])("survives that %s while one of Tasky's tools works for it", async (_, end) => {
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    process.on("uncaughtException", unhandled);
+    cleanups.push(() => void process.off("unhandledRejection", unhandled).off("uncaughtException", unhandled));
+    let uploads = 0;
+    const t = await setup({ answer: async (_call, what) => {
+      if (what !== "files") return undefined;
+      uploads++;
+      await new Promise((done) => setTimeout(done, 1200));
+      return undefined;
+    } });
+    const r = t.start([["say", "Hm"], ["write", "outputs/a.md", "a"], ["ask", "save_output", { path: "outputs/a.md" }], ["sleep", 300], ...end]);
+    await vi.waitFor(() => expect(uploads).toBe(1), 10_000);
+    r.stop.abort();
+    await r.done;
+    const calls = r.seen().length;
+    await new Promise((done) => setTimeout(done, 1500));
+    expect([r.finishes().length, r.seen().length, r.seen().at(-1)!.what]).toEqual([1, calls, "finish"]);
+    expect(unhandled).not.toHaveBeenCalled();
+  });
+
+  it("is not harmed by another one's crash", async () => {
+    const bad = newJob({ taskId: "other12345" });
+    const t = await setup({ deps: { wasKilledForMemory: async () => false } });
+    const good = t.start([["say", "Hm"], ["sleep", 300], ["done"]]);
+    const crash = t.start([["say", "Hm"], ["exit", 7]], bad);
+    await Promise.all([good.done, crash.done]);
+    expect([good.finishes()[0].body.outcome, crash.finishes()[0].body.outcome]).toEqual(["completed", "failed"]);
+  });
+});

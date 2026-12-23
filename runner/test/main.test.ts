@@ -1,9 +1,11 @@
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { claimBody, type ClaimBody, type ClaimReply, type RunJob } from "../../lib/runner.ts";
-import { serve, stopOnSignals, type Execute } from "../src/main.ts";
+import { serve, stopOnSignals, type Execute, type Folders } from "../src/main.ts";
 import { BadToken, type Tasky } from "../src/tasky.ts";
 import { fakeTasky } from "./fake-tasky.ts";
 
@@ -21,20 +23,40 @@ function fake(answer: (body: ClaimBody) => ClaimReply = () => idle) {
   });
   return { tasky: { claim } as unknown as Tasky, claims, claim };
 }
-const start = (tasky: Tasky, execute: Execute | null, maxRuns = 2) => {
+const none: Folders = { list: () => [], remove: async () => {} };
+const start = (tasky: Tasky, execute: Execute, maxRuns = 2, folders = none) => {
   const stop = new AbortController();
   const lines: string[] = [];
-  const done = serve({ tasky, maxRuns, execute, stop: stop.signal, log: (line) => lines.push(line) });
+  const done = serve({ tasky, maxRuns, execute, folders, stop: stop.signal, log: (line) => lines.push(line) });
   return { stop, done, lines };
 };
 
 describe("serve", () => {
-  it("asks for no run while it cannot carry one out", async () => {
+  it("tells which tasks have a folder at the start and every hour, and removes the ones that may go", async () => {
     vi.useFakeTimers({ now: 0 });
-    const f = fake();
-    const s = start(f.tasky, null);
-    await vi.advanceTimersByTimeAsync(20_000);
-    expect(f.claims).toEqual([0, 10_000, 20_000].map((at) => ({ at, want: 0 })));
+    const told: [number, string[]][] = [];
+    const order: string[] = [];
+    let fails = true;
+    const f = fake((body) => {
+      if (fails) {
+        fails = false;
+        throw new BadToken();
+      }
+      if (!body.folders) return idle;
+      told.push([Date.now(), body.folders]);
+      return { ...idle, run: told.length === 1 ? job : null, remove: ["task123456"] };
+    });
+    const remove = vi.fn(async (ids: string[]) => {
+      order.push(`remove ${ids}`);
+      throw new Error("no such folder in /home/x");
+    });
+    const s = start(f.tasky, async () => void order.push("run"), 2, { list: () => ["task123456"], remove });
+    await vi.advanceTimersByTimeAsync(3_610_000);
+    // The first claim failed, so the second one tells it.
+    expect(told).toEqual([[2_000, ["task123456"]], [3_602_000, ["task123456"]]]);
+    // A run that has just come counts as running already.
+    expect(order).toEqual(["run", "remove task123456", "remove task123456"]);
+    expect(s.lines.join()).not.toContain("/home/x");
     s.stop.abort();
     await s.done;
     expect(vi.getTimerCount()).toBe(0);
@@ -82,7 +104,7 @@ describe("serve", () => {
       stop.abort();
       return { ...idle, run: job };
     });
-    await serve({ tasky: f.tasky, maxRuns: 1, stop: stop.signal, log: () => {}, execute: async (_, __, signal) => void got.push(signal.aborted) });
+    await serve({ tasky: f.tasky, maxRuns: 1, folders: none, stop: stop.signal, log: () => {}, execute: async (_, __, signal) => void got.push(signal.aborted) });
     expect(got).toEqual([true]);
   });
 
@@ -139,8 +161,13 @@ describe("stopOnSignals", () => {
 
 describe("the program", () => {
   const TOKEN = `tskr_${"b".repeat(43)}`;
+  // Never the home of whoever runs the tests: the runner reads its login there and deletes folders.
+  let home: string;
+  beforeEach(() => void (home = mkdtempSync(path.join(tmpdir(), "tasky-main-"))));
+  afterEach(() => rmSync(home, { recursive: true, force: true }));
+
   function program(env: Record<string, string>, args: string[] = []) {
-    const child = spawn(process.execPath, [...args, path.join(import.meta.dirname, "../src/main.ts")], { env: { PATH: process.env.PATH, XDG_RUNTIME_DIR: "/no/such/folder", RUNNER_ALLOW_NO_SCOPE: "1", ...env } });
+    const child = spawn(process.execPath, [...args, path.join(import.meta.dirname, "../src/main.ts")], { env: { PATH: process.env.PATH, HOME: home, XDG_RUNTIME_DIR: "/no/such/folder", RUNNER_ALLOW_NO_SCOPE: "1", ...env } });
     let output = "";
     child.stdout.on("data", (d) => (output += d));
     child.stderr.on("data", (d) => (output += d));
@@ -207,12 +234,34 @@ describe("the program", () => {
     const p = program({ TASKY_URL: t.url, RUNNER_TOKEN: TOKEN });
     try {
       await vi.waitFor(() => expect(t.calls.length).toBeGreaterThan(0), { timeout: 10_000 });
-      expect(claimBody.parse(JSON.parse(t.calls[0].body.toString())).want).toBe(0);
+      expect(claimBody.parse(JSON.parse(t.calls[0].body.toString())).want).toBe(2);
       const at = Date.now();
       p.child.kill("SIGTERM");
       expect(await p.exit).toBe(0);
       expect(Date.now() - at).toBeLessThan(5_000);
       expect(p.output()).not.toContain(TOKEN);
+    } finally {
+      p.child.kill("SIGKILL");
+      await t.close();
+    }
+  });
+
+  it("carries out a run, and removes a folder that may go", async () => {
+    mkdirSync(path.join(home, "projects/project123/tasks/oldtask123"), { recursive: true });
+    const claimed = { id: "run1234567", lease: "lease", attempt: 1, nextSeq: 1, projectId: "project123", taskId: "task123456", sessionId: null, config: { limits: { turns: 1, minutes: 1, usd: 1 } }, used: { turns: 1, seconds: 0, usd: 0 }, next: { kind: "start", text: "" } };
+    let given = false;
+    const t = await fakeTasky((call) => {
+      if (!call.url.endsWith("/claim")) return { json: { state: "failed", cancel: false } };
+      const run = given ? null : claimed;
+      given = true;
+      return { json: { ...idle, run, remove: run ? ["oldtask123"] : [] } };
+    });
+    const p = program({ TASKY_URL: t.url, RUNNER_TOKEN: TOKEN });
+    try {
+      await vi.waitFor(() => expect(t.calls.some((c) => c.url.endsWith("/runs/run1234567/finish"))).toBe(true), 10_000);
+      expect(JSON.parse(t.calls[0].body.toString()).folders).toEqual(["oldtask123"]);
+      expect(JSON.parse(t.calls.find((c) => c.url.endsWith("/finish"))!.body.toString())).toMatchObject({ outcome: "failed", code: "turn_limit" });
+      await vi.waitFor(() => expect(existsSync(path.join(home, "projects/project123/tasks/oldtask123"))).toBe(false));
     } finally {
       p.child.kill("SIGKILL");
       await t.close();

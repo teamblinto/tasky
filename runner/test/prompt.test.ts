@@ -4,7 +4,7 @@ import { firstMessage, inputName, instructions, nextMessage } from "../src/promp
 
 const job = (next: RunJob["next"] = { kind: "start", text: "" }, more: Partial<RunJob> = {}): RunJob => ({
   id: "r000000001", lease: "l", attempt: 1, nextSeq: 1, workspaceId: "w000000001", projectId: "p000000001", taskId: "t000000001", name: "Homepage copy · Plan",
-  sessionId: next.kind === "start" ? null : "0b8f0c0e-7d3a-4c55-9a51-2f6f5b1f0a11", remoteSessionId: null,
+  sessionId: next.kind === "start" ? null : "0b8f0c0e-7d3a-4c55-9a51-2f6f5b1f0a11", remoteSessionId: null, used: { turns: 0, seconds: 0, usd: 0 },
   config: { stage: { id: "s1", name: "Plan" }, projectInstruction: "Write in British English.", stageInstruction: "Make a plan.", model: "haiku", limits: { turns: 1, minutes: 1, usd: 1 }, approveAfter: false, network: "restricted", shell: false },
   next, ...more,
 });

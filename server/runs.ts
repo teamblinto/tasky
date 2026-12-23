@@ -262,6 +262,7 @@ async function takeRun(tx: Tx, now: Date): Promise<{ runId: string; workspaceId:
     sessionId: run.sessionId,
     remoteSessionId: run.remoteSessionId,
     config,
+    used: usedOf(run),
     next: await nextMessage(tx, run),
   };
   return { ...took, job };
@@ -524,6 +525,22 @@ function claudeUrl(url: string | undefined): string | null {
 
 /** The run's usage; the column starts as {}, and a retry's with `last` only. */
 const usageOf = (run: { usage: unknown }): RunUsage => ({ ...NO_USAGE, ...(run.usage as Partial<RunUsage>) });
+const NOTHING_SINCE = { turns: 0, seconds: 0, usd: 0 };
+
+/** The run's `usage` with what the runner reports, or nothing to save. */
+function countUsage(run: { usage: unknown }, { usage, used }: Pick<EventsBody, "usage" | "used">): { usage?: RunUsage } {
+  if (!usage && !used) return {};
+  const now = usage ? addUsage(usageOf(run), usage) : usageOf(run);
+  if (!used) return { usage: now };
+  const { turns, seconds, usd } = now.since ?? NOTHING_SINCE;
+  return { usage: { ...now, since: { turns: Math.max(turns, used.turns), seconds: Math.max(seconds, used.seconds), usd } } };
+}
+
+/** What a run may not use again (RunJob). */
+function usedOf(run: { usage: unknown }): RunJob["used"] {
+  const { total, since = NOTHING_SINCE } = usageOf(run);
+  return { ...since, usd: Math.max(0, total.usd - since.usd) };
+}
 
 /**
  * Saves what a run did since the last call, each event once, and renews its
@@ -542,7 +559,7 @@ export async function saveEvents(runId: string, lease: string, body: EventsBody)
       ...(body.sessionId ? { sessionId: body.sessionId } : {}),
       // What the runner leaves out stays: a session can still be read once it is off.
       ...(remote ? { remoteState: remote.state, remoteSessionId: remote.sessionId ?? run.remoteSessionId, remoteUrl: claudeUrl(remote.url) ?? run.remoteUrl } : {}),
-      ...(body.usage ? { usage: addUsage(usageOf(run), body.usage) } : {}),
+      ...countUsage(run, body),
     };
     if (Object.keys(set).length) await tx.update(r).set(set).where(eq(r.id, runId));
     const now = { ...run, ...set };
@@ -790,7 +807,7 @@ async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: 
   const now = new Date();
   const kept = {
     ...(body.sessionId ? { sessionId: body.sessionId } : {}),
-    ...(body.usage ? { usage: addUsage(usageOf(run), body.usage) } : {}),
+    ...countUsage(run, body),
   };
   if (run.state === "canceled") {
     await tx.update(r).set({ ...kept, leaseUntil: null }).where(eq(r.id, runId));
@@ -1020,8 +1037,10 @@ const runDecide = defineMutation({
         await advance(tx, emit, run, ctx.userId);
         return saved;
       }
+      // From here the run may use its limits once more: a person asked for the work.
+      const usage = usageOf(run);
       // Without its token the old runner can't touch the run again.
-      return save("queued", { attempt: 0, nextAt: now, leaseToken: null, leaseUntil: null, waitReason: null });
+      return save("queued", { usage: { ...usage, since: { ...NOTHING_SINCE, usd: usage.total.usd } }, attempt: 0, nextAt: now, leaseToken: null, leaseUntil: null, waitReason: null });
     }),
 });
 

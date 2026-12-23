@@ -14,7 +14,7 @@ import { createId, ID_PATTERN, isValidId } from "../../lib/ids.ts";
 import type { RunEvent, RunJob, TaskForRun } from "../../lib/runner.ts";
 import type { Redactor } from "./redact.ts";
 import { LeaseLost, RunCanceled, TaskyError, Unreachable, type Tasky } from "./tasky.ts";
-import { fetchInput, isOutput, missingInputs, readOutput, Refused } from "./workspace.ts";
+import { fetchInput, isOutput, limited, missingInputs, outputPath, readOutput, Refused } from "./workspace.ts";
 
 type Unnumbered<E> = E extends RunEvent ? Omit<E, "seq"> : never;
 /** Its texts hold no secret any more. The caller gives it its number. */
@@ -38,6 +38,7 @@ export type ToolContext = {
 const PART = 20_000;
 const PROGRESS_EVERY = 5_000;
 const MAX_LISTED = 50;
+const LISTED_TIME = 15 * 60_000;
 /** Tasky cuts a name after this (lib/files.ts). */
 const MAX_NAME = 200;
 const ZIP_FOLDER = "tasky-zip-";
@@ -54,11 +55,12 @@ export function taskyTools(ctx: ToolContext): {
   /**
    * After Claude's result: saves the files it lists there and hadn't saved, and
    * gives the ids of all the run's files, for the finish. A file that can't be
-   * saved is left out, and an event says why. Throws only when the run is
-   * stopped (`signal`), its lease is lost (`LeaseLost`: send nothing more) or
-   * it was cancelled (`RunCanceled`: send the finish `canceled`).
+   * saved is left out, and an event says why. So is what isn't saved after
+   * `time`, 15 minutes: nothing can be saved any more then. Throws only when
+   * the run is stopped (`signal`), its lease is lost (`LeaseLost`: send nothing
+   * more) or it was cancelled (`RunCanceled`: send the finish `canceled`).
    */
-  saveListed: (files: string[]) => Promise<string[]>;
+  saveListed: (files: string[], time?: number) => Promise<string[]>;
 } {
   const { job, dir, tasky, redactor, signal, log = () => {}, zipTime = 60_000 } = ctx;
   const emit = (event: ToolEvent) => {
@@ -103,6 +105,11 @@ export function taskyTools(ctx: ToolContext): {
   /** `name` as asked for, `stored` as in Tasky. */
   type Saved = { path: string; name: string; stored: string; hash: string; id: string };
   const saved: Saved[] = [];
+  /** Ends uploads: with the run, or when `saveListed` has no time left. */
+  const uploads = new AbortController();
+  const stopUploads = () => uploads.abort(signal?.reason);
+  if (signal?.aborted) stopUploads();
+  signal?.addEventListener("abort", stopUploads);
 
   async function store(given: string, wanted: string | undefined): Promise<Saved> {
     const { path: at, data } = await readOutput(dir, given);
@@ -117,7 +124,7 @@ export function taskyTools(ctx: ToolContext): {
     if (await redactor.isIn(data)) throw new Refused(SECRET);
 
     const id = createId();
-    const put = (as: string, bytes: Buffer) => tasky.putFile(job.id, job.lease, { id, name: as, data: new Uint8Array(bytes) }, signal);
+    const put = (as: string, bytes: Buffer) => tasky.putFile(job.id, job.lease, { id, name: as, data: new Uint8Array(bytes) }, uploads.signal);
     let stored = name;
     let pack = blockedName(name);
     if (!pack) {
@@ -130,7 +137,7 @@ export function taskyTools(ctx: ToolContext): {
     }
     if (pack) {
       stored = `${cut(name, MAX_NAME - 4)}.zip`;
-      await put(stored, await zipped(name, data, { time: zipTime, log, signal }));
+      await put(stored, await zipped(name, data, { time: zipTime, log, signal: uploads.signal }));
     }
     const now = { path: at, name, stored, hash, id };
     if (same) saved.splice(saved.indexOf(same), 1);
@@ -147,8 +154,10 @@ export function taskyTools(ctx: ToolContext): {
     const saving = last.then(async () => {
       signal?.throwIfAborted();
       try {
+        if (uploads.signal.aborted) throw new Unreachable();
         return await store(given, wanted);
-      } catch (error) {
+      } catch (cause) {
+        const error = !signal?.aborted && uploads.signal.aborted ? new Unreachable() : cause;
         if (!stopped(error)) notSaved(wanted ?? given, explain(error));
         throw error;
       }
@@ -212,31 +221,42 @@ export function taskyTools(ctx: ToolContext): {
 
   return {
     server,
-    async saveListed(files) {
-      const others = new Set<string>();
-      const all = [...new Set<string>(files)];
-      let unreachable = false;
-      for (const listed of all.slice(0, MAX_LISTED)) {
-        // A file in outputs/ comes before an id or a name in Tasky that reads the same.
-        if (!isOutput(dir, listed)) {
-          if (saved.some((s) => s.id === listed || s.stored === listed)) continue;
-          if (ID_PATTERN.test(listed)) {
-            // Saved before the run was interrupted. Tasky leaves out an id that isn't one of the run's files.
-            others.add(listed);
+    async saveListed(files, time = LISTED_TIME) {
+      const limit = limited(time, signal);
+      limit.signal.addEventListener("abort", stopUploads);
+      try {
+        // One may still run, though Claude is done.
+        await last;
+        signal?.throwIfAborted();
+        const others = new Set<string>();
+        const all = [...new Set<string>(files)];
+        let unreachable = false;
+        for (const listed of all.slice(0, MAX_LISTED)) {
+          // A file in outputs/ comes before an id or a name in Tasky that reads the same.
+          if (!isOutput(dir, listed)) {
+            if (saved.some((s) => s.id === listed || s.stored === listed)) continue;
+            if (ID_PATTERN.test(listed)) {
+              // Saved before the run was interrupted. Tasky leaves out an id that isn't one of the run's files.
+              others.add(listed);
+              continue;
+            }
+          }
+          const at = listed.includes("/") ? listed : `outputs/${listed}`;
+          if (unreachable) {
+            // One that is saved already may have changed since, and nobody can tell now. It counts as it is.
+            if (!saved.some((s) => s.path === outputPath(dir, at))) notSaved(listed, UNREACHABLE);
             continue;
           }
+          await save(at).catch((error: unknown) => {
+            if (stopped(error)) throw error;
+            unreachable = error instanceof Unreachable;
+          });
         }
-        if (unreachable) {
-          notSaved(listed, UNREACHABLE);
-          continue;
-        }
-        await save(listed.includes("/") ? listed : `outputs/${listed}`).catch((error: unknown) => {
-          if (stopped(error)) throw error;
-          unreachable = error instanceof Unreachable;
-        });
+        if (all.length > MAX_LISTED) notSaved(`${all.length - MAX_LISTED} more files`, "The result lists more than 50 files, the most Tasky takes from one run.");
+        return [...saved.map((s) => s.id), ...others];
+      } finally {
+        limit.end();
       }
-      if (all.length > MAX_LISTED) notSaved(`${all.length - MAX_LISTED} more files`, "The result lists more than 50 files, the most Tasky takes from one run.");
-      return [...saved.map((s) => s.id), ...others];
     },
   };
 }

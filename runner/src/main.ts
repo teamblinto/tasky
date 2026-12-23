@@ -1,10 +1,13 @@
 // The AI runner: `node src/main.ts`. It checks its settings, tells Tasky how it
-// is and claims runs while it has a place free.
+// is and claims runs while it has a place free (src/run.ts carries them out).
 import type { ClaimBody, RunJob } from "../../lib/runner.ts";
 import pkg from "../package.json" with { type: "json" };
 import { loadConfig, type Config } from "./config.ts";
-import { checkSystemd, withoutScope } from "./scope.ts";
+import { createRedactor } from "./redact.ts";
+import { createRuns } from "./run.ts";
+import { checkSystemd, RUNS_SLICE, stopLeftovers, withoutScope } from "./scope.ts";
 import { BadToken, createTasky, sleep, TaskyError, type Tasky } from "./tasky.ts";
+import { removeFolders, taskFolders } from "./workspace.ts";
 
 /**
  * Carries out a claimed run. When `stop` aborts (it may have already), it must
@@ -12,35 +15,42 @@ import { BadToken, createTasky, sleep, TaskyError, type Tasky } from "./tasky.ts
  */
 export type Execute = (job: RunJob, tasky: Tasky, stop: AbortSignal) => Promise<void>;
 
-/** Where a claimed run goes. Null while the runner can't carry one out: it then only reports its health. */
-const execute: Execute | null = null;
+/** The tasks that have a folder here, and the removal of the ones that Tasky says may go. */
+export type Folders = { list: () => string[]; remove: (ids: string[]) => Promise<unknown> };
 
 const BETWEEN_CLAIMS = 2_000;
 const BETWEEN_REPORTS = 10_000;
+const BETWEEN_FOLDERS = 3_600_000;
 /** The service must be down within 50 s of SIGTERM. */
 const HARD_STOP = 45_000;
 
-export async function serve(o: { tasky: Tasky; maxRuns: number; execute: Execute | null; stop: AbortSignal; log: (line: string) => void }): Promise<void> {
-  const { tasky, maxRuns, execute, stop, log } = o;
+export async function serve(o: { tasky: Tasky; maxRuns: number; execute: Execute; folders: Folders; stop: AbortSignal; log: (line: string) => void }): Promise<void> {
+  const { tasky, maxRuns, execute, folders, stop, log } = o;
   const running = new Set<Promise<void>>();
-  const places = () => (execute ? maxRuns - running.size : 0);
+  const places = () => maxRuns - running.size;
   // Only the name of an unknown error: its message may quote what Claude or a task said.
   const why = (error: unknown) => (error instanceof BadToken || error instanceof TaskyError ? error.message : ((error as Error)?.name ?? "Error"));
   let trouble = "";
+  let foldersAt = -Infinity;
 
   while (!stop.aborted) {
     const body: ClaimBody = { version: pkg.version, want: places(), login: { ok: true, endsAt: null }, usage: null };
+    const tellsFolders = performance.now() - foldersAt >= BETWEEN_FOLDERS;
     try {
-      const { run } = await tasky.claim(body, stop);
+      if (tellsFolders) body.folders = folders.list();
+      const { run, remove } = await tasky.claim(body, stop);
+      if (tellsFolders) foldersAt = performance.now();
       if (trouble) log("claim works again");
       trouble = "";
       // Also after a stop: the run is claimed, so it has to be paused.
-      if (run && execute) {
+      if (run) {
         const done: Promise<void> = execute(run, tasky, stop)
           .catch((error) => log(`run ${run.id} failed: ${why(error)}`))
           .finally(() => running.delete(done));
         running.add(done);
       }
+      // After that: the run that has just come may need its folder. Nothing waits for this.
+      if (remove.length) folders.remove(remove).catch((error) => log(`folders were not removed: ${why(error)}`));
     } catch (error) {
       if (!stop.aborted && why(error) !== trouble) log(`claim failed: ${(trouble = why(error))}`);
     }
@@ -75,6 +85,54 @@ function crashed(error: unknown): void {
   process.exit(1);
 }
 
+/**
+ * Runs until `stop`. `home` is where the folders are, `slice` where the runs'
+ * processes go: a trial beside a real runner needs its own, since every process
+ * in the slice is ended first.
+ */
+export async function start(config: Config, o: { stop: AbortSignal; log: (line: string) => void; home?: string; slice?: string }): Promise<void> {
+  const { stop, log, home, slice = RUNS_SLICE } = o;
+  try {
+    await stopLeftovers(slice);
+  } catch (error) {
+    // Two runs would share a folder.
+    log("What an earlier runner left could not be stopped, so this one doesn't start.");
+    throw error;
+  }
+
+  // One line when calls start to fail, not one a try.
+  let failing = "";
+  const tasky = createTasky({
+    url: config.url,
+    token: config.token,
+    onRetry: (call, why) => {
+      if (why !== failing) log(`${call}: ${(failing = why)}, trying again`);
+    },
+  });
+  const answered = <T>(reply: T): T => {
+    if (failing) log("Tasky answers again");
+    failing = "";
+    return reply;
+  };
+
+  const runs = createRuns({
+    redactor: createRedactor({ token: config.token, log }),
+    webDomains: config.webDomains,
+    limits: { memoryMax: config.runMemoryMax, slice },
+    home,
+    log,
+  });
+  log(`runner ${pkg.version} started, up to ${config.maxRuns} runs`);
+  await serve({
+    tasky: { ...tasky, claim: (body, signal) => tasky.claim(body, signal).then(answered) },
+    maxRuns: config.maxRuns,
+    execute: runs.execute,
+    folders: { list: () => taskFolders({ home, log }), remove: (ids) => removeFolders(ids, { home, isRunning: runs.isRunning, log }) },
+    stop,
+    log,
+  });
+}
+
 async function main(): Promise<void> {
   process.on("uncaughtException", crashed);
   process.on("unhandledRejection", crashed);
@@ -90,32 +148,7 @@ async function main(): Promise<void> {
 
   if (withoutScope()) console.warn("UNSAFE: no systemd user manager, and RUNNER_ALLOW_NO_SCOPE=1. Runs have no memory, CPU or process limit, and a stop can miss processes.");
 
-  const stop = stopOnSignals(process, process.exit, console.log);
-
-  // One line when calls start to fail, not one a try.
-  let failing = "";
-  const tasky = createTasky({
-    url: config.url,
-    token: config.token,
-    onRetry: (call, why) => {
-      if (why !== failing) console.log(`${call}: ${(failing = why)}, trying again`);
-    },
-  });
-
-  const answered = <T>(reply: T): T => {
-    if (failing) console.log("Tasky answers again");
-    failing = "";
-    return reply;
-  };
-
-  console.log(`runner ${pkg.version} started${execute ? `, up to ${config.maxRuns} runs` : ". It cannot carry out runs yet, so it claims none"}`);
-  await serve({
-    tasky: { ...tasky, claim: (body, signal) => tasky.claim(body, signal).then(answered) },
-    maxRuns: config.maxRuns,
-    execute,
-    stop,
-    log: (line) => console.log(line),
-  });
+  await start(config, { stop: stopOnSignals(process, process.exit, console.log), log: (line) => console.log(line) });
   process.exit(0);
 }
 
