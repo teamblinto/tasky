@@ -56,6 +56,7 @@ export function queryOptions(job: RunJob, dir: string, deps: ClaudeDeps): Option
     // Without `onFailure` a hook that throws lets the call through.
     hooks: { PreToolUse: [{ onFailure: "block", hooks: [async (input) => guard(input as PreToolUseHookInput, ctx)] }] },
     settings: {
+      // `verbatimPrompts` marks only what is sent from here. These alone keep an @path that someone types in the Claude app in the folder.
       permissions: { blockReadsOutsideWorkingDirectories: true, blockWritesOutsideWorkingDirectories: true, disableBypassPermissionsMode: "disable" },
       cleanupPeriodDays: 365,
     },

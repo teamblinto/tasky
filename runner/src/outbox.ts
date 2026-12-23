@@ -3,6 +3,7 @@
 // the lease. The finish comes after `close` (src/deliver.ts). Only the batch on
 // its way is in memory, so it doesn't matter how long Tasky is away.
 import type { UsedReport } from "../../lib/runner.ts";
+import type { Remote } from "./remote.ts";
 import { MAX_BYTES, MAX_EVENTS, type Claim } from "./spool.ts";
 import { BadToken, fitEvent, LeaseLost, TaskyError, type NewEvent, type Tasky } from "./tasky.ts";
 
@@ -37,6 +38,7 @@ export function createOutbox(o: {
   const over = new AbortController();
   let closing = false;
   let session: string | undefined;
+  let remote: Remote | undefined;
   let gatherUntil = 0;
   let nextCall = performance.now() + silence;
   let notBefore = 0;
@@ -65,7 +67,7 @@ export function createOutbox(o: {
   /** How long until the next call. */
   function due(): number {
     const now = performance.now();
-    if (session !== undefined) return 0;
+    if (session !== undefined || remote) return 0;
     if (!claim.state.accepted || !claim.waiting()) return nextCall - now;
     return Math.max(notBefore - now, closing || claim.waiting() >= MAX_EVENTS || claim.bytes() >= MAX_BYTES ? 0 : gatherUntil - now);
   }
@@ -74,12 +76,13 @@ export function createOutbox(o: {
     const accepted = claim.state.accepted;
     const events = accepted ? claim.batch() : [];
     const sessionId = session;
+    const link = remote;
     if (events.length) notBefore = performance.now() + pace;
     else if (accepted && claim.waiting()) notBefore = performance.now() + READ_AGAIN;
     let tokenUntil = 0;
     for (;;) {
       try {
-        const body = { events, sessionId, ...(accepted ? { used: o.used() } : {}) };
+        const body = { events, sessionId, remote: link, ...(accepted ? { used: o.used() } : {}) };
         const { cancel } = await tasky.sendEvents(claim.id, claim.lease, body, over.signal);
         // Whoever ended this may have closed the file.
         if (over.signal.aborted) return;
@@ -107,6 +110,7 @@ export function createOutbox(o: {
       }
     }
     if (session === sessionId) session = undefined;
+    if (remote === link) remote = undefined;
     if (events.length) claim.sent();
     // Those that came meanwhile have waited already.
     gatherUntil = performance.now() + gather;
@@ -114,7 +118,9 @@ export function createOutbox(o: {
   }
 
   const loop = (async () => {
-    while (!over.signal.aborted && !(closing && (!claim.state.accepted || !claim.waiting()))) {
+    // What the caller says right away goes with the first call.
+    await Promise.resolve();
+    while (!over.signal.aborted && !(closing && !remote && (!claim.state.accepted || !claim.waiting()))) {
       const wait = due();
       await (wait > 0 ? pause(wait) : send());
     }
@@ -133,6 +139,11 @@ export function createOutbox(o: {
     session(id: string): void {
       claim.session(id);
       session = id;
+      wake();
+    },
+    /** The connection to the Claude app, at once. A link that isn't sent yet stays when only the state changes. */
+    remote(now: Remote): void {
+      remote = { ...remote, ...now };
       wake();
     },
     /**

@@ -5,7 +5,6 @@ A program that carries out Tasky's AI runs with Claude, on a server of its own. 
 It claims runs and carries them out, but it is not ready for a real server yet. Don't start it against a live Tasky before it has these:
 
 - It always reports the login as fine and no usage, so Tasky neither warns before the login ends nor waits when the usage limit is near.
-- Runs can't be opened in the Claude app (Remote Control).
 - It has had no complete trial on a server.
 
 ## Requirements
@@ -50,6 +49,16 @@ Each run is a systemd scope of its own, `tasky-run-<run id>-<attempt>.scope` in 
 `src/result.ts` decides what an ending means. A run ends early when Claude reaches the stage's turns, dollars or minutes, sends nothing for 10 minutes while no tool runs, sends no first message within 5 minutes, or has no Tasky tools after 90 seconds. The limits hold for all attempts together, until a person answers or asks for changes. After a usage limit the run waits until it resets, or 15 minutes if nobody said when.
 
 On SIGTERM the runs are paused: Tasky starts them again with the same session. A result that has come already is still delivered, if saving its files takes no more than 20 seconds. What Tasky hasn't taken 5 seconds after a run has ended waits for the next start.
+
+## The Claude app
+
+Each run is a session in the Claude app (Remote Control, `src/remote.ts`), named after the task and the stage. Whoever has the login can read it there and write to Claude while it works. Members find the link in the task's Claude panel. A paused or answered run goes on in the same session of the app, and after the run it can still be read.
+
+A run never waits for this. If the app gives no connection within 30 seconds, or Claude Code reports that it is lost, Tasky shows that the run is not available there, and the runner tries again after 1, 5 and 15 minutes.
+
+What a person types there becomes an event of the run, without secrets. The rules of a run hold for it too: it can't change the task's status, approve anything or give Claude another tool. `verbatimPrompts` in `src/claude.ts` does not reach these messages, so an `@path` in one attaches that file. Only the two `block…OutsideWorkingDirectories` settings keep that within the task folder: never remove them.
+
+To turn it off, take out the call of `connectRemote` in `src/run.ts`. To leave out only what people type, take out the call of `person` in `src/reader.ts`.
 
 ## Restarts
 

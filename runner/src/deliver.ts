@@ -69,6 +69,8 @@ export async function deliver({ claim, outbox, tasky, stop, times, told, log }: 
   else stop.addEventListener("abort", stopping);
 
   try {
+    // Whoever ended the run, also a runner before this one. The link stays: the session can still be read.
+    outbox.remote({ state: "off" });
     await outbox.close();
     if (left) return leave();
     if (told() === "lost") {

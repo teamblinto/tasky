@@ -8,8 +8,8 @@ import type { NewEvent } from "./tasky.ts";
 
 export type Reader = ReturnType<typeof createReader>;
 
-/** `clean`: from `cleaner`. */
-export function createReader({ dir, clean, outbox }: { dir: string; clean: (text: string) => string; outbox: Pick<Outbox, "add" | "open" | "session"> }) {
+/** `clean`: from `cleaner`. `own`: the UUID of the message that Claude is given here. */
+export function createReader({ dir, clean, outbox, own }: { dir: string; clean: (text: string) => string; own: string | undefined; outbox: Pick<Outbox, "add" | "open" | "session"> }) {
   const state = {
     /** When the first and the last message came, by performance.now(). */
     began: undefined as number | undefined,
@@ -30,8 +30,10 @@ export function createReader({ dir, clean, outbox }: { dir: string; clean: (text
   /** Calls that make no event: `post_progress` makes one of its own. */
   const quiet = new Set<string>();
   let lastTurn = "";
+  /** The people's messages that are known: Claude Code repeats them, ours too. */
+  const heard = new Set<string | undefined>([own]);
 
-  const say = (kind: "message" | "thinking", raw: string) => {
+  const say = (kind: "message" | "thinking" | "human", raw: string) => {
     const text = clean(raw);
     if (text.trim()) outbox.add({ kind, payload: { text } } satisfies NewEvent);
   };
@@ -75,6 +77,16 @@ export function createReader({ dir, clean, outbox }: { dir: string; clean: (text
     }
   }
 
+  /** What a person typed in the Claude app. Claude Code writes messages of its own too, which aren't repeated or are marked. */
+  function person(message: Extract<SDKMessage, { type: "user" }>): void {
+    const { uuid, origin, isSynthetic, parent_tool_use_id } = message;
+    const typed = origin ? origin.kind === "human" : "isReplay" in message && message.isReplay;
+    if (!typed || !uuid || isSynthetic || parent_tool_use_id || heard.has(uuid)) return;
+    heard.add(uuid);
+    const { content } = message.message;
+    say("human", typeof content === "string" ? content : content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n"));
+  }
+
   function read(message: SDKMessage): void {
     state.last = performance.now();
     state.began ??= state.last;
@@ -82,6 +94,7 @@ export function createReader({ dir, clean, outbox }: { dir: string; clean: (text
       case "assistant":
         return assistant(message);
       case "user":
+        person(message);
         return toolAnswers(message);
       case "result":
         // A second one could only be the answer to an interrupt that came too late.

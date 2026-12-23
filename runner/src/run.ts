@@ -13,6 +13,7 @@ import { createOutbox } from "./outbox.ts";
 import { nextMessage } from "./prompt.ts";
 import { cleaner, createReader } from "./reader.ts";
 import type { Redactor } from "./redact.ts";
+import { bridgeState, connectRemote, type REMOTE_TIMES } from "./remote.ts";
 import { classify, fail, isSessionGone, stoppedOutcome, usageReport, type Ended, type Outcome, type Stopped } from "./result.ts";
 import { scopeName, stopScope, wasKilledForMemory } from "./scope.ts";
 import type { Claim, Spool } from "./spool.ts";
@@ -65,7 +66,7 @@ export type RunDeps = {
   /** Where projects/ is. */
   home?: string;
   /** The rest is for tests. */
-  times?: Partial<typeof TIMES> & { gather?: number; silence?: number; pace?: number };
+  times?: Partial<typeof TIMES> & { gather?: number; silence?: number; pace?: number; remote?: typeof REMOTE_TIMES };
   scope?: (job: RunJob) => string;
   launch?: typeof launchClaude;
   stopScope?: typeof stopScope;
@@ -263,7 +264,8 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
   /** Claude, once, until no process of it is left. */
   async function session(now: RunJob, dir: string, task: TaskForRun, seconds: number) {
     const tools = taskyTools({ job, dir, tasky, redactor, emit, signal: work.signal, log: line });
-    const reader = createReader({ dir, clean, outbox });
+    const message = nextMessage(now, task, missingInputs(dir, task.files));
+    const reader = createReader({ dir, clean, outbox, own: message.uuid });
     const { state } = reader;
     answered = false;
     let errors = "";
@@ -274,12 +276,13 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
     let closePrompt = () => {};
     const promptClosed = new Promise<void>((done) => (closePrompt = done));
     // Open until the result: at its end Claude Code ends, with whatever it is doing.
-    async function* prompt(message: SDKUserMessage): AsyncGenerator<SDKUserMessage> {
+    async function* prompt(): AsyncGenerator<SDKUserMessage> {
       yield message;
       await promptClosed;
     }
 
     let q: Query | undefined;
+    let remote: ReturnType<typeof connectRemote> | undefined;
     let cannotStart = false;
     let asking = false;
     const began = performance.now();
@@ -319,13 +322,25 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
         tasky: tools.server,
         webDomains: deps.webDomains,
       });
-      const claude = (q = query({ prompt: prompt(nextMessage(now, task, missingInputs(dir, task.files))), options }));
+      const claude = (q = query({ prompt: prompt(), options }));
       // Never rejects: `query` throws at the end of a session that failed or was interrupted.
       const reading = (async () => {
         try {
           // Each one at once, however slow Tasky is: the SDK would only keep them in memory.
           for await (const message of claude) {
+            const bridge = bridgeState(message);
+            if (bridge !== undefined) {
+              // No sign of life of Claude itself.
+              remote?.changed(bridge);
+              continue;
+            }
             reader.read(message);
+            if (state.initialised !== undefined) {
+              remote ??= connectRemote(claude, job, (now) => {
+                line(`${now.state} in the Claude app`);
+                outbox.remote(now);
+              }, times.remote);
+            }
             if (state.result) {
               // A session that is gone answers with an error. That is no end of the run: a stop still counts.
               answered = !(now.sessionId && isSessionGone(state));
@@ -351,6 +366,7 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
       line(`Claude could not be started (${nameOf(error)})`);
     } finally {
       clearInterval(timer);
+      remote?.stop();
       closePrompt();
       try {
         q?.close();
