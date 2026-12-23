@@ -3,12 +3,15 @@
 // one finish, or none if the run isn't ours any more. Tasky may start the next
 // stage in the same folder right after that finish. What an earlier runner
 // didn't get to send is sent by `recover`.
+import { statfsSync } from "node:fs";
 import { homedir } from "node:os";
+import path from "node:path";
 import { query, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import type { RunJob, TaskForRun, UsageReport, UsedReport } from "../../lib/runner.ts";
-import { queryOptions } from "./claude.ts";
+import { hasShell, queryOptions } from "./claude.ts";
 import { deliver } from "./deliver.ts";
-import { claudeEnv, launchClaude, type ScopeLimits } from "./launch.ts";
+import { createGate } from "./guard.ts";
+import { beginCommand, claudeEnv, clearNestedGit, launchClaude, type ScopeLimits } from "./launch.ts";
 import type { Meter } from "./limits.ts";
 import { createOutbox } from "./outbox.ts";
 import { nextMessage } from "./prompt.ts";
@@ -54,6 +57,10 @@ export const TIMES = {
   /** Without an answer to a run's calls for this long, its lease may be gone. */
   unheard: 30_000,
 };
+/** In bytes, where projects/ is. With less no command starts, and one that runs is ended with its run. */
+const DISK_FLOOR = 10 * 1024 ** 3;
+/** The same for how many files can still be made. An install of this repository makes some 50,000. */
+const FILES_FLOOR = 200_000;
 /** How many runs of an earlier runner are brought to their end at once: the most that `MAX_RUNS` allows. The lease of one that waits could run out. */
 const RECOVER_AT_ONCE = 10;
 
@@ -74,6 +81,8 @@ export type RunDeps = {
   times?: Partial<typeof TIMES> & { gather?: number; silence?: number; pace?: number; remote?: typeof REMOTE_TIMES };
   scope?: (job: RunJob) => string;
   launch?: typeof launchClaude;
+  beginCommand?: typeof beginCommand;
+  statfs?: (dir: string) => Record<"bavail" | "bsize" | "files" | "ffree", number>;
   stopScope?: typeof stopScope;
   wasKilledForMemory?: typeof wasKilledForMemory;
 };
@@ -272,6 +281,30 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
 
   /** Claude, once, until no process of it is left. */
   async function session(now: RunJob, dir: string, task: TaskForRun, seconds: number) {
+    // shortcut: no AGENTS.md yet, until the stages that prepare repo/ take it from `main`.
+    const repo = now.config.repo && { gitDir: path.join(dir, "../../../../git", `${job.taskId}.git`), agents: "" };
+    const diskFull = () => {
+      try {
+        const { bavail, bsize, files, ffree } = (deps.statfs ?? statfsSync)(dir);
+        // Some file systems have no such limit, and say 0.
+        return bavail * bsize < DISK_FLOOR || (files > 0 && ffree < FILES_FLOOR);
+      } catch {
+        return true;
+      }
+    };
+    /** At once: an interrupt would leave the command to go on. */
+    const cutOff = (reason: "disk_full" | "stuck_command") => {
+      halt(reason);
+      (deps.stopScope ?? stopScope)(scope).catch(() => {});
+    };
+    const begin = () => {
+      if (!diskFull()) return (deps.beginCommand ?? beginCommand)(scope, path.join(dir, "repo"));
+      cutOff("disk_full");
+      throw new Error("the disk is nearly full");
+    };
+    const gate = hasShell(now) ? createGate(begin, () => cutOff("stuck_command")) : undefined;
+    const shell = !!gate;
+
     const tools = taskyTools({ job, dir, tasky, redactor, emit, signal: work.signal, log: line });
     const message = nextMessage(now, task, missingInputs(dir, task.files));
     const reader = createReader({ dir, clean, outbox, own: message.uuid });
@@ -300,6 +333,7 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
     const check = () => {
       const time = performance.now();
       if (state.result) return;
+      if (gate?.busy() && !halted.signal.aborted && diskFull()) cutOff("disk_full");
       if (time - began >= seconds * 1000) halt("time_limit");
       else if (state.began === undefined) {
         if (time - began >= times.start) halt("no_start");
@@ -320,10 +354,10 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
 
     try {
       const options = queryOptions(now, dir, {
-        env: claudeEnv(process.env, dir),
+        env: claudeEnv(process.env, dir, repo && { ...repo, shell }),
         spawnClaudeCodeProcess: (o) => {
           try {
-            return (deps.launch ?? launchClaude)(o, scope, deps.limits, note);
+            return (deps.launch ?? launchClaude)(o, scope, deps.limits, note, repo && { dir, ...repo, shell });
           } catch (error) {
             cannotStart = true;
             throw error;
@@ -332,6 +366,8 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
         stderr: () => {},
         tasky: tools.server,
         webDomains: deps.webDomains,
+        repo,
+        gate,
       });
       const claude = (q = query({ prompt: prompt(), options }));
       // Never rejects: `query` throws at the end of a session that failed or was interrupted.
@@ -344,6 +380,10 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
               // No sign of life of Claude itself.
               remote?.changed(bridge);
               continue;
+            }
+            // No hook tells the end of a call that was interrupted.
+            if (gate && message.type === "user" && typeof message.message.content !== "string") {
+              for (const block of message.message.content) if (block.type === "tool_result") gate.release(block.tool_use_id);
             }
             const started = state.initialised !== undefined;
             reader.read(message);
@@ -394,12 +434,15 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
     worked += live.ms();
     live = { turns: () => 0, ms: () => 0 };
     const gone = await stopped();
+    // The last command had no next call. The runner's own git comes after this.
+    const cleared = !gone || !shell || (await clearNestedGit(path.join(dir, "repo")).then(() => true, () => false));
     // An older memory kill may still be on record if nothing was launched.
     const memory = gone && !cannotStart ? await ranOutOfMemory() : false;
     sessionId = state.sessionId ?? sessionId;
     usage = (state.result && usageReport(state.result)) ?? usage;
 
     const ended: Ended = {
+      repo: now.config.repo,
       result: state.result,
       stopped: why === "lost" ? "canceled" : why,
       memory,
@@ -410,11 +453,11 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
       errors,
       now: Date.now(),
     };
-    return { ended, tools, gone };
+    return { ended, tools, gone, cleared };
   }
 
   /** The result's files. Claude is done by now, and its scope is gone. */
-  async function withFiles(outcome: Extract<Outcome, { outcome: "completed" }>, tools: ReturnType<typeof taskyTools>): Promise<Outcome> {
+  async function withFiles(outcome: Extract<Outcome, { outcome: "completed" | "blocked" }>, tools: ReturnType<typeof taskyTools>): Promise<Outcome> {
     let timer: NodeJS.Timeout | undefined;
     const hurry = () => void (timer = setTimeout(() => work.abort(), times.saveInStop));
     if (stop.aborted) hurry();
@@ -483,8 +526,9 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
       const seconds = job.config.limits.minutes * 60 - used().seconds;
       if (seconds <= 0) return stoppedOutcome("time_limit");
       const now = { ...job, sessionId: resume, config: { ...job.config, limits: { ...job.config.limits, ...left } } };
-      const { ended, tools, gone } = await session(now, dir, task, seconds);
+      const { ended, tools, gone, cleared } = await session(now, dir, task, seconds);
       if (!gone) return why === "canceled" ? ending() : fail("claude_error", "Claude could not be stopped.");
+      if (!cleared) return why ? ending() : stoppedOutcome("stuck_command");
       if (resume && !why && isSessionGone(ended)) {
         line("its session is gone, so it starts a new one");
         continue;
@@ -492,6 +536,7 @@ async function executeRun(job: RunJob, claim: Claim, tasky: Tasky, stop: AbortSi
       const outcome = classify(ended);
       if (outcome.outcome === "failed" && outcome.code === "login") deps.meter?.refused();
       if (outcome.outcome === "completed") return withFiles(outcome, tools);
+      if (outcome.outcome === "blocked") return withFiles({ ...outcome, reason: clean(outcome.reason) }, tools);
       if (outcome.outcome === "needs_input") return { ...outcome, summary: clean(outcome.summary), questions: outcome.questions.map(clean).filter((question) => question.trim()) };
       if (outcome.outcome === "failed") return { ...outcome, message: clean(outcome.message).slice(0, 2_000) };
       return outcome;

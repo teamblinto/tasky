@@ -8,8 +8,8 @@ import path from "node:path";
 import type { SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createId } from "../../lib/ids.ts";
-import { launchClaude } from "../src/launch.ts";
-import { checkSystemd, scopeName, stopLeftovers, stopScope, wasKilledForMemory } from "../src/scope.ts";
+import { beginCommand, claudeEnv, clearNestedGit, launchClaude } from "../src/launch.ts";
+import { checkSystemd, launched, scopeName, stopLeftovers, stopScope, wasKilledForMemory } from "../src/scope.ts";
 
 const SLICE = `tasky-test-${createId()}.slice`;
 const LIMITS = { memoryMax: "200M", slice: SLICE };
@@ -148,6 +148,26 @@ async function environment() {
 }
 const expected = (runtime: string) => ({ ...LISTED, PATH: "/usr/bin:/bin", HOME: "/home/x", TMPDIR: path.join(dir, "tmp"), XDG_RUNTIME_DIR: runtime });
 
+describe("the environment in a repository", () => {
+  const from = { ...PLANTED, PATH: "/usr/bin", HOME: "/home/x", LANG: LISTED.LANG, TZ: LISTED.TZ, MCP_CONNECTION_NONBLOCKING: "0" };
+  const today = { ...LISTED, PATH: "/usr/bin", HOME: "/home/x", TMPDIR: "/t/tmp" };
+  const REPO = {
+    // Else Claude Code puts files of its own into repo/.
+    CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "0",
+    GIT_DIR: "/git/t.git", GIT_WORK_TREE: "/t/repo", GIT_OPTIONAL_LOCKS: "0",
+    npm_config_store_dir: "/t/tmp/store", npm_config_package_import_method: "copy", npm_config_userconfig: "/dev/null", XDG_CACHE_HOME: "/t/tmp/cache",
+  };
+
+  it("is as ever without one", () => expect(claudeEnv(from, "/t")).toEqual(today));
+  it("holds only these in one, whatever the runner's own says", () => {
+    const own = { ...from, GIT_DIR: "/x", GIT_WORK_TREE: "/x", npm_config_userconfig: "/x", XDG_CACHE_HOME: "/x" };
+    expect(claudeEnv(own, "/t", { gitDir: "/git/t.git", shell: false })).toEqual({ ...today, ...REPO });
+  });
+  it("and these for a shell", () => {
+    expect(claudeEnv(from, "/t", { gitDir: "/git/t.git", shell: true })).toEqual({ ...today, ...REPO, TMPDIR: "/t/run", CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", CLAUDE_BASH_MAINTAIN_PROJECT_WORKING_DIR: "1" });
+  });
+});
+
 describe("without systemd", () => {
   beforeEach(withoutSystemd);
 
@@ -201,6 +221,20 @@ describe("without systemd, when that is allowed", () => {
       setTimeout(() => console.log("goes on"), 200);`;
     const run = spawnSync("/bin/sh", ["-c", 'ulimit -n 200; exec "$@"', "sh", process.execPath, "--input-type=module", "-e", code], { encoding: "utf8", timeout: 10_000 });
     expect(run.stdout).toBe("ready\nTHROWN Claude could not be started: probably too many open files\ngoes on\n");
+  });
+
+  it("starts no shell, whose commands it could not end", () => {
+    expect(() => launchClaude({ command: "true", args: [], cwd: dir, env: {}, signal: new AbortController().signal }, newName(), LIMITS, undefined, { dir, gitDir: dir, shell: true })).toThrow("scope");
+  });
+
+  it("starts in repo/ with the task's folder for its temporary files", async () => {
+    mkdirSync(path.join(dir, "repo"));
+    const child = launchClaude({ command: "sh", args: ["-c", "pwd; echo $TMPDIR; echo $GIT_DIR"], cwd: path.join(dir, "repo"), env: { PATH: process.env.PATH }, signal: new AbortController().signal }, newName(), LIMITS, undefined, { dir, gitDir: "/git/t.git", shell: false });
+    let out = "";
+    child.stdout.on("data", (d) => (out += d));
+    await new Promise((done) => (child as unknown as ChildProcess).on("close", done));
+    expect(out).toBe(`${dir}/repo\n${dir}/tmp\n/git/t.git\n`);
+    expect(existsSync(path.join(dir, "repo/tmp"))).toBe(false);
   });
 
   it("passes the listed variables and nothing else", async () => {
@@ -356,7 +390,7 @@ describe.runIf(works)("in a systemd scope", () => {
     expect(readFileSync(`/proc/${pid}/cgroup`, "utf8")).toContain(`/${SLICE}/${name}.scope`);
     const shown = systemctl("show", `${name}.scope`, "--property=MemoryMax,MemorySwapMax,TasksMax,CPUQuotaPerSecUSec,OOMPolicy,TimeoutStopUSec,Delegate,Description");
     expect(Object.fromEntries(shown.split("\n").map((l) => l.split("=")))).toEqual({
-      MemoryMax: String(200 << 20), MemorySwapMax: "0", TasksMax: "256", CPUQuotaPerSecUSec: "2s", OOMPolicy: "stop", TimeoutStopUSec: "10s", Delegate: "yes",
+      MemoryMax: String(200 << 20), MemorySwapMax: "0", TasksMax: "512", CPUQuotaPerSecUSec: "2s", OOMPolicy: "stop", TimeoutStopUSec: "10s", Delegate: "yes",
       // Not the command line, which systemd would write to its log.
       Description: name,
     });
@@ -373,6 +407,132 @@ describe.runIf(works)("in a systemd scope", () => {
     const p = launch(process.execPath, ["-e", "console.log(JSON.stringify(process.argv.slice(1))); process.exit(7)", "--", ...args]);
     expect(await p.exit).toBe(7);
     expect(JSON.parse(p.out())).toEqual(args);
+  });
+
+  describe("a command", () => {
+    const repo = () => path.join(dir, "repo");
+    /** Stands for Claude: starts what is asked for on its stdin, each in a session of its own. */
+    const claude = async (name: string) => {
+      mkdirSync(repo(), { recursive: true });
+      const p = sh('sleep 60 & echo $!; echo $$; while read -r line; do setsid sh -c "$line" & done; wait', { name });
+      const own = await pids(p.out, 2);
+      return { ...p, own, start: async (line: string) => {
+        const n = p.out().split("\n").length;
+        p.child.stdin.write(`${line}\n`);
+        return (await pids(p.out, n))[n - 1];
+      } };
+    };
+    const DEAF = "trap '' TERM INT HUP; echo $$; while :; do sleep 0.1; done";
+
+    it("is ended with everything it left, and Claude's own processes are not", async () => {
+      const name = newName();
+      const c = await claude(name);
+      const end = beginCommand(name, repo());
+      const first = await c.start(DEAF);
+      const second = await c.start(DEAF);
+      expect([first, second].map(alive)).toEqual([true, true]);
+      await end();
+      expect([first, second].filter(alive)).toEqual([]);
+      expect(c.own.every(alive)).toBe(true);
+      // Also a next one, and one that left nothing.
+      const next = beginCommand(name, repo());
+      const third = await c.start(DEAF);
+      await next();
+      expect(alive(third)).toBe(false);
+      await beginCommand(name, repo())();
+      expect(c.own.every(alive)).toBe(true);
+      await stopScope(name);
+    }, 20_000);
+
+    it("is ended while it starts others", async () => {
+      const name = newName();
+      const c = await claude(name);
+      const end = beginCommand(name, repo());
+      const file = path.join(dir, "forks");
+      await c.start(`echo $$; trap '' TERM; while :; do setsid sh -c 'echo $$ >> ${file}; sleep 60' & sleep 0.005; done`);
+      await vi.waitFor(() => expect(readFileSync(file, "utf8").split("\n").length).toBeGreaterThan(10), 5_000);
+      await end();
+      const started = () => readFileSync(file, "utf8").split("\n").filter(Boolean).map(Number);
+      const last = started();
+      expect(last.filter(alive)).toEqual([]);
+      await new Promise((done) => setTimeout(done, 100));
+      expect(started()).toEqual(last);
+      expect(c.own.every(alive)).toBe(true);
+      await stopScope(name);
+    }, 20_000);
+
+    const sandboxes = spawnSync("bwrap", ["--ro-bind", "/", "/", "--unshare-all", "true"]).status === 0;
+    if (!sandboxes) console.log("Skipped: a process in another PID namespace (no working bwrap here).");
+    it.runIf(sandboxes)("is ended by its namespace too, however old it is", async () => {
+      const name = newName();
+      const c = await claude(name);
+      const old = await c.start("echo $$; exec bwrap --bind / / --dev /dev --proc /proc --unshare-all sh -c 'trap \"\" TERM INT; while :; do sleep 0.1; done'");
+      const inside = () => execFileSync("sh", ["-c", `pgrep -P ${old} || true`], { encoding: "utf8" }).trim();
+      await vi.waitFor(() => expect(inside()).not.toBe(""), 5_000);
+      const child = Number(inside().split("\n")[0]);
+      await beginCommand(name, repo())();
+      expect(alive(child)).toBe(false);
+      expect(c.own.every(alive)).toBe(true);
+      await stopScope(name);
+    }, 20_000);
+
+    it("leaves no .git below the top of repo/, also in a folder it closed", async () => {
+      const name = newName();
+      await claude(name);
+      const end = beginCommand(name, repo());
+      for (const folder of ["sub/.git/hooks", "shut/deep/.git", "keep"]) mkdirSync(path.join(repo(), folder), { recursive: true });
+      mkdirSync(path.join(dir, "elsewhere/.git"), { recursive: true });
+      writeFileSync(path.join(repo(), ".git"), "gitdir: /x\n");
+      writeFileSync(path.join(repo(), "keep/.git"), "gitdir: /evil\n");
+      writeFileSync(path.join(repo(), "keep/a.ts"), "a");
+      symlinkSync(path.join(dir, "elsewhere"), path.join(repo(), "way"));
+      chmodSync(path.join(repo(), "shut/deep"), 0o000);
+      chmodSync(path.join(repo(), "shut"), 0o000);
+      await end();
+      for (const gone of ["sub/.git", "shut/deep/.git", "keep/.git"]) expect([gone, existsSync(path.join(repo(), gone))]).toEqual([gone, false]);
+      for (const kept of [".git", "sub", "keep/a.ts", "way/.git"]) expect([kept, existsSync(path.join(repo(), kept))]).toEqual([kept, true]);
+      await stopScope(name);
+    });
+
+    it("doesn't clear for longer than it may", async () => {
+      for (let n = 0; n < 200; n++) mkdirSync(path.join(repo(), String(n), "a"), { recursive: true, mode: 0o700 });
+      for (let n = 0; n < 200; n++) chmodSync(path.join(repo(), String(n)), 0);
+      const at = performance.now();
+      await expect(clearNestedGit(repo(), 20)).rejects.toThrow();
+      expect(performance.now() - at).toBeLessThan(1_000);
+      await clearNestedGit(repo());
+    });
+
+    it("says so when it doesn't end in time, and when the scope can't be seen", async () => {
+      const name = newName();
+      const c = await claude(name);
+      const end = beginCommand(name, repo(), 300);
+      const pid = await c.start(DEAF);
+      const kill = process.kill.bind(process);
+      const spy = vi.spyOn(process, "kill").mockImplementation((p, s) => (p === pid ? true : kill(p, s)));
+      await expect(end()).rejects.toThrow("did not end");
+      spy.mockRestore();
+      await stopScope(name);
+      expect(() => beginCommand(name, repo())).toThrow();
+      expect(() => beginCommand(newName(), repo())).toThrow();
+    }, 20_000);
+
+    it("kills nothing once the scope is gone, or for a process outside of it", async () => {
+      const name = newName();
+      await claude(name);
+      const end = beginCommand(name, repo());
+      await stopScope(name);
+      const outside = spawn("sleep", ["60"]);
+      const other = newName();
+      launched.set(other, outside);
+      const kill = vi.spyOn(process, "kill");
+      await expect(end()).rejects.toThrow();
+      expect(() => beginCommand(other, repo())).toThrow("can't be looked at");
+      expect(kill).not.toHaveBeenCalled();
+      kill.mockRestore();
+      launched.delete(other);
+      outside.kill();
+    }, 20_000);
   });
 
   it("stopScope ends processes that ignore SIGTERM or left the group", async () => {

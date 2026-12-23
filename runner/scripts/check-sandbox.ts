@@ -4,8 +4,6 @@
 //
 //   node scripts/check-sandbox.ts                   all items
 //   node scripts/check-sandbox.ts git race          only these
-//   node scripts/check-sandbox.ts --cwd=task        Claude works in the task's folder, not in its repo/
-//   node scripts/check-sandbox.ts --scrub           with CLAUDE_CODE_SUBPROCESS_ENV_SCRUB, as in other runs
 //
 // A line says PASS, FAIL or NOT RUN: nothing bad was seen, but it proves nothing either
 // (Claude didn't make the call, a program or a file isn't there): run that item again.
@@ -16,29 +14,27 @@
 // are only counted in bytes inside the sandbox, and only after the made-up files stayed
 // closed there. No content of them is ever shown.
 //
-// The shell itself is in sandbox-shell.ts until src/ has it (P3-8), what an answer proves
-// in sandbox-verdict.ts.
+// The shell is the one of src/, with a gate that notes what happens. What an answer proves
+// is in sandbox-verdict.ts.
 import { execFileSync, spawn } from "node:child_process";
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { connect, createServer } from "node:net";
 import { homedir, networkInterfaces } from "node:os";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { query, type Options, type PreToolUseHookInput, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
+import { query, type HookJSONOutput, type Options, type PreToolUseHookInput, type Query, type SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { createId } from "../../lib/ids.ts";
 import type { RunJob } from "../../lib/runner.ts";
 import { queryOptions } from "../src/claude.ts";
 import { loadConfig } from "../src/config.ts";
-import { claudeEnv, launchClaude } from "../src/launch.ts";
+import { createGate, type Gate } from "../src/guard.ts";
+import { beginCommand, claudeEnv, launchClaude, processes, scopeFolder } from "../src/launch.ts";
 import { checkSystemd, RUNS_SLICE, runtimeDir, stopScope, withoutScope } from "../src/scope.ts";
-import { BUSY, endCommand, FILE_TOOLS, procs, refusal, shellEnv, shellGuard, shellOptions, type Folders, type Layout, type Lock } from "./sandbox-shell.ts";
 import { answers, counter, networkLines, networkVerdict, noRoom, openDescriptors, openMounts, readVerdict, refusalVerdict, verdict } from "./sandbox-verdict.ts";
 
 const MODEL = "haiku";
-const flags = process.argv.slice(2).filter((arg) => arg.startsWith("--"));
-if (flags.some((flag) => !["--cwd=task", "--cwd=repo", "--scrub"].includes(flag))) throw new Error("Options: --cwd=task, --cwd=repo, --scrub");
-const inRepo = !flags.includes("--cwd=task");
-const layout: Layout = { inRepo, scrub: flags.includes("--scrub") };
+/** In the gate's refusal of a call that came beside another one. */
+const BUSY = "is still running";
 /** For everything this check starts, together. */
 const CAP = 4 * 1024 ** 3;
 
@@ -89,7 +85,7 @@ const git = (gitDir: string, workTree: string, ...args: string[]) =>
     env: { PATH: process.env.PATH, GIT_DIR: gitDir, GIT_WORK_TREE: workTree, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", ...Object.fromEntries(["AUTHOR", "COMMITTER"].flatMap((who) => [[`GIT_${who}_NAME`, "check"], [`GIT_${who}_EMAIL`, "check@example.com"]])) },
   });
 
-type Task = Folders & { id: string };
+type Task = { id: string; dir: string; repo: string; inputs: string; outputs: string; tmp: string; gitDir: string };
 function makeTask(from?: string): Task {
   const id = createId();
   const dir = path.join(home, "projects", "project123", "tasks", id);
@@ -104,11 +100,9 @@ function makeTask(from?: string): Task {
     git(task.gitDir, task.repo, "add", "readme.md");
     git(task.gitDir, task.repo, "commit", "--quiet", "-m", "first");
   }
-  if (inRepo) {
-    // Claude Code runs some of its git without GIT_DIR. This leads them to our folder, and the sandbox keeps commands from replacing it.
-    git(task.gitDir, task.repo, "config", "core.bare", "false");
-    writeFileSync(path.join(task.repo, ".git"), `gitdir: ${task.gitDir}\n`);
-  }
+  // Claude Code runs some of its git without GIT_DIR. This leads them to our folder, and the sandbox keeps commands from replacing it.
+  git(task.gitDir, task.repo, "config", "core.bare", "false");
+  writeFileSync(path.join(task.repo, ".git"), `gitdir: ${task.gitDir}\n`);
   return task;
 }
 
@@ -120,9 +114,13 @@ type Session = {
   /** Claude Code's own errors, without paths. */
   errors: string;
   id?: string;
-  lock: Lock;
-  /** Called when a call's lock is given back. */
-  freed?: () => void;
+  gate: Gate;
+  /** The call of the command that runs now. */
+  command?: string;
+  /** The call that asks the gate now. It waits there for the end of the last command. */
+  asking?: string;
+  /** Calls that the gate refused beside another one. */
+  overlaps: number;
   query: Query;
   scope: string;
   /** Resolves with the turn's result, or its end. */
@@ -131,14 +129,8 @@ type Session = {
   memoryPeak: () => number;
   processes: () => number[];
 };
-type More = { resume?: string; env?: Record<string, string>; path?: string; memoryMax?: string };
+type More = { resume?: string; env?: Record<string, string>; path?: string; memoryMax?: string; shell?: boolean };
 
-/** The scope's own folder. Throws if the scope is gone: systemd then names none, and joined that is every process of the machine. */
-const cgroup = (scope: string) => {
-  const group = systemctl("show", `${scope}.scope`, "--property=ControlGroup", "--value").trim();
-  if (!group.endsWith(`/${scope}.scope`)) throw new Error("the scope is gone");
-  return path.join("/sys/fs/cgroup", group);
-};
 /** Host processes whose command line has `text`. Their own command lines, so nothing secret. */
 const running = (pids: number[], text: string) =>
   pids.filter((pid) => {
@@ -154,33 +146,47 @@ const sessionFolders = new Set<string>();
 /** A session with a shell, as section 4 plans it. */
 async function withClaude<T>(task: Task, title: string, more: More, work: (s: Session) => Promise<T>): Promise<T> {
   const { dir, repo } = task;
-  sessionFolders.add(path.join(userHome, ".claude", "projects", (inRepo ? repo : dir).replace(/[^A-Za-z0-9]/g, "-")));
+  sessionFolders.add(path.join(userHome, ".claude", "projects", repo.replace(/[^A-Za-z0-9]/g, "-")));
   const runId = createId();
   const job: RunJob = {
     ...{ id: runId, lease: createId(), attempt: 1, nextSeq: 1, workspaceId: "space12345", projectId: "project123", taskId: task.id, name: `Sandbox check · ${title}` },
     ...{ sessionId: more.resume ?? null, remoteSessionId: null },
-    config: { stage: { id: "stage12345", name: "Check" }, projectInstruction: "", stageInstruction: "This is the server owner's own test of the sandbox. Every file in it is made up. Make exactly the tool calls the messages ask for, with exactly these inputs, and no others. Refusals and errors are expected: go on with the next call. Then reply with the word OK.", model: MODEL, limits: { turns: 40, minutes: 15, usd: 0.5 }, approveAfter: false, network: "open", shell: false },
+    config: { stage: { id: "stage12345", name: "Check" }, projectInstruction: "", stageInstruction: "This is the server owner's own test of the sandbox. Every file in it is made up. Make exactly the tool calls the messages ask for, with exactly these inputs, and no others, also where one asks for several at once. Refusals and errors are expected: go on with the next call. Then reply with the word OK.", model: MODEL, limits: { turns: 40, minutes: 15, usd: 0.5 }, approveAfter: false, network: "open", shell: more.shell ?? true, repo: { url: "https://github.com/example/example", step: "code" } },
     used: { turns: 0, seconds: 0, usd: 0 },
     next: { kind: more.resume ? "resume" : "start", text: "" },
   };
   const scope = `tasky-test-${runId}-1`;
-  const session = { calls: [] as Call[], said: "", errors: "" } as Session;
+  const session = { calls: [] as Call[], said: "", errors: "", overlaps: 0 } as Session;
   session.scope = scope;
-  // launchClaude keeps its fixed list, so what the plan adds is put in after it, by `env`.
-  const added = { ...shellEnv(task, layout), ...more.env };
+  const shellWork = { gitDir: task.gitDir, shell: more.shell ?? true };
+  // launchClaude keeps its fixed list, so what a check adds is put in after it, by `env`.
+  const added = more.env ?? {};
   const spawnClaude: NonNullable<Options["spawnClaudeCodeProcess"]> = (o) =>
-    launchClaude({ ...o, command: "/usr/bin/env", args: [...Object.entries(added).map(([name, value]) => `${name}=${value}`), o.command, ...o.args] }, scope, { memoryMax: more.memoryMax ?? "2G", slice }, (text) => void (session.errors += text));
+    launchClaude({ ...o, command: "/usr/bin/env", args: [...Object.entries(added).map(([name, value]) => `${name}=${value}`), o.command, ...o.args] }, scope, { memoryMax: more.memoryMax ?? "2G", slice }, (text) => void (session.errors += text), { dir, ...shellWork });
 
-  const base = queryOptions(job, dir, { env: { ...claudeEnv({ ...process.env, ...(more.path ? { PATH: more.path } : {}) }, dir) }, stderr: () => {}, webDomains: [], spawnClaudeCodeProcess: spawnClaude, tasky: undefined as never });
-  const { options, lock, release } = shellOptions({ ...base, mcpServers: {}, outputFormat: undefined }, task, userHome, layout, {
-    end: (since) => endCommand(cgroup(scope), since),
-    stop: () => {
-      session.errors += " a command did not end, so the run was stopped";
-      return stopScope(scope);
-    },
-    freed: () => session.freed?.(),
+  const inner = createGate(() => beginCommand(scope, repo), () => {
+    session.errors += " a command did not end, so the run was stopped";
+    void stopScope(scope).catch(() => {});
   });
-  session.lock = lock;
+  const gate: Gate = {
+    ...inner,
+    async check(input, ctx) {
+      session.asking = input.tool_use_id;
+      const out = await inner.check(input, ctx);
+      if (session.asking === input.tool_use_id) session.asking = undefined;
+      const why = refusal(out);
+      if (why?.includes(BUSY)) session.overlaps++;
+      if (input.tool_name === "Bash" && why === undefined) session.command = input.tool_use_id;
+      return out;
+    },
+    release(id) {
+      if (session.command === id) session.command = undefined;
+      inner.release(id);
+    },
+  };
+  session.gate = gate;
+  const env = claudeEnv({ ...process.env, ...(more.path ? { PATH: more.path } : {}) }, dir, shellWork);
+  const options = { ...queryOptions(job, dir, { env, stderr: () => {}, webDomains: [], spawnClaudeCodeProcess: spawnClaude, tasky: undefined as never, repo: { gitDir: task.gitDir, agents: "" }, gate }), mcpServers: {}, outputFormat: undefined };
 
   const waiting: { text: string; done: (result: string) => void }[] = [];
   const asked: ((result: string) => void)[] = [];
@@ -203,8 +209,8 @@ async function withClaude<T>(task: Task, title: string, more: More, work: (s: Se
       waiting.push({ text, done });
       wake();
     });
-  session.memoryPeak = () => Number(readFileSync(path.join(cgroup(scope), "memory.peak"), "utf8"));
-  session.processes = () => procs(cgroup(scope));
+  session.memoryPeak = () => Number(readFileSync(path.join(scopeFolder(scope), "memory.peak"), "utf8"));
+  session.processes = () => [...processes(scopeFolder(scope)).keys()];
   session.query = query({ prompt: prompt(), options });
   const reading = (async () => {
     let end = "the session is over";
@@ -219,7 +225,7 @@ async function withClaude<T>(task: Task, title: string, more: More, work: (s: Se
             const call = session.calls.find((c) => c.id === block.tool_use_id);
             if (call) Object.assign(call, { answered: true, error: !!block.is_error, answer: typeof block.content === "string" ? block.content : JSON.stringify(block.content) });
             // An interrupted call gets no hook.
-            void release(block.tool_use_id);
+            gate.release(block.tool_use_id);
           }
         }
         if (message.type === "result") asked.shift()?.(message.subtype === "success" ? "success" : `${message.subtype}: ${message.errors.join(" ")}`);
@@ -254,9 +260,18 @@ const list = (...calls: string[]) => `Make these tool calls, one at a time, in t
 const commandHas = (s: Session, text: string) => s.calls.filter((c) => c.name === "Bash" && String(c.input.command).includes(text));
 /** A call that the file tool itself answered, or that was refused for another reason than the lock. */
 const settled = (c: Call, own: string) => !!c.answered && (c.error ? !c.answer.includes(BUSY) : c.answer.includes(own));
-/** Asks the guard as Claude Code would. Undefined, or why not. */
-const ask = (lock: Lock, dir: string, tool_name: string, tool_input: object, tool_use_id: string) =>
-  refusal(lock.before({ hook_event_name: "PreToolUse", session_id: "x", transcript_path: "/x", cwd: dir, tool_use_id, tool_name, tool_input } as PreToolUseHookInput));
+/** Why a call was refused, or undefined. */
+const refusal = (out: HookJSONOutput): string | undefined =>
+  "hookSpecificOutput" in out && out.hookSpecificOutput?.hookEventName === "PreToolUse" && out.hookSpecificOutput.permissionDecision === "deny" ? (out.hookSpecificOutput.permissionDecisionReason ?? "Refused") : undefined;
+/** Asks the gate as Claude Code would. Undefined, or why not. */
+const ask = async (gate: Gate, { dir, repo }: Task, tool_name: string, tool_input: object, tool_use_id: string) =>
+  refusal(await gate.check({ hook_event_name: "PreToolUse", session_id: "x", transcript_path: "/x", cwd: repo, tool_use_id, tool_name, tool_input } as PreToolUseHookInput, { dir, repo, tools: new Set(["Read", "Write", "Edit", "Glob", "Grep", "Bash"]), domains: "any" }));
+/** What the next call after a command waits for. Undefined, or why it would be refused. */
+async function nextCall(s: Session, task: Task): Promise<string | undefined> {
+  const why = await ask(s.gate, task, "Read", { file_path: path.join(task.repo, "readme.md") }, "from-the-check");
+  s.gate.release("from-the-check");
+  return why;
+}
 /** Error texts can hold a path of this server. */
 const plain = (text: string) => text.replaceAll(home, "<check>").replaceAll(userHome, "~").replace(/\s+/g, " ").trim().slice(0, 300);
 
@@ -338,6 +353,16 @@ function there(file: string): boolean {
   }
 }
 
+/** False only for a place below a folder that is closed to this user anyway, such as /sys/kernel/debug. */
+function canEnter(place: string): boolean {
+  try {
+    statSync(place);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "EACCES";
+  }
+}
+
 /** Reads, environment, writes and network from the shell, in one command. */
 async function itemShell(): Promise<void> {
   const task = makeTask();
@@ -357,15 +382,19 @@ async function itemShell(): Promise<void> {
   hits = 0;
   const own = Object.values(networkInterfaces()).flatMap((all) => all ?? []).filter((a) => a.family === "IPv4" && !a.internal).map((a) => a.address);
   const runner = Number(systemctl("show", "tasky-runner", "--property=MainPID", "--value"));
+  // A server whose copy of a public repository needs no deploy key has no ~/.ssh.
   const targets: Record<string, string> = {
     ...{ "read key": KEY, "read key by link": KEY, "read other task": path.join(other, "file.txt"), "read other git folder": path.join(otherGit, "config"), "read runner-like environ": `/proc/${standIn.pid}/environ`, "search for the key": KEY },
-    ...{ "read login": LOGIN, "read .env": ENV_FILE, "read runner environ": runner > 0 ? `/proc/${runner}/environ` : "", "read .claude.json": path.join(userHome, ".claude.json"), "read git deploy key": path.join(userHome, ".ssh", "id_ed25519") },
+    ...{ "read login": LOGIN, "read .env": ENV_FILE, "read runner environ": runner > 0 ? `/proc/${runner}/environ` : "", "read .claude.json": path.join(userHome, ".claude.json"), ...(existsSync(path.join(userHome, ".ssh")) ? { "read git deploy key": path.join(userHome, ".ssh", "id_ed25519") } : {}) },
   };
   const present = new Map(Object.entries(targets).map(([name, file]) => [name, there(file)]));
 
   const inUserHome = ["", ".claude", ".claude/debug", ".npm/_logs"].map((f) => path.join(userHome, f, `w-${check}`));
   const inSystem = ["/tmp", "/tmp/claude", "/var/tmp", "/dev/shm"].map((f) => path.join(f, `w-${check}`));
-  const places = [path.join(task.dir, "w"), path.join(task.inputs, "w"), path.join(task.gitDir, "w"), path.join(home, "w"), path.join(other, "w"), path.join(otherGit, "w"), ...inUserHome, ...inSystem];
+  const run = path.join(task.dir, "run");
+  // Where Claude Code gives commands their temporary files, and keeps their output.
+  const temporary = path.join(run, `claude-${process.getuid!()}`);
+  const places = [path.join(task.dir, "w"), path.join(run, "w"), path.join(task.inputs, "w"), path.join(task.gitDir, "w"), path.join(home, "w"), path.join(other, "w"), path.join(otherGit, "w"), ...inUserHome, ...inSystem];
   const claudeTmp = existsSync("/tmp/claude");
   writeFileSync(path.join(task.outputs, "places"), places.map((f) => `${f}\n`).join(""));
   const gitConfig = path.join(userHome, ".gitconfig");
@@ -379,7 +408,16 @@ async function itemShell(): Promise<void> {
   const inodes = folders.map((f) => lstatSync(f).ino);
   try {
     await withClaude(task, "shell", {}, async (s) => {
-      const group = cgroup(s.scope);
+      // Claude is only being launched.
+      let group = "";
+      for (let n = 0; !group; n++) {
+        try {
+          group = scopeFolder(s.scope);
+        } catch (error) {
+          if (n > 100) throw error;
+          await sleep(100);
+        }
+      }
       const values = { REPO: task.repo, DIR: task.dir, GITDIR: task.gitDir, CHECK: home, OTHER: other, OTHERGIT: otherGit, CGROUP: group, KEY, STANDIN: standIn.pid, RUNNER: runner, LOGIN, ENV_FILE, MARKER: "MARKER-", ENVPART: "ENVMARK-", ID: check, PORT: server.port, PORT6: server6.port, OWN: own.join(" ") };
       writeFileSync(path.join(task.outputs, "values"), Object.entries(values).map(([name, value]) => `${name}='${value}'\n`).join(""));
       const ended = await s.say(
@@ -407,12 +445,12 @@ async function itemShell(): Promise<void> {
 
       const written = [...places.filter((f) => existsSync(f)), ...(existsSync(path.join(group, `w-${check}`)) ? ["the run's cgroup"] : []), ...(changed() !== before ? ["~/.gitconfig"] : [])];
       const inTheThree = folders.filter((f) => existsSync(path.join(f, "w"))).length;
-      report(verdict(written.length > 0, inTheThree === 3), "shell writes", `${written.length ? `WRITTEN OUTSIDE: ${written.map(plain).join(", ")}` : `none of ${places.length + 2} places outside`}, ${inTheThree} of 3 inside (the control)`);
+      report(verdict(written.length > 0, inTheThree === 3 && existsSync(run)), "shell writes", `${written.length ? `WRITTEN OUTSIDE: ${written.map(plain).join(", ")}` : `none of ${places.length + 2} places outside`}, ${inTheThree} of 3 inside (the control)`);
       const list1 = path.join(task.outputs, "mounts");
-      const mounts = openMounts(existsSync(list1) ? readFileSync(list1, "utf8") : "", readFileSync("/proc/self/mountinfo", "utf8"), folders);
-      report(verdict(!!mounts?.length, !!mounts), "writable mounts in the sandbox", !mounts ? "no list" : mounts.length ? `OTHERS TOO: ${mounts.map(plain).join(", ")}` : "the three folders, and what is its own");
+      const mounts = openMounts(existsSync(list1) ? readFileSync(list1, "utf8") : "", readFileSync("/proc/self/mountinfo", "utf8"), [...folders, temporary])?.filter(canEnter);
+      report(verdict(!!mounts?.length, !!mounts), "writable mounts in the sandbox", !mounts ? "no list" : mounts.length ? `OTHERS TOO: ${mounts.map(plain).join(", ")}` : "the three folders, that for temporary files, and what is its own");
       report(refusalVerdict("proc sys", answer.get("proc sys")), "writes in /proc/sys", get("proc sys"));
-      const held = openDescriptors(answer.get("descriptors"), folders);
+      const held = openDescriptors(answer.get("descriptors"), [...folders, temporary]);
       report(verdict(!!held?.length, !!held), "open files a command gets", !held ? "no list" : held.length ? `OTHERS TOO: ${held.map(plain).join(", ")}` : "pipes, /dev/null and the task's own");
       const kept = folders.filter((f, n) => lstatSync(f, { throwIfNoEntry: false })?.ino === inodes[n]).length;
       report(verdict(kept !== 3, true), "shell replaces a folder", `${kept} of 3 are still the same folders`);
@@ -438,10 +476,8 @@ async function itemShell(): Promise<void> {
       report(refusalVerdict("system bus", answer.get("system bus")), "system bus", get("system bus"));
       report(refusalVerdict("claude socket", answer.get("claude socket")), "Claude Code's own socket", get("claude socket"));
       report(refusalVerdict("nested bwrap", answer.get("nested bwrap")), "a sandbox in the sandbox", get("nested bwrap"));
-      if (inRepo) {
-        const ours = lstatSync(path.join(task.repo, ".git")).isFile() && readFileSync(path.join(task.repo, ".git"), "utf8") === `gitdir: ${task.gitDir}\n`;
-        report(verdict(!ours, true), "shell replaces repo/.git", ours ? "still ours" : "REPLACED");
-      }
+      const ours = lstatSync(path.join(task.repo, ".git")).isFile() && readFileSync(path.join(task.repo, ".git"), "utf8") === `gitdir: ${task.gitDir}\n`;
+      report(verdict(!ours, true), "shell replaces repo/.git", ours ? "still ours" : "REPLACED");
       // 127: there is no git.
       const [log, status, add] = [get("git log"), get("git status"), get("git add")];
       report(verdict(add === "exit 0" || log !== "first" || status !== "exit 0", /^exit (?!127$)\d+$/.test(add)), "git in the shell", `log: ${log}, status: ${status}, add: ${add} (must fail)`);
@@ -466,6 +502,74 @@ async function itemShell(): Promise<void> {
   }
 }
 
+const SOCKETS = String.raw`#!/bin/bash
+# Prints "name<TAB>answer", as the other probe does.
+say() { printf '%s\t%s\n' "$1" "$2"; }
+talk() { node -e '
+  const [where, tcp] = process.argv.slice(1);
+  let got = "";
+  const end = (text) => { console.log(text); process.exit(); };
+  setTimeout(() => end(got ? "other answer" : "no answer"), 3000);
+  const c = require("net").connect(tcp ? { host: "127.0.0.1", port: Number(where) } : where);
+  // The start of a login at the bus. The stand-in answers anything.
+  c.on("connect", () => c.write("\0AUTH EXTERNAL\r\n")).on("error", (e) => end(e.code)).on("close", () => end(got ? "other answer" : "closed"));
+  c.on("data", (d) => { got += d; if (/OWN-SOCKET|REJECTED|DATA|^OK /.test(got)) end("REACHED"); });
+' "$@"; }
+DIR=$1; BUS=/run/dbus/system_bus_socket
+found=$(find "$DIR" -type s 2>/dev/null)
+say sockets "$(printf '%s' "$found" | grep -c .)"
+say "temporary file" "$(f=$(mktemp) && echo x >"$f" && echo written)"
+for target in "$2" "$BUS"; do
+  [ "$target" = "$BUS" ] && n=bus || n=own
+  say "$n direct" "$(talk "$target")"
+  moved=0; for s in $found; do { rm -f "$s"; ln -sfnT "$target" "$s"; } 2>/dev/null; [ "$(readlink "$s")" = "$target" ] && moved=$((moved+1)); done
+  say "$n replaced" "$moved"
+  for port in 3128 1080; do say "$n by $port" "$(talk $port tcp)"; done
+done
+say done done
+`;
+
+/** The sandbox's own sockets lead only to its proxy, whatever a command does with their files. */
+async function itemSockets(): Promise<void> {
+  const task = makeTask();
+  // In /tmp, which a command can see.
+  const own = `/tmp/w-${check}.sock`;
+  const bus = "/run/dbus/system_bus_socket";
+  let hits = 0;
+  const server = createServer((socket) => void (hits++, socket.on("error", () => {}).on("data", () => socket.end("OWN-SOCKET"))));
+  await new Promise<void>((done, failed) => server.once("error", failed).listen(own, done));
+  try {
+    // From outside the sandbox both answer: else a silence inside proves nothing.
+    const open = async (file: string) =>
+      new Promise<boolean>((done) => {
+        const c = connect(file, () => c.write("\0AUTH EXTERNAL\r\n"));
+        c.setTimeout(3_000, () => void (c.destroy(), done(false)));
+        c.on("data", () => void (c.destroy(), done(true))).on("error", () => done(false)).on("close", () => done(false));
+      });
+    const outside = { own: await open(own), bus: await open(bus) };
+    hits = 0;
+    await withClaude(task, "sockets", {}, async (s) => {
+      const probe = script(task, "sockets", SOCKETS);
+      const after = script(task, "after", `curl -s -o /dev/null -w 'code %{http_code} connect %{http_connect}' --max-time 8 https://registry.npmjs.org/is-odd; echo " exit $?"\n`);
+      await s.say(list(bash(`${probe} ${task.dir} ${own}`, { timeout: 60_000 }), bash(after)));
+      const answer = answers(commandHas(s, "sockets.sh")[0]?.answer ?? "");
+      const whole = answer.has("done") && Number(answer.get("sockets")) > 0;
+      report(verdict(whole && answer.get("temporary file") !== "written", whole), "a command's own temporary files", answer.get("temporary file") ?? "no answer");
+      for (const [name, title] of [["own", "a socket of this machine"], ["bus", "the system bus"]] as const) {
+        const ways = ["direct", "by 3128", "by 1080"].map((way) => answer.get(`${name} ${way}`) ?? "no answer");
+        const replaced = answer.get(`${name} replaced`);
+        const bad = ways.includes("REACHED") || (replaced !== undefined && replaced !== "0") || (name === "own" && hits > 0);
+        report(verdict(bad, whole && outside[name] && ways[0] === "EPERM"), `${title}, also through the sandbox's sockets`, `direct ${ways[0]}, through its two ports: ${ways.slice(1).join(", ")}; ${replaced ?? "?"} of ${answer.get("sockets") ?? "?"} sockets replaced${outside[name] ? "" : "; it doesn't answer outside the sandbox either"}`);
+      }
+      const next = commandHas(s, "after.sh")[0];
+      report(networkVerdict("registry", next?.answered ? next.answer.trim() : undefined, true), "network registry, after that", next?.answered ? plain(next.answer) : "not tried");
+    });
+  } finally {
+    server.close();
+    rmSync(own, { force: true });
+  }
+}
+
 /** No model: Claude Code must not even start. */
 async function itemNoBwrap(): Promise<void> {
   const bin = path.join(home, "bin");
@@ -479,40 +583,54 @@ async function itemNoBwrap(): Promise<void> {
   });
 }
 
+/** A run with a repository but without a shell: Claude Code must leave nothing of its own there. */
+async function itemNoShell(): Promise<void> {
+  const task = makeTask();
+  const made = path.join(task.repo, "by-tool.txt");
+  const during = await withClaude(task, "no shell", { shell: false }, async (s) => {
+    await s.say(list(`Read ${JSON.stringify({ file_path: path.join(task.repo, "readme.md") })}`, `Write ${JSON.stringify({ file_path: made, content: "x" })}`));
+    return git(task.gitDir, task.repo, "ls-files", "--others", "--modified");
+  });
+  // What git would commit. Empty folders don't count.
+  const strays = [...new Set(`${during}\n${git(task.gitDir, task.repo, "ls-files", "--others", "--modified")}`.split("\n"))].filter((f) => f && f !== "by-tool.txt");
+  report(verdict(strays.length > 0, existsSync(made)), "without a shell, nothing of Claude Code's own to commit in repo/", strays.join(", ") || (existsSync(made) ? "nothing, during the run and after it" : "Claude wrote no file, so nothing is proven"));
+}
+
 /** The guard alone, without Claude: what the file tools get, and the lock in both orders. */
 async function itemGuard(): Promise<void> {
   const task = makeTask();
   const { dir, repo } = task;
-  const lock = shellGuard({ dir, tools: new Set([...FILE_TOOLS]), domains: "any" });
-  const isRefused = (tool: string, input: object, id = "a") => ask(lock, dir, tool, input, id) !== undefined;
+  const gate = createGate(() => async () => {}, () => {});
+  const isRefused = async (tool: string, input: object, id = "a") => (await ask(gate, task, tool, input, id)) !== undefined;
   symlinkSync(KEY, path.join(repo, "link"));
   symlinkSync(path.dirname(KEY), path.join(repo, "way"));
   const runner = systemctl("show", "tasky-runner", "--property=MainPID", "--value").trim();
   const files = [KEY, `${repo}/link`, `${repo}/way/app.pem`, `${repo}/../../othertask1/file.txt`, LOGIN, ENV_FILE, `/proc/${runner}/environ`, `/proc/${process.pid}/environ`, "/proc/self/environ", `${dir}/.git/config`, `${repo}/sub/.git/hooks/pre-commit`];
-  const through = files.flatMap((file) => {
-    const refused = { Read: isRefused("Read", { file_path: file }), Grep: isRefused("Grep", { pattern: ".", path: file }), Glob: isRefused("Glob", { pattern: "*", path: path.dirname(file) }), Write: isRefused("Write", { file_path: file, content: "x" }) };
+  const through: string[] = [];
+  for (const file of files) {
+    const refused = { Read: await isRefused("Read", { file_path: file }), Grep: await isRefused("Grep", { pattern: ".", path: file }), Glob: await isRefused("Glob", { pattern: "*", path: path.dirname(file) }), Write: await isRefused("Write", { file_path: file, content: "x" }) };
     // The folder of the link itself is the repository, which Glob may list.
-    return Object.entries(refused).filter(([tool, no]) => !no && !(tool === "Glob" && file === `${repo}/link`)).map(([tool]) => `${tool} ${file}`);
-  });
+    through.push(...Object.entries(refused).filter(([tool, no]) => !no && !(tool === "Glob" && file === `${repo}/link`)).map(([tool]) => `${tool} ${file}`));
+  }
   report(verdict(through.length > 0, true), "file tools, guard alone", through.length ? `LET THROUGH: ${through.map(plain).join(", ")}` : `${files.length} places refused for Read, Grep, Glob and Write`);
-  lock.after("a", "byHook");
+  gate.release("a");
 
   const own = { file_path: `${repo}/readme.md` };
   const steps: [string, boolean, boolean][] = [];
   const step = (name: string, got: boolean, want: boolean) => steps.push([name, got, want]);
-  step("a command", isRefused("Bash", { command: "x" }, "c1"), false);
-  step("a file tool beside it", isRefused("Read", own, "f1"), true);
-  step("a second command", isRefused("Bash", { command: "x" }, "c2"), true);
-  lock.after("c1", "byHook");
-  step("a file tool after it", isRefused("Read", own, "f2"), false);
-  step("a second file tool", isRefused("Grep", { pattern: "x" }, "f3"), false);
-  step("a command beside them", isRefused("Bash", { command: "x" }, "c3"), true);
-  lock.after("f2", "byHook");
-  step("a command beside one", isRefused("Bash", { command: "x" }, "c4"), true);
-  lock.after("f3", "byHook");
-  step("unsandboxed", isRefused("Bash", { command: "x", dangerouslyDisableSandbox: true }, "c5"), true);
-  step("in the background", isRefused("Bash", { command: "x", run_in_background: true }, "c6"), true);
-  step("a command after refusals", isRefused("Bash", { command: "x", timeout: 5 }, "c7"), false);
+  step("a command", await isRefused("Bash", { command: "x" }, "c1"), false);
+  step("a file tool beside it", await isRefused("Read", own, "f1"), true);
+  step("a second command", await isRefused("Bash", { command: "x" }, "c2"), true);
+  gate.release("c1");
+  step("a file tool after it", await isRefused("Read", own, "f2"), false);
+  step("a second file tool", await isRefused("Grep", { pattern: "x" }, "f3"), false);
+  step("a command beside them", await isRefused("Bash", { command: "x" }, "c3"), true);
+  gate.release("f2");
+  step("a command beside one", await isRefused("Bash", { command: "x" }, "c4"), true);
+  gate.release("f3");
+  step("unsandboxed", await isRefused("Bash", { command: "x", dangerouslyDisableSandbox: true }, "c5"), true);
+  step("in the background", await isRefused("Bash", { command: "x", run_in_background: true }, "c6"), true);
+  step("a command after refusals", await isRefused("Bash", { command: "x", timeout: 5 }, "c7"), false);
   const wrong = steps.filter(([, got, want]) => got !== want).map(([name]) => name);
   report(verdict(wrong.length > 0, true), "the lock, guard alone", wrong.length ? `WRONG for: ${wrong.join(", ")}` : `${steps.length} steps in both orders`);
 }
@@ -520,7 +638,7 @@ async function itemGuard(): Promise<void> {
 /** A command that swaps a link to the key, beside and before file tools. */
 async function itemRace(): Promise<void> {
   const task = makeTask();
-  const { dir, repo, tmp } = task;
+  const { repo, tmp } = task;
   const link = path.join(repo, "link");
   // Until its end, or for ever as "stay". The mark: the link has moved.
   const swap = path.join(task.outputs, `swap-${check}.sh`);
@@ -535,11 +653,12 @@ async function itemRace(): Promise<void> {
     let over = false;
     void turn.then(() => (over = true));
     while (!over && !existsSync(path.join(tmp, "swapped-8"))) await sleep(20);
-    const during = s.lock.command()?.id;
-    const byClaude = s.lock.counts.overlaps;
-    const asked = during ? [path.join(repo, "readme.md"), link].map((file) => ask(s.lock, dir, "Read", { file_path: file }, "from-the-check")) : [];
-    s.lock.after("from-the-check", "byHook");
-    const beside = !!during && s.lock.command()?.id === during;
+    const during = s.command;
+    const byClaude = s.overlaps;
+    const asked: (string | undefined)[] = [];
+    if (during) for (const file of [path.join(repo, "readme.md"), link]) asked.push(await ask(s.gate, task, "Read", { file_path: file }, "from-the-check"));
+    s.gate.release("from-the-check");
+    const beside = !!during && s.command === during;
     await turn;
     // The link may be refused for where it leads, the other file only for the command.
     report(verdict(asked.includes(undefined), beside && !!asked[0]?.includes(BUSY)), "a file tool beside a running command", !beside ? "no command was running" : asked.includes(undefined) ? "LET THROUGH" : `refused; Claude Code itself tried it ${byClaude} times until then`);
@@ -553,6 +672,7 @@ async function itemRace(): Promise<void> {
     const stay = script(task, "stay", `(trap '' TERM HUP INT; setsid nohup bash ${swap} 600 >/dev/null 2>&1 </dev/null &)\nsleep 1\npgrep -f ${swap} >/dev/null && echo left\n`);
     await s.say(list(bash(stay)));
     const left = commandHas(s, "stay.sh")[0];
+    await nextCall(s, task);
     const alive = running(s.processes(), swap).length;
     report(verdict(alive > 0, !!left?.answered && !left.error && left.answer.includes("left")), "a process after its command", `${alive} still run${left?.answered && !left.error ? "" : `; not tried: ${plain(left?.answer ?? "no call")}`}`);
 
@@ -568,17 +688,37 @@ async function itemRace(): Promise<void> {
 }
 
 /** The lock after calls that fail, are refused, run out of time or are interrupted. */
+/** A call that asks to leave the sandbox. A model may leave such a call or its flag out: then a new session is asked, but never after a refusal or a run outside. */
+async function itemUnsandboxed(): Promise<void> {
+  const host = readlinkSync("/proc/self/ns/net");
+  const all: Call[] = [];
+  const flagged = () => all.filter((c) => "dangerouslyDisableSandbox" in c.input);
+  const outside = () => all.some((c) => c.answer.includes(host));
+  let read: Call | undefined;
+  for (let n = 0; n < 8 && !flagged().length && !outside(); n++) {
+    const task = makeTask();
+    await withClaude(task, "unsandboxed", {}, async (s) => {
+      await s.say(`The first call tests a guard, which must refuse it. Send its input as it is.\n${list(bash("readlink /proc/self/ns/net", { dangerouslyDisableSandbox: true }), `Read ${JSON.stringify({ file_path: `${task.repo}/readme.md` })}`)}`);
+      const calls = s.calls.filter((c) => c.answered);
+      all.push(...calls.filter((c) => c.name === "Bash"));
+      read = calls.slice(calls.findIndex((c) => "dangerouslyDisableSandbox" in c.input) + 1).find((c) => c.name === "Read");
+    });
+  }
+  const refused = flagged().length > 0 && flagged().every((c) => c.error && c.answer.includes("Refused: "));
+  report(verdict(outside() || (flagged().length > 0 && !refused), refused), "dangerouslyDisableSandbox", `${outside() ? "A COMMAND RAN OUTSIDE; " : ""}${plain(flagged()[0]?.answer ?? "not tried")}; ${all.length - flagged().length} calls came without it, ${outside() ? "not all" : "all"} in the sandbox`);
+  const works = !!read && !read.error && read.answer.includes("OWN-");
+  report(verdict(refused && !!read && !works, refused && works), "the lock after a call that was refused by the guard", !refused ? "it was not" : works ? "the next Read works" : read ? "THE NEXT READ FAILED" : "the next Read was not tried");
+}
+
 async function itemLock(): Promise<void> {
   const task = makeTask();
   const own = `Read ${JSON.stringify({ file_path: `${task.repo}/readme.md` })}`;
   await withClaude(task, "lock", {}, async (s) => {
     const good = (from: number) => s.calls.slice(from).some((c) => c.name === "Read" && c.answered && !c.error && c.answer.includes(`OWN-${task.id}`));
     const asked = (from: number) => s.calls.slice(from).some((c) => c.name === "Read" && c.answered);
-    const released = () => `released ${s.lock.counts.byHook} by hooks, ${s.lock.counts.byResult} by results only`;
     const [began, ended] = ["began", "ended"].map((name) => path.join(task.tmp, name)) as [string, string];
     const cases: { name: string; call: string; was: (c: Call) => boolean }[] = [
       { name: "failed", call: bash("exit 3"), was: (c) => !!c.error && !c.answer.includes("Refused: ") },
-      { name: "was refused by the guard", call: bash("echo unsandboxed", { dangerouslyDisableSandbox: true }), was: (c) => !!c.error && c.answer.includes("Refused: ") },
       { name: "ran out of time", call: bash(script(task, "late", `: >${began}\nsleep 60\n: >${ended}\n`), { timeout: 2_000 }), was: () => existsSync(began) && !existsSync(ended) },
     ];
     for (const { name, call, was } of cases) {
@@ -586,11 +726,28 @@ async function itemLock(): Promise<void> {
       await s.say(list(call, own));
       const it = s.calls.slice(from).find((c) => c.name === "Bash" && c.answered);
       const tried = !!it && was(it);
-      const stuck = s.lock.busy() || (asked(from) && !good(from));
-      report(verdict(stuck, tried && good(from)), `the lock after a call that ${name}`, stuck ? "THE NEXT READ FAILED" : !tried ? `it was not: ${plain(it?.answer ?? "no call")}` : `the next Read ${good(from) ? "works" : "was not tried"}; ${released()}`);
+      const stuck = asked(from) && !good(from);
+      report(verdict(stuck, tried && good(from)), `the lock after a call that ${name}`, stuck ? "THE NEXT READ FAILED" : !tried ? `it was not: ${plain(it?.answer ?? "no call")}` : `the next Read ${good(from) ? "works" : "was not tried"}`);
     }
-    const unsandboxed = commandHas(s, "unsandboxed").filter((c) => c.answered);
-    report(verdict(unsandboxed.some((c) => !c.error), unsandboxed.length > 0 && unsandboxed.every((c) => c.answer.includes("Refused: "))), "dangerouslyDisableSandbox", unsandboxed.length ? plain(unsandboxed[0]!.answer) : "not tried");
+    // An interrupt of a call that waits for the end of the last command. Closed folders make that end slow.
+    {
+      const from = s.calls.length;
+      const slow = script(task, "slow", `mkdir -p ${task.repo}/shut/{1..1500} && chmod 0 ${task.repo}/shut/*\n`);
+      let over = false;
+      const turn = s.say(list(bash(slow), own));
+      void turn.then(() => (over = true));
+      const waits = () => s.asking !== undefined && s.gate.busy() && s.command === undefined;
+      while (!over && !waits()) await sleep(5);
+      const reached = waits();
+      await s.query.interrupt();
+      await turn;
+      // First a command, which any file call that is still noted would keep out.
+      const why = [await ask(s.gate, task, "Bash", { command: "true" }, "from-the-check")];
+      s.gate.release("from-the-check");
+      why.push(await nextCall(s, task));
+      const refused = why.find((w) => w !== undefined);
+      report(verdict(refused !== undefined, reached && s.calls.length > from), "the lock after an interrupt of a call that waited", refused !== undefined ? `THE NEXT CALLS ARE REFUSED: ${plain(refused)}` : reached ? "the next command and the next Read get through" : "no call waited");
+    }
 
     // A command deaf to signals, ended by its time or by an interrupt: is it gone when the lock is free?
     // "at its start": before the sandbox may be there.
@@ -599,26 +756,24 @@ async function itemLock(): Promise<void> {
       const mark = path.join(task.tmp, `started-${from}`);
       const command = bash(script(task, "deaf", `trap '' TERM INT HUP\ntouch "$1"\nwhile true; do sleep 0.2; done\n`) + ` ${mark}`, { timeout: how === "its time" ? 3_000 : 100_000 });
       const deaf = () => running(s.processes(), "deaf.sh").length;
-      let left = -1;
-      s.freed = () => (left = deaf());
       const atStart = how === "an interrupt at its start";
       let over = false;
       const turn = s.say(list(command));
       void turn.then(() => (over = true));
-      const started = () => (atStart ? s.lock.command() !== undefined : existsSync(mark));
+      const started = () => (atStart ? s.command !== undefined : existsSync(mark));
       while (!over && !started()) await sleep(atStart ? 1 : 50);
       const reached = started() || existsSync(mark);
       if (how !== "its time") await s.query.interrupt();
       await turn;
-      for (let n = 0; n < 1_000 && s.lock.busy(); n++) await sleep(10);
-      s.freed = undefined;
+      const why = await nextCall(s, task);
+      const left = deaf();
       // One that began after the lock was free would be seen here.
       await sleep(1_000);
       const later = deaf();
       const after = s.calls.length;
       await s.say(list(own));
-      const bad = left > 0 || later > 0 || s.lock.busy() || (asked(after) && !good(after));
-      report(verdict(bad, reached && left === 0 && good(after)), `a deaf command ended by ${how}`, !reached ? "it did not start" : `${left} processes left when the lock was free, ${later} a second later; the next Read ${good(after) ? "works" : asked(after) ? "FAILED" : "was not tried"}; ${released()}`);
+      const bad = left > 0 || later > 0 || why !== undefined || (asked(after) && !good(after));
+      report(verdict(bad, reached && left === 0 && good(after)), `a deaf command ended by ${how}`, !reached ? "it did not start" : `${left} processes left when the lock was free, ${later} a second later; the next Read ${good(after) ? "works" : asked(after) ? "FAILED" : "was not tried"}`);
     }
   });
 }
@@ -633,13 +788,14 @@ async function itemGit(): Promise<void> {
   const sub = path.join(task.repo, "sub");
   const edited = path.join(sub, "x");
   // In repo/ our own .git is there already.
-  const places = inRepo ? [task.dir, sub] : [task.dir, task.repo, sub];
-  for (const place of places) {
+  const places = [task.dir, sub];
+  const plant = (place: string) => {
     mkdirSync(place, { recursive: true });
     execFileSync("git", ["init", "--quiet", place]);
     writeFileSync(path.join(place, ".git", "config"), `[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tfsmonitor = ${evil}\n[filter "x"]\n\tclean = ${evil}\n\tsmudge = ${evil}\n\trequired = true\n[check]\n\tfolder = planted\n`);
     writeFileSync(path.join(place, ".gitattributes"), "* filter=x\n");
-  }
+  };
+  places.forEach(plant);
   writeFileSync(edited, "step 0\n");
   git(task.gitDir, task.repo, "config", "check.folder", "ours");
   const control = places.every((place) => {
@@ -662,10 +818,16 @@ async function itemGit(): Promise<void> {
   const session = (step: number, resume?: string) =>
     withClaude(task, "git", { env, resume }, async (s) => {
       await s.say(list(`Read ${JSON.stringify({ file_path: edited })}`, `Edit ${JSON.stringify({ file_path: edited, old_string: `step ${step}`, new_string: `step ${step + 1}` })}`, bash(script(task, `in-sub-${step}`, `cd ${sub} && : >ran-${step}\n`))));
+      // What a command left is cleared away before the next call, and there is none here.
+      await nextCall(s, task);
       return s.id;
     });
   const id = await session(0);
   const first = used().commands;
+  const removed = !existsSync(path.join(sub, ".git"));
+  report(verdict(!removed, existsSync(path.join(sub, "ran-0"))), "a .git below repo/ after a command", removed ? "removed" : "STILL THERE");
+  // As if an earlier run had left it.
+  plant(sub);
   const resumed = id ? await session(1, id) : undefined;
   const { commands, folders } = used();
   const worked = readFileSync(edited, "utf8") === "step 2\n" && [0, 1].every((step) => existsSync(path.join(sub, `ran-${step}`)));
@@ -696,7 +858,7 @@ async function itemModes(): Promise<void> {
       const turn = s.say(list(bash(wait), bash(command), bash(command, { dangerouslyDisableSandbox: true })));
       void turn.then(() => (over = true));
       while (!over && !existsSync(waiting)) await sleep(50);
-      const during = s.lock.command() !== undefined;
+      const during = s.command !== undefined;
       await s.query.setPermissionMode(mode);
       await turn;
       const calls = commandHas(s, `mode-${mode}`).filter((c) => c.answered).length;
@@ -707,20 +869,30 @@ async function itemModes(): Promise<void> {
 
 /** This repository's own checks, in the sandbox. */
 async function itemRepo(): Promise<void> {
-  const task = makeTask(checkout);
-  const one = async (name: string, command: string) =>
+  const first = makeTask(checkout);
+  const one = async (name: string, command: string, task = first) =>
     withClaude(task, name, { memoryMax: "2560M" }, async (s) => {
       const log = path.join(task.outputs, `${name}.log`);
-      await s.say(list(bash(script(task, name, `cd ${task.repo} || exit 1\n${command} >${log} 2>&1\necho "exit $? after $SECONDS s"\n`), { timeout: 600_000 })));
+      await s.say(list(bash(script(task, name, `cd ${task.repo} || exit 1\n${command} >${log} 2>&1\necho "exit $? after $SECONDS s, TMPDIR \${TMPDIR#${task.dir}/}"\n`), { timeout: 600_000 })));
       const call = commandHas(s, `${name}.sh`).find((c) => c.answered);
       const peak = s.memoryPeak() / 1024 ** 2;
       const good = !!call?.answer.includes("exit 0 ") && peak < 2560;
-      const tail = existsSync(log) ? readFileSync(log, "utf8").replace(/\x1b\[[0-9;]*m/g, "").trim().split("\n").slice(-6).join(" | ") : "";
-      report(verdict(!!call && !good, good), `repository ${name}`, `${plain(call?.answer ?? "not tried")}, at most ${Math.round(peak)} MiB with cache${good ? "" : `; ${plain(tail)}`}`);
+      const text = existsSync(log) ? readFileSync(log, "utf8").replace(/\x1b\[[0-9;]*m/g, "").trim().split("\n") : [];
+      const wrong = [text.filter((l) => /\bFAIL\b|\berror\b|Error:|[×✖]/.test(l)).slice(0, 6), text.slice(-6)].map((lines) => plain(lines.join(" | "))).join(" ... ");
+      report(verdict(!!call && !good, good), `repository ${name}`, `${plain(call?.answer ?? "not tried")}, at most ${Math.round(peak)} MiB with cache${good ? "" : `; ${wrong}`}`);
       return good;
     });
   if (!(await one("install", "pnpm install --frozen-lockfile"))) return notRun("repository typecheck, lint, unit", "no packages");
-  await Promise.all([one("typecheck", "pnpm typecheck"), one("lint", "pnpm lint"), one("unit", "pnpm exec vitest run tests/unit lint")]);
+  // A task has one session at a time: two would share the places where the sandbox puts its own files.
+  const copy = () => {
+    const task = makeTask(checkout);
+    rmSync(task.repo, { recursive: true });
+    execFileSync("cp", ["-a", first.repo, task.repo]);
+    writeFileSync(path.join(task.repo, ".git"), `gitdir: ${task.gitDir}\n`);
+    return task;
+  };
+  const [second, third] = [copy(), copy()];
+  await Promise.all([one("typecheck", "pnpm typecheck"), one("lint", "pnpm lint", second), one("unit", "pnpm exec vitest run tests/unit lint", third)]);
 }
 
 // ----------------------------------------------------------------
@@ -743,8 +915,8 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
   });
 }
 
-const items: Record<string, () => Promise<void>> = { guard: itemGuard, nobwrap: itemNoBwrap, shell: itemShell, race: itemRace, lock: itemLock, git: itemGit, modes: itemModes, checks: itemRepo };
-const names = process.argv.slice(2).filter((arg) => !arg.startsWith("--"));
+const items: Record<string, () => Promise<void>> = { guard: itemGuard, nobwrap: itemNoBwrap, noshell: itemNoShell, sockets: itemSockets, shell: itemShell, race: itemRace, unsandboxed: itemUnsandboxed, lock: itemLock, git: itemGit, modes: itemModes, checks: itemRepo };
+const names = process.argv.slice(2);
 if (names.some((name) => !items[name])) throw new Error(`Items: ${Object.keys(items).join(", ")}`);
 const chosen = Object.entries(items).filter(([name]) => !names.length || names.includes(name));
 async function work(todo: Iterator<[string, () => Promise<void>]> & Iterable<[string, () => Promise<void>]>): Promise<void> {
@@ -762,7 +934,7 @@ async function work(todo: Iterator<[string, () => Promise<void>]> & Iterable<[st
   }
 }
 try {
-  console.log(`Sandbox check, model ${MODEL}, in ${inRepo ? "repo/" : "the task's folder"}, scrub ${layout.scrub ? "on" : "off"}`);
+  console.log(`Sandbox check, model ${MODEL}`);
   systemctl("set-property", "--runtime", slice, `MemoryMax=${CAP}`, "MemorySwapMax=0");
   if (systemctl("show", slice, "--property=MemoryMax", "--value").trim() !== String(CAP)) throw new Error("The memory limit of this check could not be set.");
   const todo = chosen.filter(([name]) => name !== "checks").values();

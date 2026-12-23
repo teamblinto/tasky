@@ -1,10 +1,12 @@
-import { mkdtempSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import { createSdkMcpServer, type HookCallback, type SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
+import { createSdkMcpServer, type HookCallback, type Options, type SpawnedProcess } from "@anthropic-ai/claude-agent-sdk";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { RunJob } from "../../lib/runner.ts";
-import { queryOptions, RESULT_SCHEMA, TASKY_TOOLS } from "../src/claude.ts";
+import { queryOptions, RESULT_SCHEMA, resultSchema, TASKY_TOOLS } from "../src/claude.ts";
+import { createGate } from "../src/guard.ts";
+import { claudeEnv } from "../src/launch.ts";
 import { instructions } from "../src/prompt.ts";
 
 let dir: string;
@@ -98,5 +100,89 @@ describe("queryOptions", () => {
     const open = queryOptions(job({ network: "open" }), dir, deps([]));
     expect(await call(open, "WebFetch", { url: "https://example.org/", prompt: "" })).toBe("passed");
     expect(await call(open, "WebFetch", { url: "http://127.0.0.1/", prompt: "" })).toEqual(deny);
+  });
+});
+
+describe("queryOptions in a repository", () => {
+  const repoJob = (shell: boolean, step: "code" | "review" | null = "code"): RunJob => {
+    const j = job({ network: "open" });
+    return { ...j, config: { ...j.config, shell, repo: { url: "https://github.com/acme/app", step } } };
+  };
+  const repo = { gitDir: "/home/x/git/t000000001.git", agents: "Use tabs." };
+  const gate = () => createGate(() => async () => {}, () => {});
+  const omit = (options: Options, ...keys: (keyof Options)[]) => Object.fromEntries(Object.entries(options).filter(([key]) => !keys.includes(key as keyof Options))) as Options;
+
+  it("is exactly this without a shell: other folders and another answer, the rest as ever", () => {
+    const d = { ...deps(), repo };
+    const j = repoJob(false);
+    const { hooks, ...options } = queryOptions(j, dir, d);
+    const before = omit(queryOptions(job({ network: "open" }), dir, d), "hooks");
+    expect(options).toEqual({
+      ...before,
+      cwd: `${dir}/repo`,
+      additionalDirectories: [`${dir}/outputs`, `${dir}/tmp`],
+      settings: { ...(before.settings as object), permissions: { ...(before.settings as { permissions: object }).permissions, blockReadsExemptPaths: [`${dir}/inputs`] } },
+      outputFormat: { type: "json_schema", schema: resultSchema("code") },
+      systemPrompt: { type: "preset", preset: "claude_code", append: instructions(j, { dir, agents: "Use tabs." }), snapshot: false },
+    });
+    expect(hooks).toEqual({ PreToolUse: [{ onFailure: "block", hooks: [expect.any(Function)] }] });
+  });
+
+  it("adds exactly this for the shell", () => {
+    const d = { ...deps(), repo };
+    const { hooks, ...rest } = queryOptions(repoJob(true), dir, { ...d, gate: gate() });
+    const options = omit(rest, "systemPrompt");
+    const without = omit(queryOptions(repoJob(false), dir, d), "hooks", "systemPrompt");
+    expect(options).toEqual({
+      ...without,
+      tools: [...(without.tools as string[]), "Bash"],
+      // Not in allowedTools: only a sandboxed command is approved.
+      allowedTools: without.allowedTools,
+      sandbox: {
+        enabled: true,
+        failIfUnavailable: true,
+        allowUnsandboxedCommands: false,
+        autoAllowBashIfSandboxed: true,
+        filesystem: { allowWrite: [`${dir}/repo`, `${dir}/outputs`, `${dir}/tmp`], denyRead: [realpathSync(homedir()), "/run/user"], allowRead: [dir, repo.gitDir] },
+        network: { allowedDomains: ["registry.npmjs.org"], strictAllowlist: true, allowAllUnixSockets: false },
+      },
+    });
+    expect(options.allowedTools).not.toContain("Bash");
+    const one = [{ hooks: [expect.any(Function)] }];
+    expect(hooks).toEqual({ PreToolUse: [{ onFailure: "block", hooks: [expect.any(Function)] }], PostToolUse: one, PostToolUseFailure: one, PermissionDenied: one });
+  });
+
+  it("keeps commands from the folder of the sandbox's own temporary files", () => {
+    const { sandbox } = queryOptions(repoJob(true), dir, { ...deps(), repo, gate: gate() });
+    const { TMPDIR } = claudeEnv({}, dir, { gitDir: repo.gitDir, shell: true });
+    for (const folder of sandbox!.filesystem!.allowWrite!) expect(path.relative(folder, TMPDIR!)).toMatch(/^\.\./);
+  });
+
+  it("gives no shell without a repository, and starts nothing where a part is missing", () => {
+    const j = job();
+    const options = omit(queryOptions({ ...j, config: { ...j.config, shell: true } }, dir, { ...deps(), gate: gate() }), "hooks");
+    const before = omit(queryOptions(j, dir, deps()), "hooks");
+    expect({ ...options, stderr: 0, spawnClaudeCodeProcess: 0, mcpServers: 0 }).toEqual({ ...before, stderr: 0, spawnClaudeCodeProcess: 0, mcpServers: 0 });
+    expect(() => queryOptions(repoJob(false), dir, deps())).toThrow("repository");
+    expect(() => queryOptions(repoJob(true), dir, { ...deps(), repo })).toThrow("shell");
+  });
+
+  it.each(["PostToolUse", "PostToolUseFailure", "PermissionDenied"] as const)("%s frees the gate", async (event) => {
+    mkdirSync(path.join(dir, "repo"), { recursive: true });
+    const { hooks } = queryOptions(repoJob(true), dir, { ...deps(), repo, gate: gate() });
+    const call = (name: keyof NonNullable<typeof hooks>, tool_name: string, tool_input: object, id: string) =>
+      (hooks![name]![0].hooks[0] as HookCallback)({ hook_event_name: name, session_id: "s", transcript_path: "/t", cwd: dir, tool_name, tool_input, tool_use_id: id } as never, id, { signal: new AbortController().signal });
+    expect(await call("PreToolUse", "Bash", { command: "ls" }, "c")).toEqual({});
+    expect(await call("PreToolUse", "Glob", { pattern: "*", path: dir }, "f")).toMatchObject({ hookSpecificOutput: { permissionDecision: "deny" } });
+    await call(event, "Bash", {}, "c");
+    expect(await call("PreToolUse", "Glob", { pattern: "*", path: dir }, "f")).toEqual({});
+  });
+
+  it("asks each step for its own answer", () => {
+    const names = (step: "code" | "review" | null) => Object.keys(resultSchema(step).properties);
+    expect([names("code"), names("review"), names(null)]).toEqual([["outcome", "summary", "files", "title"], ["outcome", "summary", "files", "review"], ["outcome", "summary", "files"]]);
+    for (const step of ["code", "review", null] as const) {
+      expect(resultSchema(step)).toMatchObject({ required: names(step), additionalProperties: false, properties: { outcome: { enum: ["completed", "blocked", "failed"] } } });
+    }
   });
 });

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { PreToolUseHookInput } from "@anthropic-ai/claude-agent-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { guard, type GuardContext } from "../src/guard.ts";
+import { createGate, guard, type GuardContext } from "../src/guard.ts";
 
 const SESSION = "0b8f0c0e-7d3a-4c55-9a51-2f6f5b1f0a11";
 const OTHER_SESSION = "1b8f0c0e-7d3a-4c55-9a51-2f6f5b1f0a22";
@@ -294,5 +294,171 @@ describe("WebSearch", () => {
   });
   it("leaves an open one as it is", () => {
     expect(decide("WebSearch", { query: "x", blocked_domains: ["a.com"] }, { ...ctx, domains: "any" })).toBe("passed");
+  });
+});
+
+describe("in a repository", () => {
+  let repo: string;
+  let c: GuardContext;
+  beforeEach(() => {
+    repo = path.join(dir, "repo");
+    for (const folder of ["repo/src", "outputs", "tmp"]) mkdirSync(path.join(dir, folder), { recursive: true });
+    writeFileSync(path.join(repo, ".git"), "gitdir: /x\n");
+    writeFileSync(path.join(repo, "a.ts"), "a");
+    c = { ...ctx, repo };
+  });
+  const write = (file_path: string) => decide("Write", { file_path, content: "x" }, c);
+
+  it("reads the whole task folder, and writes in repo/, outputs/ and tmp/ only", () => {
+    for (const folder of ["repo", "outputs", "tmp", "inputs"]) expect(decide("Read", { file_path: `${dir}/${folder}/x` }, c)).toBe("passed");
+    for (const folder of ["repo", "outputs", "tmp"]) expect(write(`${dir}/${folder}/x`)).toBe("passed");
+    for (const file of ["inputs/x", "x", "repo-evil/x"]) {
+      expect(write(`${dir}/${file}`)).toBe("refused");
+      expect(decide("Edit", { file_path: `${dir}/${file}`, old_string: "a", new_string: "b" }, c)).toBe("refused");
+    }
+    symlinkSync("../inputs", path.join(repo, "in"));
+    expect(write(`${repo}/in/x`)).toBe("refused");
+    expect(decide("Read", { file_path: `${other}/secret.txt` }, c)).toBe("refused");
+  });
+
+  it("gives the tool the very path it checked, since Claude's own folder can have changed", () => {
+    expect(decide("Read", { file_path: "a.ts", limit: 5 }, c)).toEqual({ file_path: `${repo}/a.ts`, limit: 5 });
+    expect(decide("Grep", { pattern: "x" }, c)).toEqual({ pattern: "x", path: repo });
+    expect(decide("Glob", { pattern: "**/*.ts", path: undefined }, c)).toEqual({ pattern: "**/*.ts", path: repo });
+    expect(decide("Grep", { pattern: "x", path: "src" }, c)).toEqual({ pattern: "x", path: `${repo}/src` });
+    expect(decide("Grep", { pattern: "x", path: repo }, c)).toBe("passed");
+    // Not in repo/, though it would be in the task's folder.
+    symlinkSync(other, path.join(repo, "link2"));
+    expect(decide("Read", { file_path: "link2/secret.txt" }, c)).toBe("refused");
+    expect(decide("Read", { file_path: "../note.txt" }, c)).toBe("refused");
+  });
+
+  it("refuses every path with a .git in it, also behind a link", () => {
+    symlinkSync(".git", path.join(repo, "g"));
+    mkdirSync(path.join(repo, "sub/.git"), { recursive: true });
+    symlinkSync("sub/.git", path.join(repo, "h"));
+    for (const file of [".git", "sub/.git/config", "new/.git/hooks/pre-commit", ".GIT/config", "g", "h/config"]) {
+      expect([file, write(`${repo}/${file}`)]).toEqual([file, "refused"]);
+      expect([file, decide("Read", { file_path: `${repo}/${file}` }, c)]).toEqual([file, "refused"]);
+    }
+    for (const pattern of [".git/*", "**/.git/**", "{src,.git}/x", "src/*.ts .git"]) expect([pattern, decide("Grep", { pattern: "x", path: repo, glob: pattern }, c)]).toEqual([pattern, "refused"]);
+    expect(decide("Grep", { pattern: "x", path: repo, glob: "!.git" }, c)).toBe("passed");
+    expect(write(`${repo}/.github/workflows/ci.yml`)).toBe("passed");
+    expect(write(`${repo}/.gitignore`)).toBe("passed");
+  });
+});
+
+describe("the shell", () => {
+  /** What the gate started and ended, in order. */
+  let log: string[];
+  let end: () => Promise<void>;
+  let gate: ReturnType<typeof createGate>;
+  let c: GuardContext;
+  beforeEach(() => {
+    mkdirSync(path.join(dir, "repo"));
+    log = [];
+    end = async () => {};
+    c = { ...ctx, repo: path.join(dir, "repo"), tools: new Set([...ctx.tools, "Bash"]) };
+    gate = createGate(
+      () => {
+        log.push("begin");
+        return async () => {
+          log.push("end");
+          await end();
+        };
+      },
+      () => void log.push("stuck"),
+    );
+  });
+  const ask = async (tool_use_id: string, tool: string, args: object) => (JSON.stringify(await gate.check(input(tool, args, { tool_use_id }), c)).includes('"deny"') ? "refused" : "passed");
+  const bash = (id: string, more: object = {}) => ask(id, "Bash", { command: "ls", ...more });
+  const read = (id: string) => ask(id, "Read", { file_path: `${dir}/repo/a.ts` });
+
+  it("takes a command, its description and its time, and nothing else", async () => {
+    expect(await bash("a", { description: "List", timeout: 5_000 })).toBe("passed");
+    gate.release("a");
+    for (const more of [{ dangerouslyDisableSandbox: true }, { dangerouslyDisableSandbox: false }, { run_in_background: true }, { run_in_background: false }, { timeout: "5" }, { command: 3 }, { command: undefined }, { description: {} }, { other: 1 }]) {
+      expect([more, await bash("b", more)]).toEqual([more, "refused"]);
+    }
+    expect(gate.busy()).toBe(false);
+    expect(await read("c")).toBe("passed");
+  });
+
+  it("isn't there without a gate, or where the run has none", async () => {
+    expect(decide("Bash", { command: "ls" }, c)).toBe("refused");
+    c = { ...c, tools: ctx.tools };
+    expect(await bash("a")).toBe("refused");
+    expect(log).toEqual([]);
+  });
+
+  it.each(["Read", "Bash"])("refuses a %s that was interrupted while it waited, and goes on", async (tool) => {
+    let gone = () => {};
+    end = () => new Promise((done) => (gone = done));
+    expect(await bash("c1")).toBe("passed");
+    gate.release("c1");
+    const waiting = tool === "Bash" ? bash("x") : read("x");
+    const other = read("y");
+    gate.release("x");
+    gone();
+    expect([await waiting, await other]).toEqual(["refused", "passed"]);
+    gate.release("y");
+    expect(log).toEqual(["begin", "end"]);
+    // Nothing of it is remembered either.
+    expect(await read("x")).toBe("passed");
+    gate.release("x");
+    expect(await bash("c2")).toBe("passed");
+  });
+
+  it("never runs beside a file tool, in both orders", async () => {
+    expect(await bash("c1")).toBe("passed");
+    for (const [tool, args] of [["Read", { file_path: "a" }], ["Write", { file_path: "a", content: "" }], ["Edit", { file_path: "a", old_string: "a", new_string: "b" }], ["Glob", { pattern: "*" }], ["Grep", { pattern: "x" }]] as const) expect(await ask("f0", tool, args)).toBe("refused");
+    expect(await bash("c2")).toBe("refused");
+    expect(await ask("w", "WebFetch", { url: "https://example.com/" })).toBe("passed");
+    // A refused call gives nothing back.
+    for (const id of ["f0", "c2", "w"]) gate.release(id);
+    expect(gate.busy()).toBe(true);
+    gate.release("c1");
+    expect(await read("f1")).toBe("passed");
+    expect(await read("f2")).toBe("passed");
+    expect(await bash("c3")).toBe("refused");
+    gate.release("f1");
+    expect(await bash("c4")).toBe("refused");
+    gate.release("f2");
+    expect(await bash("c5")).toBe("passed");
+  });
+
+  it("lets only one of two calls through that come at the same time", async () => {
+    await bash("c1");
+    gate.release("c1");
+    expect((await Promise.all([bash("c2"), read("f1"), bash("c3")])).sort()).toEqual(["passed", "refused", "refused"]);
+    expect(log).toEqual(["begin", "end", "begin"]);
+  });
+
+  it("lets no call through before everything of the last command has ended", async () => {
+    let ended = () => {};
+    end = () => new Promise((done) => (ended = done));
+    await bash("c1");
+    gate.release("c1");
+    gate.release("c1");
+    const next = ["f1", "f2"].map(read);
+    const web = ask("w", "mcp__tasky__save_output", {});
+    expect(await Promise.race([...next, web, new Promise((done) => setTimeout(done, 50, "waits"))])).toBe("waits");
+    ended();
+    expect(await Promise.all([...next, web])).toEqual(["passed", "passed", "passed"]);
+    expect(log).toEqual(["begin", "end"]);
+  });
+
+  it("stays shut and says so when a command can't be ended or watched", async () => {
+    end = async () => Promise.reject(new Error("no"));
+    await bash("c1");
+    gate.release("c1");
+    expect([await read("f1"), await bash("c2")]).toEqual(["refused", "refused"]);
+    expect(log).toContain("stuck");
+    const blind = createGate(() => {
+      throw new Error("no scope");
+    }, () => void log.push("blind"));
+    expect(JSON.stringify(await blind.check(input("Bash", { command: "ls" }), c))).toContain('"deny"');
+    expect(log).toContain("blind");
+    expect(blind.busy()).toBe(false);
   });
 });

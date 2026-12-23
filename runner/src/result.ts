@@ -7,13 +7,15 @@
 // words of an internal error.
 import type { SDKAssistantMessageError, SDKResultMessage } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
-import type { FailCode, FinishBody, UsageReport } from "../../lib/runner.ts";
+import type { FailCode, FinishBody, RepoStep, RunConfig, UsageReport } from "../../lib/runner.ts";
 
 /** Why the runner ended a session itself. */
-export type Stopped = "canceled" | "paused" | "time_limit" | "stalled" | "no_start" | "no_tools";
+export type Stopped = "canceled" | "paused" | "time_limit" | "stalled" | "no_start" | "no_tools" | "stuck_command" | "disk_full";
 
 /** All that is known when a session is over. */
 export type Ended = {
+  /** The run's, if it has a repository: Claude answers something else then. */
+  repo?: RunConfig["repo"];
   result?: SDKResultMessage;
   stopped?: Stopped;
   /** Whether it ran out of memory. Null: systemd didn't say. */
@@ -47,10 +49,14 @@ const STOPPED: Record<Stopped, Outcome> = {
   stalled: fail("stalled", "Claude stopped responding.", true),
   no_start: fail("start_failed", "Claude did not start in time.", true),
   no_tools: fail("start_failed", "Claude could not reach Tasky's tools.", true),
+  stuck_command: fail("claude_error", "A command of this run could not be ended.", true),
+  disk_full: fail("size_limit", "The disk of the runner's server is nearly full, so this run was stopped."),
 };
 
 /** The ending of a run that the runner stopped before it had a session. */
 export const stoppedOutcome = (why: Stopped): Outcome => STOPPED[why];
+
+const gaveUp = (summary: string) => fail("claude_error", summary.trim() || "Claude could not do this stage.");
 
 const answer = z.object({ outcome: z.enum(["completed", "needs_input", "failed"]), summary: z.string(), questions: z.array(z.string()), files: z.array(z.string()) });
 
@@ -62,7 +68,36 @@ function ownOutcome(result: SDKResultMessage | undefined): Outcome | null {
   const { outcome, summary, questions, files } = data;
   if (outcome === "completed") return { outcome, summary, files };
   if (outcome === "needs_input") return { outcome, summary, questions };
-  return fail("claude_error", summary.trim() || "Claude could not do this stage.");
+  return gaveUp(summary);
+}
+
+const repoAnswers = z.object({
+  outcome: z.enum(["completed", "blocked", "failed"]),
+  /** Of a `blocked` one: what a person has to answer or do. Of a review that wants changes: what to change. */
+  summary: z.string(),
+  files: z.array(z.string()),
+  /** Of a code run: for the pull request. Claude's words, not cleaned. */
+  title: z.string().optional(),
+  /** Of a review. */
+  review: z.enum(["ready", "changes"]).optional(),
+});
+/** What Claude answers in a run with a repository. The step's own field is there: `title` for code, `review` for a review. */
+export type RepoAnswer = z.infer<typeof repoAnswers>;
+
+/** Null without a valid answer. `classify` gives the end of the run; what it leaves out is only here. */
+export function repoAnswer(result: SDKResultMessage | undefined, step: RepoStep | null): RepoAnswer | null {
+  if (result?.subtype !== "success" || result.is_error) return null;
+  const { data } = repoAnswers.safeParse(result.structured_output);
+  if (!data || (step === "code" && data.title === undefined) || (step === "review" && !data.review)) return null;
+  return data;
+}
+
+function repoOutcome(answer: RepoAnswer | null): Outcome | null {
+  if (!answer) return null;
+  const { outcome, summary, files } = answer;
+  if (outcome === "completed") return { outcome, summary, files };
+  if (outcome === "blocked") return { outcome, summary, reason: summary, files };
+  return gaveUp(summary);
 }
 
 export function classify(ended: Ended): Outcome {
@@ -71,7 +106,7 @@ export function classify(ended: Ended): Outcome {
   if (memory) return fail("memory", "The run needed more memory than it may use.");
   // Never `completed` then: it may have been cut off.
   if (memory === null && !stopped) return fail("claude_error", "The runner could not tell how this run ended.", true);
-  const own = memory === null ? null : ownOutcome(result);
+  const own = memory === null ? null : ended.repo ? repoOutcome(repoAnswer(result, ended.repo.step)) : ownOutcome(result);
   // Also when the runner was just stopping it: the work is done.
   if (own) return own;
   if (stopped) return STOPPED[stopped];

@@ -3,7 +3,9 @@
 // and never repeats its value: it may be a key or a token.
 
 import { createPrivateKey } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import path from "node:path";
 
 export type GitHubSettings = {
   appId: string;
@@ -37,7 +39,7 @@ const OTHER_LOGIN = [
 ];
 const BREAKS_REMOTE_CONTROL = ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_DISABLE_FEATURE_FLAGS", "DISABLE_GROWTHBOOK"];
 
-export function loadConfig(env: NodeJS.ProcessEnv, system = { uid: process.getuid?.(), node: process.versions.node }): Config {
+export function loadConfig(env: NodeJS.ProcessEnv, system = { uid: process.getuid?.(), node: process.versions.node, home: homedir() }): Config {
   if (system.uid === 0) throw new Error("The runner must not run as root. Give it a user of its own.");
   const [major, minor] = system.node.split(".").map(Number);
   if (major < 22 || (major === 22 && minor < 18)) throw new Error(`The runner needs Node 22.18 or later, this is ${system.node}.`);
@@ -62,13 +64,13 @@ export function loadConfig(env: NodeJS.ProcessEnv, system = { uid: process.getui
   const runMemoryMax = env.RUN_MEMORY_MAX || "2G";
   if (!/^[1-9]\d*[KMGT]?$/.test(runMemoryMax)) throw new Error("RUN_MEMORY_MAX must be a size such as 2G or 512M.");
 
-  const github = githubSettings(env);
+  const github = githubSettings(env, system.home);
   return { url: taskyUrl(env.TASKY_URL), token, maxRuns, webDomains, runMemoryMax, ...(github && { github }) };
 }
 
 const GITHUB = ["GITHUB_APP_ID", "GITHUB_APP_KEY_FILE", "REPO_ALLOWLIST", "REPO_APPROVERS"] as const;
 
-function githubSettings(env: NodeJS.ProcessEnv): GitHubSettings | undefined {
+function githubSettings(env: NodeJS.ProcessEnv, home: string): GitHubSettings | undefined {
   const unset = GITHUB.filter((name) => !env[name]);
   if (unset.length === GITHUB.length) return undefined;
   if (unset.length) throw new Error(`Set ${unset.join(", ")} too, or none of ${GITHUB.join(", ")}.`);
@@ -85,22 +87,27 @@ function githubSettings(env: NodeJS.ProcessEnv): GitHubSettings | undefined {
   });
   if (!approvers.length) throw new Error("REPO_APPROVERS must name somebody.");
   // GitHub doesn't tell capitals apart.
-  return { appId, keyPem: readKey(keyFile), repos: repos.map((r) => r.toLowerCase()), approvers };
+  return { appId, keyPem: readKey(keyFile, home), repos: repos.map((r) => r.toLowerCase()), approvers };
 }
 
 /** No message of this quotes the path or what is in the file. */
-function readKey(file: string): string {
+function readKey(file: string, home: string): string {
   let pem: string;
+  let hidden = false;
   try {
     const stat = statSync(file);
     // Windows has no such modes; the runner itself runs on Linux.
     if (process.platform !== "win32" && stat.mode & 0o077) throw new Error("open");
     pem = readFileSync(file, "utf8");
     if (createPrivateKey(pem).asymmetricKeyType !== "rsa") throw new Error("type");
+    // The sandbox of a run hides the home folder, but not the run's own folders in these two.
+    const within = (folder: string) => existsSync(folder) && realpathSync(file).startsWith(realpathSync(folder) + path.sep);
+    hidden = within(home) && !["projects", "git"].some((name) => within(path.join(home, name)));
   } catch (error) {
     if ((error as Error).message === "open") throw new Error("GITHUB_APP_KEY_FILE can be read or written by others: chmod 600 it.");
     throw new Error("GITHUB_APP_KEY_FILE must be a file with the App's private key, readable by the runner.");
   }
+  if (!hidden) throw new Error("GITHUB_APP_KEY_FILE must be in the home folder of the runner's user, and not in projects/ or git/ there: a run's commands could read it.");
   return pem;
 }
 
