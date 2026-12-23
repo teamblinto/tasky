@@ -23,7 +23,8 @@ beforeEach(() => {
   mkdirSync(outside);
   writeFileSync(path.join(outside, "secret.txt"), "theirs");
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+// rm: a test can leave a path too long for rmSync.
+afterEach(() => (process.platform === "win32" ? rmSync(root, { recursive: true, force: true }) : void execFileSync("rm", ["-rf", root])));
 
 const file = (id: string, name: string) => ({ id, name, size: 3, type: "text/plain" });
 function fake(files: TaskForRun["files"], get: (id: string) => Uint8Array = (id) => Buffer.from(id)) {
@@ -334,6 +335,40 @@ describe("removeFolders", () => {
     expect(readdirSync(path.join(home, ".claude")).sort()).toEqual([".credentials.json", "projects"]);
   });
 
+  it("deletes the sessions of both working folders and the git folder", async () => {
+    const gits = (task: string) => path.join(home, "git", `${task}.git`);
+    for (const task of [TASK, OTHER]) {
+      mkdirSync(`${session(task)}-repo`);
+      mkdirSync(gits(task), { recursive: true });
+      writeFileSync(path.join(gits(task), "HEAD"), "ref: refs/heads/main");
+    }
+    await removeFolders([TASK], { home, isRunning: idle });
+    expect([existsSync(session(TASK)), existsSync(`${session(TASK)}-repo`), existsSync(gits(TASK))]).toEqual([false, false, false]);
+    expect([existsSync(session(OTHER)), existsSync(`${session(OTHER)}-repo`), existsSync(gits(OTHER))]).toEqual([true, true, true]);
+    expect(readdirSync(path.join(home, "git"))).toEqual([`${OTHER}.git`]);
+  });
+
+  it("deletes a folder that was closed, however deep", async () => {
+    const closed = path.join(folder(TASK), "repo/closed/inner");
+    mkdirSync(closed, { recursive: true });
+    writeFileSync(path.join(closed, "f"), "f");
+    chmodSync(closed, 0);
+    chmodSync(path.dirname(closed), 0o500);
+    execFileSync("sh", ["-c", `cd '${path.join(folder(TASK), "repo")}' && i=0 && while [ $i -lt 450 ]; do mkdir dddddddddd && cd -P dddddddddd || exit 1; i=$((i+1)); done && echo x > f && chmod 500 .`]);
+    const log = vi.fn();
+    await removeFolders([TASK], { home, isRunning: idle, log });
+    expect(log).not.toHaveBeenCalled();
+    expect(readdirSync(path.dirname(folder(TASK)))).toEqual([OTHER]);
+  });
+
+  it("counts the longer session name of repo/ in the length of the home folder", async () => {
+    const dir = path.join(home, "projects", PROJECT, "tasks", TASK);
+    // As long as fits without the suffix: one folder name that brings it to 143 characters.
+    const long = path.join(home, "h".repeat(143 - dir.length - 1));
+    mkdirSync(long);
+    await expect(prepareFolder(JOB, fake([]).tasky, { home: long })).rejects.toThrow("too long");
+  });
+
   it("deletes a task's folders in every project it was in", async () => {
     await prepare([], { ...JOB, projectId: "proj999999" });
     mkdirSync(session(TASK, "proj999999"));
@@ -379,10 +414,10 @@ describe("removeFolders", () => {
   });
 
   it("logs a folder that can't be deleted, without its path, and deletes the others", async () => {
-    const locked = path.join(folder(TASK), "outputs/locked");
-    mkdirSync(locked);
-    writeFileSync(path.join(locked, "a"), "");
-    chmodSync(locked, 0o500);
+    // What an earlier removal left, in a folder that lets nothing go. Unlike a closed folder inside it, this stays.
+    const tasks = path.join(home, "projects/aaaa000000/tasks");
+    mkdirSync(path.join(tasks, ".tasky-removing-1"), { recursive: true });
+    chmodSync(tasks, 0o500);
     const log: string[] = [];
     try {
       await expect(removeFolders([TASK, OTHER], { home, isRunning: idle, log: (line) => log.push(line) })).resolves.toEqual([TASK, OTHER]);
@@ -390,7 +425,7 @@ describe("removeFolders", () => {
       expect(log).toEqual([expect.stringContaining("EACCES")]);
       expect(log[0]).not.toContain(root);
     } finally {
-      for (const left of readdirSync(path.dirname(folder(TASK)))) chmodSync(path.join(path.dirname(folder(TASK)), left, "outputs/locked"), 0o700);
+      chmodSync(tasks, 0o700);
     }
   });
 
