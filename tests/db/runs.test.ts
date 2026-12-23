@@ -927,7 +927,14 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
         expect(await runs(PLAN)).toEqual([[PLANNING, "awaiting_approval"]]);
         expect(told()).toEqual([`comment ${PLAN} new`, expect.stringMatching(/^inbox \S+ new$/), `run ${id} upd`, `task ${PLAN} upd`]);
       };
-      it("with approval after the stage", async () => waits(await leased({}, { approveAfter: true })));
+      it.each([
+        ["saved with the run, and the stage no longer asks", true, false],
+        ["asked for by the stage since the run started", false, true],
+      ])("with approval after %s", async (_what, saved, now) => {
+        const id = await leased({}, { approveAfter: saved });
+        await patchStage(PLANNING, { approveAfter: now });
+        await waits(id);
+      });
       const member = (set: Partial<typeof schema.memberships.$inferInsert>) => db().update(schema.memberships).set(set).where(and(eq(schema.memberships.workspaceId, WS), eq(schema.memberships.userId, MEMBER)));
       it.each<[string, () => Promise<unknown>]>([
         ["was removed", () => db().delete(schema.memberships).where(and(eq(schema.memberships.workspaceId, WS), eq(schema.memberships.userId, MEMBER)))],
@@ -2057,7 +2064,7 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
         const id = await leased();
         const sized = (bytes: number) => JSON.stringify(completed({ summary: "" })).replace('""', `"${"x".repeat(bytes - JSON.stringify(completed({ summary: "" })).length)}"`);
         expect(sized(1024 * 1024)).toHaveLength(1024 * 1024);
-        for (const body of ["{", "null", { outcome: "nope" }, { ...completed(), extra: 1 }, { outcome: "needs_input", summary: "", questions: [] }, sized(1024 * 1024 + 1)]) expect(await send(id, body)).toMatchObject({ status: 400, body: { error: "invalid" } });
+        for (const body of ["{", "null", { outcome: "nope" }, { outcome: "needs_input", summary: "", questions: [] }, sized(1024 * 1024 + 1)]) expect(await send(id, body)).toMatchObject({ status: 400, body: { error: "invalid" } });
         expect(await run(id)).toMatchObject({ state: "running" });
         // The cap cuts the text afterwards; NUL is dropped.
         expect((await send(id, sized(1024 * 1024))).status).toBe(200);

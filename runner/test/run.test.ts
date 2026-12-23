@@ -629,7 +629,9 @@ describe("a finish that Tasky doesn't take at once", () => {
     expect(between.filter((s) => s.what === "events").length).toBeGreaterThan(5);
     expect(between.every((s) => s.what !== "events" || !s.body.events.length)).toBe(true);
     expect(r.finishes().length).toBe(3);
-    const calls = seen.length;
+    // An empty call that was on its way can still arrive after the finish.
+    await new Promise((done) => setTimeout(done, 100));
+    const calls = r.seen().length;
     await new Promise((done) => setTimeout(done, 300));
     expect(r.seen().length).toBe(calls);
   });

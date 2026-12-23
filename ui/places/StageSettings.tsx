@@ -194,12 +194,17 @@ export function ProjectSettings({ wf }: { wf: Wf }) {
         <Field label="Runs per day">
           <input className={INPUT} type="number" min={1} max={500} step={1} defaultValue={p.dailyRunLimit} onChange={(e) => wf.setProject({ dailyRunLimit: Number(e.target.value) })} />
         </Field>
-        <Field label="Network">
-          <select className={INPUT} value={p.network} onChange={(e) => wf.setProject({ network: e.target.value as "restricted" | "open" })}>
-            <option value="restricted">Restricted</option>
-            <option value="open">Open web</option>
-          </select>
-        </Field>
+        <div className="min-w-0 flex flex-col [gap:4px]">
+          <Field label="Network">
+            <select className={INPUT} value={p.network} onChange={(e) => wf.setProject({ network: e.target.value as "restricted" | "open" })} aria-describedby="network-risk">
+              <option value="restricted">Restricted</option>
+              <option value="open">Open web</option>
+            </select>
+          </Field>
+          <span id="network-risk" className="[font-size:12px] [color:#6B7280]">
+            With Open web, text in a task or on a web page could make Claude send the task&apos;s contents to another site.
+          </span>
+        </div>
       </div>
     </section>
   );

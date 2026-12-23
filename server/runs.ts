@@ -235,16 +235,20 @@ async function takeRun(tx: Tx, now: Date): Promise<{ runId: string; workspaceId:
   // The one that was claimed: retries in between never ran, so they have the session it had then.
   const resumed = !due.startedAt && due.sessionId ? sessionOf(await retried(tx, due, { claimed: true })) : {};
   const run = { ...due, ...resumed };
-  const config: RunConfig = (run.config as RunConfig | null) ?? {
-    stage: { id: run.statusId, name: stageName(statuses, run.statusId) },
-    projectInstruction: workflow.instruction,
-    stageInstruction: stage.instruction,
-    model: stage.model ?? workflow.model ?? DEFAULT_MODEL,
-    limits: { ...DEFAULT_LIMITS, ...(stage.limits as Partial<RunConfig["limits"]>) },
-    approveAfter: stage.approveAfter,
-    network: workflow.network as RunConfig["network"],
-    shell: false,
-  };
+  const saved = run.config as RunConfig | null;
+  // A run keeps what it started with, but a permission tightened since then holds for it too.
+  const config: RunConfig = saved
+    ? { ...saved, ...(workflow.network === "restricted" && { network: "restricted" as const }) }
+    : {
+        stage: { id: run.statusId, name: stageName(statuses, run.statusId) },
+        projectInstruction: workflow.instruction,
+        stageInstruction: stage.instruction,
+        model: stage.model ?? workflow.model ?? DEFAULT_MODEL,
+        limits: { ...DEFAULT_LIMITS, ...(stage.limits as Partial<RunConfig["limits"]>) },
+        approveAfter: stage.approveAfter,
+        network: workflow.network as RunConfig["network"],
+        shell: false,
+      };
   const lease = randomBytes(32).toString("base64url");
   const attempt = run.attempt + 1;
   await tx
@@ -866,7 +870,9 @@ async function finishIn(tx: Tx, emit: Emit, runId: string, lease: string, body: 
         : [];
       const result = { summary: body.summary, files: [...new Set(body.files)].filter((id) => own.some((f) => f.id === id)) };
       const w = await loadWorld(tx, { workspaceId });
-      const approve = (run.config as RunConfig).approveAfter || !starterMayContinue(w.roles, w.data, { startedBy: run.startedBy, projectId });
+      // The stage may have been told to ask since the run started.
+      const asksNow = await tx.$count(g, and(eq(g.projectId, projectId), eq(g.statusId, run.statusId), eq(g.approveAfter, true)));
+      const approve = (run.config as RunConfig).approveAfter || asksNow > 0 || !starterMayContinue(w.roles, w.data, { startedBy: run.startedBy, projectId });
       const saved = await save(approve ? "awaiting_approval" : "succeeded", { result, ...(approve ? {} : { finishedAt: now }) });
       await comment();
       if (approve) await ask(w, "result");
