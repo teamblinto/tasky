@@ -68,13 +68,15 @@ export type RunConfig = {
   approveAfter: boolean;
   network: "restricted" | "open";
   shell: boolean;
-  /** Only what stays as it is for the whole run. What changes is in TaskForRun. */
-  repo?: { url: string; step: RepoStep };
+  /** Only what stays as it is for the whole run. What changes is in TaskForRun. No step: a stage that only reads the repository. */
+  repo?: { url: string; step: RepoStep | null };
 };
 
 /** What a stage does in a project with a repository. */
 export const REPO_STEPS = ["code", "review"] as const;
 export type RepoStep = (typeof REPO_STEPS)[number];
+/** "owner/name" in lower case, as GitHub compares it, or null for any other address. Both sides compare this. */
+export const repoName = (url: string) => /^https:\/\/github\.com\/([a-z0-9-]+\/(?!\.\.?$)[\w.-]+)(?<!\.git)$/i.exec(url)?.[1].toLowerCase() ?? null;
 /** The states of a task's change. `none`: no open pull request. */
 export const CHANGE_STATES = ["none", "open", "waiting", "merging", "live", "reverted", "stopped"] as const;
 export type ChangeState = (typeof CHANGE_STATES)[number];
@@ -164,16 +166,21 @@ export type RiskReason = z.infer<typeof riskReason>;
 const change = { taskId: word(64), runId: word(64), number: positive };
 /** POST /api/runner/repo: the new state of a change. */
 export const repoReport = z.discriminatedUnion("state", [
-  // `ready`: a review called this commit ready. `feedback`: a person asked for changes.
+  // `ready`: a review called this commit ready. Absent: what is saved stays. `feedback`, also "": a person asked for changes.
   z.object({ ...change, state: z.literal("open"), url: pullUrl, n: positive, commit: sha, ready: sha.optional(), feedback: text(FEEDBACK_MAX).optional() }),
   z.object({ ...change, state: z.literal("waiting"), commit: sha, reasons: z.array(riskReason).overwrite((list) => list.slice(0, 100)) }),
-  // Asks "may I merge?", unless a person did it already.
+  // Asks "may I merge?". `byPerson`: a person did already. `commit`: the pull request's newest, not the merge's.
   z.object({ ...change, state: z.literal("merging"), commit: sha, byPerson: z.boolean().optional() }),
   z.object({ ...change, state: z.literal("live") }),
-  z.object({ ...change, state: z.enum(["reverted", "stopped", "none"]), reason: text(2_000) }),
+  // `feedback`: the reverted change as a patch, for the next code run.
+  z.object({ ...change, state: z.literal("reverted"), reason: text(2_000), feedback: text(FEEDBACK_MAX).optional() }),
+  z.object({ ...change, state: z.enum(["stopped", "none"]), reason: text(2_000) }),
 ]);
 export type RepoReport = z.infer<typeof repoReport>;
-/** The answer to a report. `go` and `no` answer "may I merge?", `taken` the rest. */
+/**
+ * The answer to a report. Only `go` allows a merge. A question about an earlier pull request gets `taken`.
+ * `byPerson` gets `taken` once it is saved, or `no`, `later` while another change is merging: report it again.
+ */
 export const repoReply = z.discriminatedUnion("answer", [
   z.object({ answer: z.literal("taken") }),
   z.object({ answer: z.literal("go") }),

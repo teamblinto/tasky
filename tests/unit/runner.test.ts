@@ -1,7 +1,7 @@
 // The runner API's bodies (lib/runner.ts): what the runner may send, and
 // that Tasky drops what it doesn't know.
 import { describe, expect, it } from "vitest";
-import { claimBody, eventsBody, FEEDBACK_MAX, finishBody, repoReply, repoReport } from "../../lib/runner.ts";
+import { claimBody, eventsBody, FEEDBACK_MAX, finishBody, repoName, repoReply, repoReport } from "../../lib/runner.ts";
 
 const claim = { version: "1.0.0", want: 2, login: { ok: true, endsAt: "2027-01-14T10:00:00Z" }, usage: [{ window: "five_hour", percent: 62.5, resetsAt: "2026-12-22T14:00:00+01:00" }], folders: ["k3m9x2qa7d"] };
 const usage = { sessionId: "s", usd: 0.42, input: 1, output: 2, cacheRead: 3, cacheWrite: 4 };
@@ -96,6 +96,17 @@ describe("the runner API's bodies", () => {
     const waiting = repoReport.parse({ ...change, state: "waiting", commit, reasons: Array(150).fill({ file: x, reason: x }) });
     expect(waiting.state === "waiting" && [waiting.reasons.length, waiting.reasons[0].file.length, waiting.reasons[0].reason.length]).toEqual([100, 500, 500]);
     expect(finishBody.parse({ outcome: "changes", number: 7, summary: x, cause: "ci", feedback: x })).toMatchObject({ feedback: x.slice(0, FEEDBACK_MAX) });
+  });
+
+  it("carries the reverted patch", () => {
+    const body = { ...change, state: "reverted", reason: "The deploy failed", feedback: "diff" };
+    expect(repoReport.parse(body)).toEqual(body);
+  });
+
+  it("reads a repository's address one way", () => {
+    expect(repoName("https://github.com/Owner/Name.js")).toBe("owner/name.js");
+    for (const url of ["http://github.com/a/b", "https://github.com/a", "https://github.com/a/b/", "https://github.com/a/b.git", "https://github.com/a/..", "https://github.com/a/b/c", "https://github.com.evil.com/a/b", "https://x@github.com/a/b", "https://github.com/a/b?c", "a/b", ""])
+      expect(repoName(url), url).toBeNull();
   });
 
   it("reads the answers to a report", () => {
