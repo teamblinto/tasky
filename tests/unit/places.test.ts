@@ -100,15 +100,15 @@ describe("optimistic applies", () => {
 describe("place menu: Claude's work", () => {
   const SAID = "Claude is working on tasks here. That work will be cancelled.";
   const extra = { id: "x", name: "Extra", color: "#9CA3AF", group: "active" };
-  // p1 is in folder f1, which has its own list with "x"; p2 is beside it.
-  function menu(m: Omit<SpMenu, "type">, { projectId = "p1", status = "x", state = "running" } = {}) {
+  // p1 is in folder f1, which has its own list with "x" (or space s1 has it); p2 is beside it.
+  function menu(m: Omit<SpMenu, "type">, { projectId = "p1", status = "x", state = "running", onSpace = false } = {}) {
     const s = {
       ...base,
       me: { id: "o" },
       membership: { role: "owner" },
       workspace: { statuses: null },
-      spaces: base.spaces.map((x) => ({ ...x, statuses: null })),
-      folders: [{ ...base.folders[0], statuses: [...DEFAULT_STATUSES, extra] }],
+      spaces: base.spaces.map((x) => ({ ...x, statuses: onSpace && x.id === "s1" ? [...DEFAULT_STATUSES, extra] : null })),
+      folders: [{ ...base.folders[0], statuses: onSpace ? null : [...DEFAULT_STATUSES, extra] }],
       projects: base.projects.map((p) => ({ ...p, statuses: null, workflow: null })),
       tasks: { t: { id: "t", projectId, status, run: { state } } },
       wsSettings: { statusTemplates: [] },
@@ -152,6 +152,23 @@ describe("place menu: Claude's work", () => {
         expect(mutate.mock.calls[0][0].name).toBe("project.move");
       }
     }
+  });
+
+  it("a folder move away from the space whose list it uses asks first", () => {
+    const { spm, mutate, confirmMove } = menu({ k: "fd", sid: "s1", pn: "f1" }, { onSpace: true });
+    spm.moveGroups.find((g) => g.id === "spaces")!.projects.find((r) => r.name === "Two")!.pick();
+    expect(mutate).not.toHaveBeenCalled();
+    confirmMove.mock.calls[0][0]();
+    expect(mutate.mock.calls[0][0].name).toBe("folder.move");
+  });
+
+  // Our own earlier delete or move leaves such a task in the client.
+  it.each([{ projectId: "gone" }, { status: "gone" }])("a task that fitted nowhere before (%o) doesn't count", (opts) => {
+    for (const m of [sp, fd, pj]) expect(menu(m, opts).spm.delNote).not.toContain("Claude");
+    const { spm, mutate, confirmMove } = menu({ k: "pj", sid: "s1", pn: "p1" }, opts);
+    spm.moveGroups.find((g) => g.id === "s2")!.projects[0].pick();
+    expect(confirmMove).not.toHaveBeenCalled();
+    expect(mutate).toHaveBeenCalledOnce();
   });
 
   it("a move that keeps the status, or without an active run, just moves", () => {

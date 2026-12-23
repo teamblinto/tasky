@@ -88,11 +88,14 @@ export function placeValues(s: Snapshot, ui: UiState, act: PlaceActs) {
   const closed = ui.closed;
   const favKey = (type: "folder" | "project", id: string) => s.favorites.some((f) => f.targetType === type && f.targetId === id);
 
-  /** Whether `next`, the snapshot after a move or delete, drops or resets a task Claude is working on (server/places.ts). */
-  const cancelsWork = (next: Snapshot) =>
-    Object.values(s.tasks).some(
-      (t) => isActiveRun(t.run) && !(next.projects.some((p) => p.id === t.projectId) && projectStatuses(statusPlaces(next), t.projectId).some((x) => x.id === t.status)),
-    );
+  const fits = (x: Snapshot, t: Snapshot["tasks"][string]) =>
+    x.projects.some((p) => p.id === t.projectId) && projectStatuses(statusPlaces(x), t.projectId).some((o) => o.id === t.status);
+  /**
+   * Whether `next`, the snapshot after a move or delete, drops or resets a task
+   * Claude is working on (server/places.ts). One that doesn't fit `s` either is
+   * left from an earlier change, which already cancelled its run.
+   */
+  const cancelsWork = (next: Snapshot) => Object.values(s.tasks).some((t) => isActiveRun(t.run) && fits(s, t) && !fits(next, t));
 
   // ---- Inline rename (xN / iz, TMB:10749-10816) ------------------------
   const saveRename = () => {
