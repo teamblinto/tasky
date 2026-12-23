@@ -107,7 +107,7 @@ services:
       FILES_S3_KEY: ${S3_KEY:-tasky}
       FILES_S3_SECRET: ${S3_SECRET:-}
     # internal: the database and files; egress: the way out to R2. Never
-    # proxy-network: another product's `db` or `minio` there would be picked.
+    # proxy-network: the backup has no use for the other products on it.
     networks: [internal, egress]
     deploy:
       resources:
