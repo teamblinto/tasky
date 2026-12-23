@@ -616,6 +616,7 @@ The plan: [ai-workflow-implementation-plan.md](ai-workflow-implementation-plan.m
 - **Who decides.** The first decision on a request counts; a later one gets 409. Approving a guest's run makes the approver its starter, so a guest's rights never carry a run. An answer or a request for changes takes the lease away from the old runner.
 - **What a person writes to Claude** is stored as typed, up to 10,000 characters, and sent to the runner with the next claim. It is never part of a live event, a log line or an audit row.
 - **Who is told.** One person gets a notification when a run waits: whoever started it, else the task's manager or assignee, if they may decide, else the owner. It names the stage and holds nothing Claude wrote. It becomes read when the request is decided or cancelled, and the Inbox and push check access again (F10).
+- **Secrets on the runner.** The runner removes its token, the values of Claude's login and what looks like a secret from every text it sends, and refuses to save a file that holds one (`runner/src/redact.ts`). It can't see one inside an image, a PDF or a packed archive. It opens a run's files without following links (`runner/src/workspace.ts`).
 - **Logs.** `tskr_` tokens are redacted like other tokens (§8.12). The claim's answer holds the lease and the project's instructions, so only the run's id is logged, and of an error only its name and code. Event texts, results, answers and the lease are never logged either.
 
 ---

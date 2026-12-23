@@ -54,6 +54,8 @@ type Call = {
   signal?: AbortSignal;
   /** Ends further tries only. */
   stop?: AbortSignal;
+  /** `lease_lost` doesn't mean here that the run is gone (`held`). */
+  maybe?: boolean;
 };
 
 export function createTasky(o: { url: string; token: string; fetch?: typeof fetch; onRetry?: (call: string, why: string) => void }) {
@@ -94,7 +96,7 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
         if (!temporary) {
           if (res.status === 401) throw new BadToken();
           if (c.lease && code === "lease_lost") {
-            lost.add(c.lease);
+            if (!c.maybe) lost.add(c.lease);
             throw new LeaseLost();
           }
           throw new TaskyError(res.status, code);
@@ -121,13 +123,32 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
 
   const runPath = (run: string, what: string) => `runs/${encodeURIComponent(run)}/${what}`;
 
+  const events = (run: string, lease: string, body: unknown, signal?: AbortSignal) =>
+    post<EventsReply>("events", runPath(run, "events"), body, (a) => typeof a.cancel === "boolean", { lease, signal });
+
+  /**
+   * For the task and its files. Tasky refuses them for a run it has requeued,
+   * until events take the run back, and for a cancelled one, which can still be
+   * finished. So only the answer to events says whether the lease is lost.
+   */
+  async function held<T>(run: string, lease: string, c: Call, go: (c: Call) => Promise<T>): Promise<T> {
+    const own = { ...c, lease, maybe: true };
+    try {
+      return await go(own);
+    } catch (error) {
+      if (!(error instanceof LeaseLost) || lost.has(lease)) throw error;
+    }
+    await events(run, lease, { events: [] }, c.signal);
+    return go(own);
+  }
+
   return {
     /** `stop` ends the retrying only: a claim on its way may come back with a run. */
     claim: (body: ClaimBody, stop?: AbortSignal) => post<ClaimReply>("claim", "claim", fitClaim(body), (a) => Array.isArray(a.remove), { stop }),
 
     /** Sent in as many calls as their number and size need. An empty list renews the lease. */
     async sendEvents(run: string, lease: string, body: EventsBody, signal?: AbortSignal): Promise<EventsReply> {
-      const send = (b: unknown) => post<EventsReply>("events", runPath(run, "events"), b, (a) => typeof a.cancel === "boolean", { lease, signal });
+      const send = (b: unknown) => events(run, lease, b, signal);
       let cancel = false;
       for (const batch of batches(fitEvents(body))) {
         const sent = JSON.stringify(batch);
@@ -171,15 +192,16 @@ export function createTasky(o: { url: string; token: string; fetch?: typeof fetc
     },
 
     getTask: (run: string, lease: string, signal?: AbortSignal) =>
-      call("task", runPath(run, "task"), { lease, signal }, answer<TaskForRun>((a) => typeof a.name === "string")),
+      held(run, lease, { signal }, (c) => call("task", runPath(run, "task"), c, answer<TaskForRun>((a) => typeof a.name === "string"))),
 
     getFile: (run: string, lease: string, id: string, signal?: AbortSignal) =>
-      call("file", runPath(run, `files?${new URLSearchParams({ id })}`), { lease, signal, timeout: FILE_TIMEOUT }, async (res) => new Uint8Array(await res.arrayBuffer())),
+      held(run, lease, { signal, timeout: FILE_TIMEOUT }, (c) => call("file", runPath(run, `files?${new URLSearchParams({ id })}`), c, async (res) => new Uint8Array(await res.arrayBuffer()))),
 
     async putFile(run: string, lease: string, file: { id: string; name: string; data: Uint8Array<ArrayBuffer> }, signal?: AbortSignal): Promise<void> {
       const path = runPath(run, `files?${new URLSearchParams({ id: file.id, name: file.name })}`);
       try {
-        await call("upload", path, { method: "POST", lease, signal, type: "application/octet-stream", body: file.data, timeout: FILE_TIMEOUT }, answer<{ id: string }>((a) => typeof a.id === "string"));
+        const c: Call = { method: "POST", signal, type: "application/octet-stream", body: file.data, timeout: FILE_TIMEOUT };
+        await held(run, lease, c, (own) => call("upload", path, own, answer<{ id: string }>((a) => typeof a.id === "string")));
       } catch (error) {
         // The runner chose the id, so this file is already there.
         if (!(error instanceof TaskyError && error.code === "id_conflict")) throw error;

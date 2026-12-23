@@ -94,7 +94,6 @@ describe("calls", () => {
 
 describe("refusals", () => {
   it.each([
-    [409, "lease_lost", LeaseLost],
     [401, "invalid_token", BadToken],
     [404, "not_found", TaskyError],
     [409, "too_many_files", TaskyError],
@@ -103,6 +102,45 @@ describe("refusals", () => {
     const t = await serving(() => ({ status, json: { error } }));
     await expect(t.tasky.getTask(RUN, LEASE)).rejects.toBeInstanceOf(type);
     expect(t.calls).toHaveLength(1);
+  });
+
+  it("does not retry a finish after 409 lease_lost", async () => {
+    const t = await serving(() => ({ status: 409, json: { error: "lease_lost" } }));
+    await expect(t.tasky.finish(RUN, LEASE, { outcome: "paused" })).rejects.toBeInstanceOf(LeaseLost);
+    expect(t.calls).toHaveLength(1);
+  });
+
+  describe("409 lease_lost for the task or a file", () => {
+    const FILE = { id: "file123456", name: "a.txt", data: new Uint8Array([1]) };
+    const calls: [string, (t: Tasky) => Promise<unknown>][] = [
+      ["getTask", (t) => t.getTask(RUN, LEASE)],
+      ["getFile", (t) => t.getFile(RUN, LEASE, FILE.id)],
+      ["putFile", (t) => t.putFile(RUN, LEASE, FILE)],
+    ];
+    const isEvents = (call: Call) => call.url.endsWith("/events");
+    const lost = { status: 409, json: { error: "lease_lost" } };
+
+    it.each(calls)("%s takes a requeued run back with empty events and tries once more", async (_, go) => {
+      let back = false;
+      const t = await serving((call) => (isEvents(call) ? ((back = true), { json: { cancel: false } }) : back ? { json: { name: "x", id: "y" } } : lost));
+      await go(t.tasky);
+      expect(t.calls.map(isEvents)).toEqual([false, true, false]);
+      expect(json(t.calls[1])).toEqual({ events: [] });
+    });
+
+    it.each(calls)("%s gives up when the run is someone else's", async (_, go) => {
+      const t = await serving(() => lost);
+      await expect(go(t.tasky)).rejects.toBeInstanceOf(LeaseLost);
+      await expect(go(t.tasky)).rejects.toBeInstanceOf(LeaseLost);
+      expect(t.calls.map(isEvents)).toEqual([false, true]);
+    });
+
+    it.each(calls)("%s of a cancelled run fails, and the run can still be finished", async (_, go) => {
+      const t = await serving((call) => (isEvents(call) ? { json: { cancel: true } } : call.url.endsWith("/finish") ? { json: { state: "canceled" } } : lost));
+      await expect(go(t.tasky)).rejects.toBeInstanceOf(LeaseLost);
+      expect(t.calls).toHaveLength(3);
+      await expect(t.tasky.finish(RUN, LEASE, { outcome: "canceled" })).resolves.toEqual({ state: "canceled" });
+    });
   });
 
   it("says nothing of the address, the token or the body in an error or a retry", async () => {

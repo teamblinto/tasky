@@ -1,7 +1,7 @@
 {
   // No build step: Node runs the TypeScript as it is, so only erasable syntax
-  // and .ts in imports. lib/ at the root gives types (and lib/ids.ts, which
-  // imports nothing), so the root's dependencies must be installed too.
+  // and .ts in imports. lib/ at the root gives types (and lib/ids.ts and
+  // lib/files.ts, which import nothing), so the root's dependencies must be installed too.
   "compilerOptions": {
     "target": "ES2023",
     "lib": ["ES2023"],

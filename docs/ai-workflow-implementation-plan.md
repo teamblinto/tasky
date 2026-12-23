@@ -1420,20 +1420,22 @@ Later messages: `answer` sends "Answers to your questions:" and the text, `chang
 
 **Changes**
 
-- `prepareFolder(job, tasky): Promise<string>`: `/home/tasky/projects/<projectId>/tasks/<taskId>` with mode 0700, `inputs/` and `outputs/`. Ids must match `ID_PATTERN` from `lib/ids.ts`. Download attachments that are missing, as `inputs/<fileId>-<clean name>` (`inputName` in `prompt.ts`).
-- `removeFolders(ids)` for the claim's `remove`. Skip a task with a run in progress. It also deletes the task's session folder below `~/.claude/projects/`.
-- `taskyTools(ctx)` with `createSdkMcpServer({ name: "tasky" })`:
+- `prepareFolder(job, tasky, { home?, task?, signal? }): Promise<string>`: `<home>/projects/<projectId>/tasks/<taskId>` with mode 0700, the home being the user's own unless given, `inputs/` and `outputs/`. Ids must match `ID_PATTERN` from `lib/ids.ts`. Download attachments that are missing, as `inputs/<fileId>-<clean name>` (`inputName` in `prompt.ts`).
+- `removeFolders(ids, { home?, isRunning })` for the claim's `remove`. Skip a task with a run in progress. It also deletes the task's session folder below `~/.claude/projects/`. `taskFolders()` gives the ids for the claim's `folders`.
+- No link is followed, not even one that stays in the folder: each folder is opened in the one before it (`/proc/self/fd`), and a file is checked, searched and uploaded from what was opened.
+- `taskyTools(ctx): { server, saveListed }` with `createSdkMcpServer({ name: "tasky" })`:
 
   | Tool | Input | Does |
   |---|---|---|
-  | `get_task` | – | `getTask`, without comments |
-  | `list_comments` | – | The comments |
+  | `get_task` | `{ offset? }` | `getTask`, without comments, in parts of 20 000 characters |
+  | `list_comments` | `{ offset? }` | The comments, in the same way, with what the guest mark means |
   | `read_attachment` | `{ fileId }` | Downloads it if needed and returns its path in `inputs/` |
   | `post_progress` | `{ text }`, ≤ 1 000 | A `progress` event, at most one every 5 seconds |
   | `save_output` | `{ path, name? }` | Checks that the real path is a file in `outputs/`, at most 25 MiB, then uploads it |
 
-- `save_output`: a type Tasky refuses (415, or known from `blockedName`) is zipped with `zip -j` and saved as `<name>.zip`. Text files are searched for secrets first; if one is found, refuse with a message to Claude. Send a `file` event either way. Files that Claude lists in the result but didn't save are saved at the end.
-- `redactor(secrets: string[]): (text: string) => string` replaces the runner's token and every string value in `.credentials.json` that is 16 characters or longer, read again when that file changes, plus the patterns from T3 Code. It runs on **every** event, summary, question, error message and log line, at the moment it is made. That is before the file in P2-15 is written, so no secret reaches the disk either.
+- `save_output`: a type Tasky refuses (415, or known from `blockedName`) is zipped with `zip -j` and saved as `<name>.zip`. Text files are searched for secrets first; if one is found, refuse with a message to Claude. Send a `file` event either way. Files that Claude lists in the result but didn't save are saved at the end: `saveListed(files)` does it and gives the ids for the finish.
+- After a 409 `lease_lost` on the task or a file, the client sends empty `events` to take a requeued run back and tries once more. Only `lease_lost` on `events` or `finish` means that the run is gone: a cancelled run's files are refused in the same way, and it still has to be finished.
+- `redactor(secrets: string[]): (text: string) => string`, and `createRedactor({ token, home?, log? }): { redact, isIn }` that keeps the secrets up to date, replaces the runner's token and every string value in `.credentials.json` that is 16 characters or longer, read again when that file changes, plus the patterns from T3 Code. Also as JSON, in a URL, in hex and in base64. Email addresses stay: they are no secrets, and Claude writes texts that need them. A long random run is replaced in texts, but is no reason to refuse a file, and `-` and `_` end it, or names of files would go too. If the login file can't be read, the known values still count and a log line says so. It runs on **every** event, summary, question, error message and log line, at the moment it is made. That is before the file in P2-15 is written, so no secret reaches the disk either.
 
 **T3 Code to reuse:** `apps/server/src/feedback/scrubFeedback.ts` 7–11 and 37–72 (patterns and `redactAll`, copy; see C27).
 **Tests:** a link out of `outputs/`, `../`, a folder, an empty file, 26 MiB, `.html` becomes a zip, a CSV with a token in it is refused, a token split over two events' text is at least removed from each full copy, name collisions in `inputs/`, an id with `/`.
