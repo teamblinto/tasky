@@ -101,9 +101,25 @@ A task's folder is `~/projects/<project id>/tasks/<task id>`, for this user only
 
 A file that holds one is not delivered. Not found is a secret in parts or encoded twice, with a line break in it, or with HTML entities or `\u` escapes for ordinary characters. Nor one inside an image, a PDF or an archive that packs its contents.
 
-## Updating the Claude Agent SDK
+## Updating the Agent SDK
 
-Dependabot leaves `@anthropic-ai/claude-agent-sdk` alone: its version is changed by hand. Set the exact version in `package.json`, check the peer versions it asks for, run `pnpm install`, then the tests, the type check and `pnpm audit --prod`. Compare the inputs of the tools with the list in `src/guard.ts`, in a real run too: the SDK's types don't name them all. Before it goes to a server, try a run with it, Remote Control included.
+Dependabot leaves `@anthropic-ai/claude-agent-sdk` alone: its version is changed by hand, and a new one is checked on the server before it is merged.
+
+1. On a branch, set the exact version in `package.json`, check the peer versions it asks for, and run `pnpm install`, the tests, the type check and `pnpm audit --prod`. Compare the inputs of all tools with the list in `src/guard.ts`, in a real run too: the SDK's types don't name them all, and an input that isn't listed is refused.
+2. Push the branch and wait until CI is green.
+3. On the server, as `tasky`, check the branch in a folder of its own. The service keeps running the version it has:
+
+   ```sh
+   cd ~/runner/app && git fetch origin && git worktree add --detach ~/runner/try origin/<branch>
+   cd ~/runner/try && pnpm install --frozen-lockfile && pnpm --dir runner install --frozen-lockfile
+   node runner/scripts/check-server.ts
+   cd ~/runner/app && git worktree remove --force ~/runner/try
+   ```
+
+4. In the Claude app, open one of the sessions "Server check …": the conversation is there.
+5. Merge, then update the server (see "Daily work on the server").
+
+`scripts/check-server.ts` runs the runner's own code with the real login and no Tasky: reads and writes outside a task's folder, instructions planted in a task, `@path` in a message, the web tools, a cancel with a process that ignores signals, Remote Control and resume. It takes a few minutes, uses a little of the subscription and prints a line for each check. Every line must say PASS. "not tried" means that Claude didn't make the call, so nothing is proven: run it again. "not by the guard" means that only Claude Code's own settings stopped the call: `src/guard.ts` is not doing its work.
 
 ## Test
 
