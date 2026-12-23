@@ -111,8 +111,8 @@ export function openReview(o: Parameters<typeof openChange>[0]): Change {
     }
   }
   /** Waits without an answer from ship.json. Gives the end of the run once that took too long. */
-  async function waitUnsure(ms: number, signal: AbortSignal): Promise<Outcome | null> {
-    if (!unsure) log(`run ${job.id}: its change can't be merged yet, because ship.json gives no answer`);
+  async function waitUnsure(ms: number, signal: AbortSignal, why = ""): Promise<Outcome | null> {
+    if (!unsure) log(`run ${job.id}: its change can't be merged yet, because ship.json gives no answer${why && ` (${why})`}`);
     await sleep(ms, signal);
     signal.throwIfAborted();
     unsure += ms;
@@ -202,12 +202,12 @@ export function openReview(o: Parameters<typeof openChange>[0]): Change {
     const database = risks.some(isDatabase) ? " It changes the database, and that can't be undone automatically." : "";
     const text = `This change needs an approving review before it is merged. It goes to the live site.${database}`;
     try {
-      // By this the runner knows its own comment again.
+      // By this the runner knows its own comment again. Before the list: GitHub's limit cuts the end.
       const mark = `Change \`${(await repo.changeHash(head).catch(() => head)).slice(0, 12)}\`.`;
       const bot = await github.botLogin();
       if (!(await github.comments(name, number)).some((c) => c.user?.login === bot && c.body.includes(mark))) {
         const list = risks.slice(0, 100).map(({ file, reason }) => `- ${file ? `\`${file.replace(/[`\s]+/g, " ")}\`: ` : ""}${reason}`);
-        await github.comment(name, number, clean(`${text}\n\n${list.join("\n")}\n\nApprove it, or request changes, with a review. ${mark}`), { approvers: true });
+        await github.comment(name, number, clean(`${text} Approve it, or request changes, with a review. ${mark}\n\n${list.join("\n")}`), { approvers: true });
       }
     } catch (error) {
       log(`the approvers were not asked on GitHub (${(error as Error | null)?.name ?? "Error"})`);
@@ -228,9 +228,10 @@ export function openReview(o: Parameters<typeof openChange>[0]): Change {
     try {
       await ships.begin(mine);
       unsure = 0;
-    } catch {
+    } catch (error) {
       // Another run was quicker, another runner has the lock, or the file can't be written. Not now, then.
-      return waitUnsure(4 * poll, signal);
+      const { code, message } = error as NodeJS.ErrnoException;
+      return waitUnsure(4 * poll, signal, code ?? message);
     }
 
     let done = false;
@@ -397,6 +398,8 @@ export function openReview(o: Parameters<typeof openChange>[0]): Change {
         if (answer === "changes") return change("review", result.summary, clean(result.summary));
         if (answer !== "ready") return fail("bad_result", "Claude did not say whether the change is ready.");
         ready = reviewed;
+        // At once: a wait can follow, and the run may end in it.
+        await reportReady(ready, signal);
         return proceed(signal);
       });
     },

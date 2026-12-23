@@ -144,6 +144,13 @@ describe.skipIf(windows)("the review stage", () => {
     expect(await reviewRun(w).begin(never())).toMatchObject({ fresh: true });
   });
 
+  it("lets no earlier session go on with a new commit, however often the new one doesn't start", async () => {
+    start();
+    expect(await reviewRun(w).begin(never())).toMatchObject({ fresh: true });
+    w.push(B1, { "ui/b.ts": "export {};\n" });
+    for (const attempt of [2, 3]) expect(await reviewRun(w, { attempt, sessionId: "S1" }).begin(never())).toMatchObject({ fresh: true });
+  });
+
   it("reviews and merges no empty change", async () => {
     start({ "ui/a.ts": "export const a = 2;\n" });
     w.push("main", { "ui/a.ts": "export const a = 2;\n" });
@@ -437,6 +444,31 @@ describe.skipIf(windows)("the review stage", () => {
       expect(log.length).toBeGreaterThan(0);
     });
 
+    it("doesn't cost the review when it can't be read any more right after it", async () => {
+      start();
+      let broken = false;
+      const any = () => {
+        if (broken) throw new Error("no");
+        return w.ships.any();
+      };
+      const { end } = await run({ review: { ships: { ...w.ships, any }, unsureTime: 60 } }, () => ((broken = true), "ready"));
+      expect(end.outcome).toBe("blocked");
+      expect(w.saved.get(TASK)!.ready).toBe(w.headOf(B1));
+      nothingMerged();
+      expect(await run({ id: "run2345678" })).toMatchObject({ rounds: 0, end: { outcome: "completed" } });
+    });
+
+    it.each([
+      ["the code of a system error, without its path", Object.assign(new Error("ENOSPC: no space left, open '/srv/x'"), { code: "ENOSPC" }), "ENOSPC"],
+      ["the words of its own", new Error("Another runner has the lock on ship.json"), "Another runner has the lock on ship.json"],
+    ])("that can't be begun is logged with %s", async (_, error, words) => {
+      start();
+      const { log } = await run({ review: { ships: { ...w.ships, begin: async () => Promise.reject(error) }, unsureTime: 60 } });
+      const lines = log.filter((line) => line.includes("can't be merged yet"));
+      expect(lines).toEqual([expect.stringContaining(`(${words})`)]);
+      expect(lines[0]).not.toContain("/srv");
+    });
+
     it("may take as long as it needs while it can be read, and time without an answer isn't added up", async () => {
       start();
       w.setFile(file({ taskId: OTHER }));
@@ -622,6 +654,14 @@ describe.skipIf(windows)("the review stage", () => {
       await run();
       expect(w.comments[0].text).toContain("- `server/a b # c.ts`: ");
     });
+
+    it("asks once also when the list is too long for a comment", async () => {
+      const deep = Array.from({ length: 4 }, () => "d".repeat(200)).join("/");
+      start(Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`server/${deep}/${i}.ts`, "x\n"])));
+      await run();
+      await run({ id: "run2345678" });
+      expect(w.comments.map((c) => c.text.length)).toEqual([65_000]);
+    }, 15_000);
 
     it("merges once approved, without another review", async () => {
       risky();

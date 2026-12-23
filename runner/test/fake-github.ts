@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { repoReport, type RepoReply, type RepoReport, type RunJob, type TaskChange, type TaskForRun } from "../../lib/runner.ts";
 import type { RepoDeps } from "../src/change.ts";
-import { GitHubError, type BranchPolicy, type CheckRun, type Pull, type Review, type ReviewComment, type Rule, type WorkflowRun } from "../src/github.ts";
+import { clean, GitHubError, type BranchPolicy, type CheckRun, type Pull, type Review, type ReviewComment, type Rule, type WorkflowRun } from "../src/github.ts";
 import { createRedactor } from "../src/redact.ts";
 import { openRepoAt, type Repo } from "../src/repo.ts";
 import { openReview, type ReviewDeps } from "../src/review.ts";
@@ -159,7 +159,7 @@ export function world() {
     reviews: async () => structuredClone(reviews),
     reviewComments: async () => structuredClone(lines),
     comment: async (_, __, text, to) => {
-      comments.push({ text, ...to });
+      comments.push({ text: clean(text), ...to });
       return { id: comments.length };
     },
     comments: async () => comments.map(({ text }, i) => ({ id: i + 1, user: { id: 1, login: "app[bot]" }, body: `@bob\n\n${text}` })),
@@ -235,7 +235,7 @@ export function world() {
   };
 }
 
-type Setup = { task?: string; id?: string; attempt?: number; shell?: boolean; url?: string; review?: Partial<ReviewDeps> | null; repos?: string[]; wrap?: (repo: Repo) => Repo; github?: Partial<World["github"]>; report?: World["report"] };
+type Setup = { task?: string; id?: string; attempt?: number; sessionId?: string; shell?: boolean; url?: string; review?: Partial<ReviewDeps> | null; repos?: string[]; wrap?: (repo: Repo) => Repo; github?: Partial<World["github"]>; report?: World["report"] };
 /** One review run of a task, up to where Claude begins. */
 export function reviewRun(w: World, o: Setup = {}) {
   const taskId = o.task ?? TASK;
@@ -244,7 +244,7 @@ export function reviewRun(w: World, o: Setup = {}) {
   const redactor = createRedactor({ token: SECRET, home: w.home });
   const github = { ...w.github, ...o.github };
   const log: string[] = [];
-  const job = { id: o.id ?? `run${taskId}`, attempt: o.attempt ?? 1, taskId, projectId: "project123", sessionId: null, config: { shell: o.shell ?? true, repo: { url: o.url ?? `https://github.com/${NAME}`, step: "review" } } } as RunJob;
+  const job = { id: o.id ?? `run${taskId}`, attempt: o.attempt ?? 1, taskId, projectId: "project123", sessionId: o.sessionId ?? null, config: { shell: o.shell ?? true, repo: { url: o.url ?? `https://github.com/${NAME}`, step: "review" } } } as RunJob;
   const it = openReview({
     job,
     task: { name: "Secret client project", repo: structuredClone(w.saved.get(taskId)) } as TaskForRun,
