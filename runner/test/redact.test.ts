@@ -85,6 +85,49 @@ describe("known secrets", () => {
   });
 });
 
+describe("the GitHub App's key and tokens", () => {
+  // Not a key: two lines made up in its form.
+  const lines = ["MIIEvQIBADANBgkqhkiG9w0BAQEFAAOCAQ8A", "standinStandinStandinStandinStandin"];
+  const pem = `-----BEGIN PRIVATE KEY-----\n${lines.join("\n")}\n-----END PRIVATE KEY-----\n`;
+
+  it("replaces every line of the key, also in a file and in JSON", async () => {
+    const r = createRedactor({ token: TOKEN, home, secrets: [pem] });
+    for (const line of lines) {
+      expect(r.redact(`a ${line} b`)).toBe("a [redacted] b");
+      expect(await r.isIn(line)).toBe(true);
+    }
+    expect(r.redact(JSON.stringify({ pem }))).not.toContain(lines[1]);
+    expect(r.redact("-----BEGIN PRIVATE KEY-----")).toBe("-----BEGIN PRIVATE KEY-----");
+  });
+
+  it("replaces the lines of a key file with CRLF ends", async () => {
+    const r = createRedactor({ token: TOKEN, home, secrets: [pem.replaceAll("\n", "\r\n")] });
+    for (const line of lines) {
+      expect(r.redact(`a ${line} b`)).toBe("a [redacted] b");
+      expect(await r.isIn(line)).toBe(true);
+    }
+  });
+
+  it("keeps the login's values however many tokens come, and only the last tokens", async () => {
+    const r = make();
+    // Not read again: a file just written would be, whatever its time says.
+    rmSync(login());
+    for (let n = 0; n < 500; n++) r.keep(`stand-in token number ${n} of many`);
+    expect(r.redact(`${ACCESS} stand-in token number 499 of many`)).toBe("[redacted] [redacted]");
+    expect(await r.isIn("stand-in token number 490 of many")).toBe(true);
+    expect(await r.isIn("stand-in token number 0 of many")).toBe(false);
+  });
+
+  it("knows a token that it is told of, also after the login file changed", async () => {
+    const r = make();
+    r.keep("stand-in-installation-token");
+    save({ a: "stand-in/access+value=0009" });
+    old();
+    expect(r.redact("x stand-in-installation-token y")).toBe("x [redacted] y");
+    expect(await r.isIn("stand-in-installation-token")).toBe(true);
+  });
+});
+
 describe("the login file changes", () => {
   const NEXT = "stand-in/access+value=0003";
 
