@@ -53,6 +53,10 @@ const play = {
   refused: (error, text = "") => assistant([{ type: "text", text }], { error }),
   limit: (rate_limit_info) => emit({ type: "rate_limit_event", rate_limit_info }),
   retry: (error_status) => emit({ type: "system", subtype: "api_retry", attempt: 1, max_retries: 10, retry_delay_ms: 1, error_status, error: "server_error" }),
+  /** The state of the connection to the Claude app. */
+  bridge: (state) => emit({ type: "system", subtype: "bridge_state", state }),
+  /** What a person typed there. */
+  human: (text, more = {}) => emit({ type: "user", parent_tool_use_id: null, message: { role: "user", content: text }, isReplay: true, ...more }),
   sleep,
   done: (structured_output = {}) => result({ structured_output: { outcome: "completed", summary: "All done.", questions: [], files: [], ...structured_output } }),
   result,
@@ -62,6 +66,8 @@ const play = {
   hang: () => new Promise(() => {}),
   // Flags, looked for with `has`.
   silent: () => {},
+  /** The answers to Remote Control, one a call: "ok", "fail" or "silent". The last counts for all later ones. */
+  remote: () => {},
   noTools: () => {},
   stubborn: () => {},
 };
@@ -82,6 +88,7 @@ if (has("stubborn")) {
 }
 
 let begun = false;
+let connects = 0;
 createInterface({ input: process.stdin })
   .on("line", (text) => {
     const message = JSON.parse(text);
@@ -113,6 +120,13 @@ createInterface({ input: process.stdin })
       reply(request_id, { commands: [], agents: [], output_style: "default", available_output_styles: [], models: [], account: {}, hook_on_failure_supported: true, hooks_applied: true, settings_applied: true });
     } else if (request.subtype === "mcp_status") {
       reply(request_id, { mcpServers: [{ name: "tasky", status: has("noTools") ? "pending" : "connected" }] });
+    } else if (request.subtype === "remote_control") {
+      note({ remote: request });
+      const answers = steps.find(([step]) => step === "remote")?.slice(1) ?? ["ok"];
+      const how = answers[Math.min(connects++, answers.length - 1)];
+      const id = request.reattach_session_id ?? `cse_${connects}`;
+      if (how === "ok") reply(request_id, { session_url: `https://claude.ai/code/${id.replace("cse_", "session_")}`, bridge_session_id: id, keeps_session_on_exit: true });
+      if (how === "fail") send({ type: "control_response", response: { subtype: "error", request_id, error: "no connection from /home/x" } });
     } else {
       reply(request_id, {});
     }

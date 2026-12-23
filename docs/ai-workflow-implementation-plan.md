@@ -1481,15 +1481,17 @@ Later messages: `answer` sends "Answers to your questions:" and the text, `chang
 
 **Goal:** every run can be followed and guided in the Claude app, and a problem there never stops a run.
 **Depends on:** P2-13, [P0: R1–R6]. This task is written for R1 passing; see 4.7 otherwise.
-**Files:** create `runner/src/remote.ts`, `runner/test/remote.test.ts`. Change `runner/src/run.ts`, `runner/src/claude.ts`.
+**Files:** create `runner/src/remote.ts`, `runner/test/remote.test.ts`. Change `run.ts`, `reader.ts`, `outbox.ts` and `deliver.ts` in `runner/src/`.
 
 **Changes**
 
-- `connectRemote(q: Query, job: RunJob, onState): void` calls `enableRemoteControl(true, job.name, { keepSessionOnExit: true, reattachSessionId: job.remoteSessionId ?? undefined })` after the session starts, with a 30-second limit. Check that the method exists first, and keep its type in this file only, because the SDK doesn't publish it.
+- `connectRemote(q: Query, job: RunJob, onState): { changed(state), stop() }` calls `enableRemoteControl(true, job.name, { keepSessionOnExit: true, reattachSessionId: job.remoteSessionId ?? undefined })` after the session starts, with a 30-second limit. Check that the method exists first, and keep its type in this file only, because the SDK doesn't publish it.
 - Success: report `connected` with `bridge_session_id` and `session_url`. Failure: report `unavailable` and try again after 1, 5 and 15 minutes. If reattaching fails, try once without `reattachSessionId` [P0: R5].
-- `system` / `bridge_state` messages update the state. [P0: record the values]
-- Messages typed in the Claude app become `human` events. Tell them from our own by the UUIDs we sent. [P0: R2]
-- When the stage ends, report `off`. The link stays, because the session can still be read.
+- `system` / `bridge_state` messages update the state. Seen: `ready`, then `connected`. A network that was away for 60 or 270 seconds gave no other value, so any other one counts as a loss. They are no sign of life of Claude, so a run can still count as stalled.
+- Messages typed in the Claude app become `human` events. Tell them from our own by the UUIDs we sent, and from Claude Code's own, which are marked synthetic or not repeated. The answer of a command such as `/compact` is repeated like a person's message, so texts that begin with `<local-command-` are left out. [P0: R2]
+- Stop in the app ends the run as `failed` (`claude_error`), with a text that says so and no automatic retry. The runner knows it by the `terminal_reason` `aborted_streaming` or `aborted_tools` when it didn't interrupt itself.
+- `verbatimPrompts` marks only messages that the runner sends. An `@path` in any other message attaches the file. With both `block…` settings that was seen for files in the task folder only.
+- When the stage ends, report `off`, also for a run that an earlier runner left. The link stays, because the session can still be read.
 - A message in the app can't approve or move anything, because no tool does that.
 
 **T3 Code to reuse:** none. T3 Code has no claude.ai integration.

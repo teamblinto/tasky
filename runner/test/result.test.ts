@@ -14,6 +14,8 @@ const ended = (over: Partial<Ended> = {}): Ended => ({ memory: false, began: tru
 const of = (result: SDKResultMessage, over: Partial<Ended> = {}) => classify(ended({ result, ...over }));
 
 const failed = (code: string, retryable: boolean) => ({ outcome: "failed", code, retryable });
+const aborted = (reason = "aborted_streaming") => broken("error_during_execution", { terminal_reason: reason });
+const stoppedInApp = { ...failed("claude_error", false), message: "Claude was stopped in the Claude app." };
 const waiting = (minutes: number) => ({ outcome: "waiting", resumesAt: new Date(NOW + minutes * 60_000).toISOString() });
 const inSeconds = (minutes: number) => (NOW + minutes * 60_000) / 1000;
 
@@ -54,6 +56,12 @@ describe("classify", () => {
     ["an end without a result", {}, failed("claude_error", true)],
     ["any other error", { result: apiError(400) }, failed("claude_error", false)],
     ["an error of the program", { result: broken("error_during_execution") }, failed("claude_error", false)],
+    ["Stop in the Claude app", { result: aborted() }, stoppedInApp],
+    ["Stop in the Claude app during a tool call", { result: aborted("aborted_tools") }, stoppedInApp],
+    ["Stop in the Claude app while the connection was lost", { result: aborted(), retrying: true }, stoppedInApp],
+    ["Stop in the Claude app at a usage limit", { result: aborted(), refused: "rate_limit", resetsAt: inSeconds(30) }, stoppedInApp],
+    ["the same end when the time was up", { stopped: "time_limit", result: aborted() }, failed("time_limit", false)],
+    ["the same end when Claude was silent", { stopped: "stalled", result: aborted() }, failed("stalled", true)],
     ["a cancel", { stopped: "canceled", result: broken("error_during_execution") }, { outcome: "canceled" }],
     ["a cancel after all was done", { stopped: "canceled", result: success() }, { outcome: "canceled" }],
     ["a stop of the runner", { stopped: "paused", result: broken("error_during_execution") }, { outcome: "paused" }],

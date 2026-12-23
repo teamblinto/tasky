@@ -9,7 +9,7 @@ const ESC = "\u001b";
 function setup() {
   const events: NewEvent[] = [];
   const outbox = { add: (e: NewEvent) => void events.push(e), open: vi.fn(), session: vi.fn() };
-  const { read, state } = createReader({ dir: DIR, clean: cleaner((t) => t.replaceAll("tskr_secret", "[removed]"), DIR, "/home/u"), outbox });
+  const { read, state } = createReader({ dir: DIR, clean: cleaner((t) => t.replaceAll("tskr_secret", "[removed]"), DIR, "/home/u"), outbox, own: "our-uuid" });
   return { events, outbox, state, read: (m: unknown) => read(m as SDKMessage) };
 }
 const assistant = (id: string, content: unknown[], more: object = {}) => ({ type: "assistant", parent_tool_use_id: null, message: { id, content }, ...more });
@@ -56,6 +56,34 @@ describe("the reader", () => {
     expect(t.state.open.size).toBe(1);
     t.read(answer("t1"));
     expect([t.events, t.state.open.size, t.state.tools]).toEqual([[], 0, true]);
+  });
+
+  it("makes an event of what a person types in the Claude app, once, and of nothing else that looks like it", () => {
+    const t = setup();
+    const said = (uuid: string, content: unknown, more: object = {}) => t.read({ type: "user", parent_tool_use_id: null, uuid, isReplay: true, message: { role: "user", content }, ...more });
+    said("our-uuid", "the task");
+    said("u1", `Look at ${DIR}/a.md, tskr_secret`);
+    said("u1", "again");
+    said("u2", [{ type: "text", text: "And" }, { type: "image" }, { type: "text", text: "this" }], { isReplay: undefined, origin: { kind: "human" } });
+    // Claude Code's own.
+    said("u3", "[Request interrupted by user]", { isReplay: undefined });
+    said("u4", "Give the result now", { isSynthetic: true });
+    said("u5", "for a subagent", { parent_tool_use_id: "t1" });
+    said("u6", "a task ended", { origin: { kind: "task-notification" } });
+    said("u7", [{ type: "tool_result", tool_use_id: "t9", content: "x" }]);
+    said("u8", [{ type: "image" }]);
+    said("u9", "<local-command-stdout>Compacted </local-command-stdout>");
+    // As Claude Code repeats a command.
+    said("u10", "<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args>keep the plan</command-args>");
+    said("u11", "<command-name>/context</command-name>\n            <command-message>context</command-message>\n            <command-args></command-args>");
+    expect(t.events).toEqual([
+      { kind: "human", payload: { text: "Look at a.md, [removed]" } },
+      { kind: "human", payload: { text: "And\nthis" } },
+      { kind: "human", payload: { text: "/compact keep the plan" } },
+      { kind: "human", payload: { text: "/context" } },
+    ]);
+    // Only Claude's own words show that it took the task.
+    expect(t.outbox.open).not.toHaveBeenCalled();
   });
 
   it("remembers a limit or a lost connection until Claude speaks again", () => {

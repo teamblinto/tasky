@@ -444,8 +444,9 @@ function createClaim(file: string, n: number, head: Head, o: Options, found?: Fo
           const lost = unsent - rest.length;
           unsent = rest.length;
           bytes = rest.reduce((sum, line) => sum + line.text.length, 0);
-          add({ kind: "note", payload: { text: `The runner could not read ${lost} events of this run from its disk, so they are missing here.` } });
-          return [];
+          if (lost) add({ kind: "note", payload: { text: `The runner could not read ${lost} events of this run from its disk, so they are missing here.` } });
+          // The note goes now, from memory: written to this file, it might not be readable either.
+          end = at;
         }
       }
       if (events.length) return fly(end, 0);

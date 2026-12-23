@@ -42,8 +42,8 @@ export function queryOptions(job: RunJob, dir: string, deps: ClaudeDeps): Option
     env: { ...deps.env, ...(sessionId ? { MCP_CONNECTION_NONBLOCKING: "0" } : {}) },
     spawnClaudeCodeProcess: deps.spawnClaudeCodeProcess,
     stderr: deps.stderr,
-    // Claude Code runs as "default" instead while it scrubs the environment of what it starts. Then
-    // too, what isn't allowed is refused, since nothing here answers its questions.
+    // Claude Code runs as "default" instead while it scrubs the environment of what it starts. It may
+    // then ask someone in the Claude app for what isn't allowed. The guard refuses that all the same.
     permissionMode: "dontAsk",
     settingSources: [],
     strictMcpConfig: true,
@@ -56,6 +56,7 @@ export function queryOptions(job: RunJob, dir: string, deps: ClaudeDeps): Option
     // Without `onFailure` a hook that throws lets the call through.
     hooks: { PreToolUse: [{ onFailure: "block", hooks: [async (input) => guard(input as PreToolUseHookInput, ctx)] }] },
     settings: {
+      // `verbatimPrompts` marks only what is sent from here. These alone keep an @path that someone types in the Claude app in the folder.
       permissions: { blockReadsOutsideWorkingDirectories: true, blockWritesOutsideWorkingDirectories: true, disableBypassPermissionsMode: "disable" },
       cleanupPeriodDays: 365,
     },

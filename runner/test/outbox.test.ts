@@ -99,6 +99,38 @@ describe("the outbox", () => {
     box.abandon();
   });
 
+  it("tells the link to the Claude app at once, and never loses it to a later state", async () => {
+    const answers: ((reply: EventsReply) => void)[] = [];
+    const { box, sent } = setup(() => new Promise((done) => answers.push(done)));
+    box.remote({ state: "unavailable" });
+    await pass(0);
+    box.remote({ state: "connected", sessionId: "cse_1", url: "https://claude.ai/code/session_1" });
+    box.remote({ state: "off" });
+    answers[0]({ cancel: false });
+    await pass(0);
+    answers[1]({ cancel: false });
+    await pass(0);
+    expect(sent.map((s) => [s.at, s.body.remote])).toEqual([
+      [0, { state: "unavailable" }],
+      [0, { state: "off", sessionId: "cse_1", url: "https://claude.ai/code/session_1" }],
+    ]);
+    box.abandon();
+  });
+
+  it("tells the last state also when it closes, with the last events in one call", async () => {
+    const { box, sent } = setup();
+    box.remote({ state: "off" });
+    await box.close();
+    expect(sent.map((s) => [s.seqs, s.body.remote])).toEqual([[[], { state: "off" }]]);
+
+    const more = setup();
+    more.box.open();
+    more.box.add(say("a"));
+    more.box.remote({ state: "off" });
+    await more.box.close();
+    expect(more.sent.map((s) => [s.seqs, s.body.remote])).toEqual([[[7], { state: "off" }]]);
+  });
+
   it("tells what was used with every call once Claude has answered, also in silence", async () => {
     const { box, sent } = setup();
     await pass(5000);

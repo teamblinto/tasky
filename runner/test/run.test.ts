@@ -61,7 +61,7 @@ const newJob = (more: Partial<RunJob> = {}): RunJob => ({
 const limits = (more: object) => ({ config: { ...newJob().config, limits: { turns: 60, minutes: 30, usd: 5, ...more } } });
 
 type Step = [string, ...unknown[]];
-type Note = { start?: number; args?: string[]; session_id?: string; message?: string; tool?: string; answer?: { content: { text: string }[]; isError?: boolean } } | string;
+type Note = { start?: number; args?: string[]; session_id?: string; message?: string; tool?: string; answer?: { content: { text: string }[]; isError?: boolean }; remote?: { name: string; keep_session_on_exit: boolean; reattach_session_id?: string } } | string;
 const alive = (pid: number) => {
   try {
     return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, "utf8"));
@@ -334,6 +334,63 @@ describe("a run that Claude ends", () => {
       expect(wait).toBeGreaterThan(14 * 60_000);
       expect(wait).toBeLessThanOrEqual(15 * 60_000);
     }
+  });
+});
+
+describe("a run in the Claude app", () => {
+  type Run = Awaited<ReturnType<Awaited<ReturnType<typeof setup>>["run"]>>;
+  const remotes = (r: Pick<Run, "calls">) => r.calls().flatMap((c) => c.remote ?? []);
+  const asked = (r: Pick<Run, "notes">) => r.notes().flatMap((n) => (typeof n === "object" && n.remote ? [n.remote] : []));
+  const link = (id: string) => ({ state: "connected", sessionId: `cse_${id}`, url: `https://claude.ai/code/session_${id}` });
+  const texts = (r: Pick<Run, "events">) => r.events().map((e) => [e.kind, (e.payload as { text: string }).text]);
+
+  it("has a link there from its start, and is off at its end", async () => {
+    const t = await setup();
+    const r = await t.run([["sleep", 200], ["say", "Hello"], ["bridge", "ready"], ["bridge", "connected"], ["sleep", 200], ["done"]]);
+    expect(asked(r)).toMatchObject([{ name: "Homepage copy · Plan", keep_session_on_exit: true }]);
+    expect(remotes(r)).toEqual([link("1"), { state: "off" }]);
+    // Before Claude said anything.
+    expect(r.calls().findIndex((c) => c.remote)).toBeLessThan(r.calls().findIndex((c) => c.events.length));
+  });
+
+  it("is the same one after a pause or an answer", async () => {
+    const t = await setup();
+    const r = await t.run([["say", "Hello"], ["sleep", 100], ["done"]], newJob({ sessionId: "11111111-1111-4111-8111-111111111111", remoteSessionId: "cse_7", next: { kind: "answer", text: "Blue" } }));
+    expect(asked(r).map((a) => a.reattach_session_id)).toEqual(["cse_7"]);
+    expect(remotes(r)[0]).toEqual(link("7"));
+  });
+
+  it("shows what a person typed there, but not what Claude was told from here", async () => {
+    const t = await setup();
+    const r = await t.run([["say", "Hello"], ["human", `Make it blue, ${TOKEN}`], ["say", "Blue"], ["done"]]);
+    expect(texts(r)).toEqual([["message", "Hello"], ["human", expect.stringMatching(/^Make it blue, \[/)], ["message", "Blue"]]);
+  });
+
+  it.each([["silent"], ["fail"]])("goes on as always when the app gives no connection: %s", async (how) => {
+    const t = await setup({ times: { remote: { answer: 50, again: [] } } });
+    const r = await t.run([["remote", how], ["say", "Hello"], ["sleep", 200], ["done"]]);
+    expect(r.body.outcome).toBe("completed");
+    expect(remotes(r)).toEqual([{ state: "unavailable" }, { state: "off" }]);
+    expect(t.lines.join()).not.toContain("/home/x");
+  });
+
+  it("connects later, also after a drop", async () => {
+    const t = await setup({ times: { remote: { answer: 50, again: [50] } } });
+    const r = await t.run([["remote", "fail", "ok"], ["say", "Hello"], ["sleep", 250], ["bridge", "connected"], ["bridge", "failed"], ["sleep", 250], ["done"]]);
+    expect(remotes(r).map((x) => x.state)).toEqual(["unavailable", "connected", "unavailable", "connected", "off"]);
+    expect(asked(r).map((a) => a.reattach_session_id)).toEqual([undefined, undefined, "cse_2"]);
+  });
+
+  it("ends for good when a person stops it there, also while Claude was trying again", async () => {
+    const t = await setup();
+    const r = await t.run([["say", "Hello"], ["retry", null], ["failed", { terminal_reason: "aborted_streaming" }]]);
+    expect(r.body).toMatchObject({ outcome: "failed", code: "claude_error", message: "Claude was stopped in the Claude app.", retryable: false });
+  });
+
+  it("isn't taken for alive because its connection comes and goes", async () => {
+    const t = await setup({ times: { stalled: 300 } });
+    const r = await t.run([["say", "Hello"], ...Array.from({ length: 20 }, (): Step[] => [["bridge", "connected"], ["sleep", 100]]).flat(), ["done"]]);
+    expect(r.body).toMatchObject({ outcome: "failed", code: "stalled" });
   });
 });
 

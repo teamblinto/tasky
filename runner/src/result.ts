@@ -81,6 +81,8 @@ export function classify(ended: Ended): Outcome {
 function failure({ result, refused, resetsAt, retrying, began, now }: Ended): Outcome {
   const reason = result?.terminal_reason;
   const subtype = result?.subtype;
+  // Only an interrupt ends it so. The runner's own were seen to above, so a person did it. First here: it must not start again by itself, also at a limit.
+  if (reason === "aborted_streaming" || reason === "aborted_tools") return fail("claude_error", "Claude was stopped in the Claude app.");
   if (subtype === "error_max_turns" || reason === "max_turns") return fail("turn_limit", "Claude reached the turn limit of this stage.");
   if (subtype === "error_max_budget_usd" || reason === "budget_exhausted") return fail("size_limit", "Claude reached the cost limit of this stage.");
   if (subtype === "error_max_structured_output_retries" || reason === "structured_output_retry_exhausted") return fail("bad_result", "Claude did not give a valid result.");
