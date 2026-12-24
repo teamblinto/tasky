@@ -5,6 +5,7 @@
 // The content rules catch the usual cases; they are no proof.
 import { isBuiltin } from "node:module";
 import path from "node:path";
+import { bindings, read as readSource, type Source } from "./source.ts";
 
 export type Risk = { file: string; reason: string };
 
@@ -26,8 +27,10 @@ const ORDINARY = [
 
 const PROTECTED: [RegExp, string][] = [
   // Every address of the API says itself who may call it.
-  [/^app\/(?:(?:api|login|no-access|oauth|create-workspace|deleted-workspaces)\/|page\.tsx$|\[workspace\]\/(?:layout|SignInRedirect)\.tsx$)/, "sign-in, access or the API"],
+  [/^app\/(?:(?:api|login|no-access|oauth|create-workspace|deleted-workspaces)\/|page\.tsx$|\[workspace\]\/(?:layout|SignInRedirect)\.tsx$|(?:.*\/)?route\.ts$)/, "sign-in, access or the API"],
   [/^server\/(?:(?:apiTokens|auth|bucket|connectedApps|files|headers|log|members|mutation|mutations|oauth|places|policy|push|sse|tokens|workspaces)\.ts$|collab\/|mcp\/(?:http|tool)\.ts$)/, "sign-in, access or tokens"],
+  // What each person gets to see.
+  [/^server\/(?:exports|snapshot)\.ts$/, "what each person gets to see"],
   [/^ui\/(?:settings\/(?:ApiTokensSection|AiAppsSection|WorkspaceLifecycle)|places\/ProjectShareDialog)\.tsx$/, "sign-in, access or tokens"],
   // richText.ts cleans what people write; ids.ts and docNames.ts check the names a request may use.
   [/^lib\/(?:docNames|files|ids|integrations|mcp|richText|routes|settingsAccess|workspaceLifecycle|workspaceSlug)\.ts$/, "sign-in, access or tokens"],
@@ -76,12 +79,14 @@ const IMPORTS: [RegExp, RegExp, string][] = [
   [/^(?:server|db)\//, /^(?:server|lib)\/|^db\/(?:client|schema)\.ts$/, "new import of protected code, or from outside server/, lib/, db/ and packages"],
 ];
 
+/** The path an import names, if it is one of this repository. */
+const localPath = (file: string, spec: string) => (spec.startsWith("@/") ? path.posix.normalize(spec.slice(2)) : spec.startsWith(".") ? path.posix.join(path.posix.dirname(file), spec) : undefined);
+
 function allowed(file: string, spec: string, places: RegExp): boolean {
-  const local = spec.startsWith("@/") ? spec.slice(2) : spec.startsWith(".") ? path.posix.join(path.posix.dirname(file), spec) : undefined;
+  const name = localPath(file, spec);
   // An escape can spell `..`; so can a path inside a package.
   if (spec.includes("\\")) return false;
-  if (local !== undefined) {
-    const name = path.posix.normalize(local);
+  if (name !== undefined) {
     return places.test(name) && (!name.startsWith("server/") || isOrdinary(name));
   }
   return !/^[/#]|:|(?:^|\/)\.\.?(?:\/|$)/.test(spec) && !isBuiltin(spec);
@@ -127,7 +132,7 @@ const VITEST = /^import \{ (?:\w+, )*describe(?:, \w+)* \} from "vitest";$/m;
 function usualStart(source: string): boolean {
   const start = DB_START.exec(source);
   if (!start) return false;
-  const before = source.slice(0, start.index);
+  const before = readSource(source.slice(0, start.index)).code.join("\n");
   const rest = plain(before + source.slice(start.index + start[0].length)).replace(/\bskipIf\(!hasDb\b/g, "");
   return VITEST.test(before) && !/\bprocess\b/.test(plain(before)) && !/hasDb|REQUIRE_DB|\bvi\.mock\b|\bhoisted\b/.test(rest);
 }
@@ -148,33 +153,98 @@ function kept(before: string[], after: string[]): boolean {
 
 // Who may do what is also decided inside ordinary files: by these calls, by
 // whose row it is, and by the holds on the AI workflow.
-const CHECK = new RegExp(
-  [
-    String.raw`(?<![\w$])(?:(?:allow|assert|can|may|require|visible)[A-Z][\w$]*|load(?:AccessData|Comment|Entry|Note|Task)|lockSubtree|membershipFor|activeRoles|isManager|isProjectMember|notificationRecipient|docAccess|openProject|timeable|sprintChangesAllowed|forbidden|notFound|HttpError|safeUrl|safeImageSrc|sanitizeRichHtml|hold(?:Workflow|Workspace)|lockWorkflows|runsAfterStatus|cancelRuns|validRepoStages)\s*\(`,
-    String.raw`\b(?:role|roles|workspaceId|userId|ownerId|authorId|deletedBy|shared|sharedWithWorkspace)\b`,
-  ].join("|"),
-);
+const CALLS = String.raw`(?:allow|assert|can|may|require|visible)[A-Z][\w$]*|load(?:AccessData|Comment|Entry|Note|Task)|lockSubtree|membershipFor|activeRoles|isManager|isProjectMember|notificationRecipient|docAccess|openProject|timeable|sprintChangesAllowed|forbidden|notFound|HttpError|safeUrl|safeImageSrc|sanitizeRichHtml|hold(?:Workflow|Workspace)|lockWorkflows|runsAfterStatus|cancelRuns|validRepoStages`;
+const ACCESS_NAME = new RegExp(`^(?:${CALLS})$`);
+const WORDS = String.raw`\b(?:role|roles|workspaceId|userId|ownerId|authorId|deletedBy|shared|sharedWithWorkspace)\b`;
+// An AI app that may only read doesn't get the tools of another kind.
+const KIND = /\bkind\b.*["'](?:read|write|danger)["']/;
+/** Access names that ordinary files export. All others come from protected ones. */
+const HOMES = new Set(["loadTask server/tasks", "canSetLeave lib/sprints", "canSetLeave lib/sprintMutations", "canNestUnder lib/tasks"]);
+/** The protected files whose functions check access or clean what people write. */
+const CHECKERS = /^(?:server\/(?:files|members|places|policy)|lib\/(?:richText|settingsAccess))\.ts$/;
 /** Of one check, so that a file made to be slow is not. */
 const MAX_LINES = 100;
-/** The lines that check access, as they are indented, each with the rest of its condition and up to its last closing bracket. */
-function checks(source: string): string[] {
-  const all = code(source).split("\n");
+
+const withEnd = (name: string) => (/\.tsx?$/.test(name) ? name : `${name}.ts`);
+const isGuarded = (file: string, spec: string) => {
+  const name = localPath(file, spec);
+  return name !== undefined && (guarded(withEnd(name)) !== undefined || guarded(`${name}.tsx`) !== undefined);
+};
+const word = (names: Iterable<string>) => [...names].map((name) => name.replaceAll("$", "\\$")).join("|");
+
+/** The names that check access in a file as it was: the known ones, those from the files that check it, and its own small functions around them. */
+function checkNames(file: string, before: Source): RegExp {
+  const names = new Set(bindings(before).filter(({ spec }) => CHECKERS.test(withEnd(localPath(file, spec) ?? ""))).map(({ name }) => name).filter((name) => /^[\w$]+$/.test(name)));
+  const pattern = () => new RegExp(`(?<![\\w$])(?:${[CALLS, word(names)].filter(Boolean).join("|")})\\s*\\(|${WORDS}`);
+  for (let size = -1; size !== names.size; ) {
+    size = names.size;
+    const check = pattern();
+    before.code.forEach((line, at) => {
+      const name = /^\s*(?:export )?(?:(?:async )?function|const) ([\w$]+)/.exec(line)?.[1];
+      if (!name || names.has(name)) return;
+      const indent = /^\s*/.exec(line)![0];
+      let end = at + 1;
+      while (end < before.code.length && end - at < SMALL && (!before.code[end]!.trim() || before.code[end]!.startsWith(`${indent} `))) end++;
+      const isFunction = /function |=>|= new Set\(/.test(line);
+      if (isFunction && end - at < SMALL && before.code.slice(at, end).some((inside) => check.test(inside))) names.add(name);
+    });
+  }
+  return new RegExp(`${pattern().source}|(?<![\\w$.])(?:${word(names) || "(?!)"})\\.has\\(`);
+}
+/** Lines of a function that is little more than a check. */
+const SMALL = 20;
+
+/**
+ * The lines that check access, as they are indented, each with the rest of
+ * its condition, up to its last closing bracket, and with what stands around it.
+ */
+function checks(source: Source, check: RegExp): string[] {
+  const all = source.code;
   return all.flatMap((line, at) => {
-    if (!CHECK.test(line)) return [];
+    const kind = KIND.test(line);
+    if (!kind && !check.test(line)) return [];
     let start = at;
-    while (start > Math.max(0, at - MAX_LINES) && /(?:[(!?=]|&&|\|\|)\s*$/.test(all[start - 1]!)) start--;
+    for (let above = at - 1; above >= Math.max(0, at - MAX_LINES); above--) {
+      const text = all[above]!;
+      if (!text.trim()) continue;
+      // An unfinished condition, or an `if (...)`, `else` or `=>` without a brace.
+      if (!/(?:[(!?=]|&&|\|\||=>|\belse)\s*$/.test(text) && !(/\)\s*$/.test(text) && !/^\s*[.?:&|)]/.test(all[start]!))) break;
+      start = above;
+    }
     let end = start;
     for (let open = 0; end < Math.min(all.length, at + MAX_LINES); end++) {
       open += all[end]!.split("(").length - all[end]!.split(")").length;
       if (end >= at && open <= 0 && !/^\s*(?:&&|\|\||\?|:)/.test(all[end + 1] ?? "")) break;
     }
-    return [all.slice(start, end + 1).join("\n")];
+    const tool = kind ? all.slice(Math.max(0, at - 10), at).findLast((above) => /\bname:/.test(above)) : "";
+    return [[source.around[start], tool, ...all.slice(start, end + 1)].join("\n")];
   });
+}
+
+/** Whether a check may be another function than before, under the same name. */
+function replaced(file: string, before: Source, after: Source): boolean {
+  const key = ({ name, from, spec }: { name: string; from: string; spec: string }) => `${name} ${from} ${localPath(file, spec) ?? spec}`;
+  const was = bindings(before);
+  const is = bindings(after);
+  const known = new Set(is.map(key));
+  const text = after.code.join("\n");
+  const used = (name: string) => new RegExp(`(?<![\\w$])${name.replaceAll("$", "\\$")}(?![\\w$])`).test(text);
+  const access = was.filter(({ name, from, spec }) => ACCESS_NAME.test(name) || ACCESS_NAME.test(from) || isGuarded(file, spec));
+  if (access.some((it) => !known.has(key(it)) && used(it.name))) return true;
+  const old = new Set(was.map(key));
+  const home = (spec: string) => (localPath(file, spec) ?? "").replace(/\.ts$/, "");
+  if (is.some((it) => !old.has(key(it)) && (ACCESS_NAME.test(it.name) || ACCESS_NAME.test(it.from)) && !(it.name === it.from && (isGuarded(file, it.spec) || HOMES.has(`${it.name} ${home(it.spec)}`))))) return true;
+  // The name of a check anywhere but in its call: given to something else, or handed on.
+  const names = word(new Set(access.map(({ name }) => name).filter((name) => /^[a-z][\w$]*$/.test(name))));
+  if (!names) return false;
+  const other = new RegExp(`(?<![\\w$.])(?:${names})(?![\\w$]|\\s*\\()|\\bfunction\\*?\\s+(?:${names})\\b`);
+  const rest = (source: Source) => source.code.join("\n").replace(/(?<![\w$.])import\s[^"';()]{1,3000}?from\s*(["'])[^"'\n]+\1/g, "").split("\n").map((line) => line.trim()).filter((line) => other.test(line));
+  return more(rest(before), rest(after));
 }
 
 const NEW_IN_CODE: [RegExp, string][] = [
   [/["']use server["']/, '"use server"'],
-  [/\bprocess\.env\b/, "process.env"],
+  [/\bprocess\??\.env\b|\bprocess\s*(?:\?\.)?\[|=\s*(?:globalThis\.)?process\b(?![.?])/, "process.env"],
   [/\b(?:innerHTML|outerHTML|insertAdjacentHTML|setHTMLUnsafe|srcDoc)\b/, "raw HTML"],
   [/\bdangerouslySetInnerHTML\b/, "dangerouslySetInnerHTML"],
   [/<script\b|\bnext\/script\b/, "script on the page"],
@@ -183,11 +253,57 @@ const NEW_IN_CODE: [RegExp, string][] = [
   [/\bsql\.raw\b|\b(?:alter|create|drop|truncate)\s+(?:column|database|index|role|schema|table|type)\b/i, "raw SQL or change of a table"],
 ];
 /** In server/ and app/: the tables that sign-in, access, tokens and the AI workflow are kept in. */
-const TABLES = /\b(?:creatorAllowlist|apiTokens|placeAccess|oauth[A-Z]\w*|aiRun\w*|projectWorkflows|workflowStages|auditLog)\b|\bschema\.(?:session|account|verification|jwks)\b|\.(?:insert|update|delete)\(\s*schema\.(?:user|memberships|workspaces)\b/;
+const TABLES = /\b(?:creatorAllowlist|apiTokens|placeAccess|pushSubscriptions|memberships|oauth[A-Z]\w*|aiRun\w*|projectWorkflows|workflowStages|auditLog)\b|\bschema\.(?:user|session|account|verification|jwks)\b|\.(?:insert|update|delete)\(\s*schema\.workspaces\b/;
+/** The tables under another name, which TABLES wouldn't see. */
+const SCHEMA = /(?<!\bas )\bschema\b(?!\.\w|\??:)|\bschema\.(?=\W|$)/;
+const RAW = /\bexecute\b|\.raw\b|\bStringChunk\b|\bgetPool\b|\$client\b|["'](?:pg|postgres)["']/;
+/** In SQL, single-spaced: a statement that writes, or one of the tables above. */
+const SQL_WRITES = /\b(?:insert into|delete from|merge into|update \S+(?: \w+)? set|truncate|grant|revoke|copy)\b/i;
+const SQL_NAMES = /\b(?:from|join|into|update|only|table|using) (?:"?public"?\.)?"?(?:session|account|verification|jwks|oauth_\w+|creator_allowlist|memberships|workspaces|place_access|api_tokens|push_subscriptions|audit_log|ai_\w+|project_workflows|workflow_stages|user)\b/i;
+const DELETE = /\.delete\s*\(|\bdelete\b\s*["'\]},:]/;
+
+/** Every line with a delete, with the rest of its statement. */
+const deletes = ({ code }: Source) =>
+  code.flatMap((line, at) => {
+    if (!DELETE.test(line)) return [];
+    let end = at;
+    for (let open = 0; end < Math.min(code.length, at + MAX_LINES); end++) {
+      open += code[end]!.split("(").length - code[end]!.split(")").length;
+      if (open <= 0 && !/^\s*\./.test(code[end + 1] ?? "")) break;
+    }
+    return [code.slice(at, end + 1).map((part) => part.trim()).join("\n")];
+  });
+
 /** Tailwind runs a stylesheet's plugins when it builds. */
 const CSS_LOADS = /@(?:import|plugin|config|source|reference)|\/\/|\\|\burl\((?!["']?(?:\/|data:))/i;
 
+/** JSX isn't read closely: there the lines count as they are. */
+const readTsx = (source: string): Source => ({ ...readSource(""), code: code(source).split("\n"), templates: [], around: [] });
+
+function access(file: string, before: string, after: string): string[] {
+  const reasons: string[] = [];
+  const [was, is] = [before, after].map(file.endsWith(".tsx") ? readTsx : readSource) as [Source, Source];
+  if (is.open) return ["code that can't be followed"];
+  const check = checkNames(file, was);
+  if (!kept(checks(was, check), checks(is, check)) || replaced(file, was, is)) reasons.push("an access check is changed, moved or removed");
+  if (file.startsWith("lib/")) return reasons;
+  const each = (pattern: RegExp) => [(line: string) => line, plain].some((as) => more(was.code.map((line) => as(line).trim()).filter((line) => pattern.test(line)), is.code.map((line) => as(line).trim()).filter((line) => pattern.test(line))));
+  const named = (source: Source) => bindings(source).filter(({ from, spec }) => from !== "*" && /^db\/schema(?:\.ts)?$/.test(localPath(file, spec) ?? "")).map(({ from }) => from);
+  const sql = (source: Source, pattern: RegExp) => source.templates.filter((text) => pattern.test(plain(text)));
+  if (each(TABLES) || each(SCHEMA) || more(named(was), named(is)) || more(sql(was, SQL_NAMES), sql(is, SQL_NAMES))) reasons.push("new use of a table for sign-in, access, tokens or the AI workflow");
+  if (!kept(lines(was.code.join("\n"), TABLES), lines(is.code.join("\n"), TABLES))) reasons.push("a line about a table for sign-in, access, tokens or the AI workflow is changed or removed");
+  if (each(RAW) || more(sql(was, SQL_WRITES), sql(is, SQL_WRITES))) reasons.push("new raw SQL");
+  if (more(deletes(was), deletes(is))) reasons.push("new or changed code that deletes for good");
+  return reasons;
+}
+
+/** Characters of a text file. The largest here has 164,000. */
+const MAX_LENGTH = 250_000;
+/** Comments that begin and never end take the longest to read. */
+const unclosed = (source: string) => source.split("/*").length - source.split("*/").length > 20;
+
 function content(file: string, before: string, after: string): string[] {
+  if (after.length > MAX_LENGTH || before.length > MAX_LENGTH || unclosed(after)) return ["too large or too odd to check"];
   const reasons: string[] = [];
   if (UNUSUAL_LINE_END.test(after)) reasons.push("an unusual line end");
   if (file.startsWith("tests/")) {
@@ -199,8 +315,7 @@ function content(file: string, before: string, after: string): string[] {
     if (more(lines(before, CSS_LOADS), lines(after, CSS_LOADS))) reasons.push("a stylesheet loads something new, or has a new escape");
     return reasons;
   }
-  if (/^(?:server|app|lib)\//.test(file) && !kept(checks(before), checks(after))) reasons.push("an access check is changed, moved or removed");
-  if (/^(?:server|app)\//.test(file) && more(lines(before, TABLES), lines(after, TABLES))) reasons.push("new use of a table for sign-in, access, tokens or the AI workflow");
+  if (/^(?:server|app|lib)\//.test(file)) reasons.push(...access(file, before, after));
   const rule = IMPORTS.find(([place]) => place.test(file));
   if (rule) {
     for (const [pattern, what] of NEW_IN_CODE) {

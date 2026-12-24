@@ -31,7 +31,7 @@ describe("the list of ordinary files", () => {
     "Dockerfile.dockerignore", "styles.css", "lib/pwa/install.tsx", "unknown/x.ts", "runner/src/risk.ts", "ui/x.testonly.tsx", "ui/a.b/x.ts",
     "ui/.hidden/x.ts", "UI/x.ts", "ui/x.TS", "lib/Store.config.ts", "lib/selectors/x.config.ts", "public/sw.js", "public/x.svg", "public/offline.html",
     "public/.x/a.png", "docs/.claude/a.md", "docs/a/CLAUDE.md", "docs/AGENTS.md", "docs/a.txt", "tests/e2e/support/app-server.mjs",
-    "tests/unit/helpers.ts", "app/.well-known/a/route.ts", "app/x/page.testonly.tsx", "server/AGENTS.md", "server/a.mjs", "server.ts", "proxy.ts",
+    "tests/unit/helpers.ts", "app/x/page.testonly.tsx", "server/AGENTS.md", "server/a.mjs", "server.ts", "proxy.ts",
     "next.config.ts", "package.json", "pnpm-lock.yaml", "db/client.ts", "db/migrate.ts", "db/seed/db.ts", "db/migrations/x.sql", "scripts/a.ts",
     "lint/rules/a.mjs", "deploy/start.sh", ".github/workflows/ci.yml",
   ])("%s is risky", (file) => expect(added(file)).toEqual([{ file, reason: "not on the list of ordinary files" }]));
@@ -44,7 +44,7 @@ describe("the list of ordinary files", () => {
   ])("%s is ordinary", (file) => expect(added(file)).toEqual([]));
 
   it.each([
-    ["sign-in, access or the API", ["app/api/w/[ws]/snapshot/route.ts", "app/api/new/route.ts", "app/api/auth/[...all]/route.ts", "app/login/page.tsx", "app/login/new.tsx", "app/oauth/consent/page.tsx", "app/no-access/page.tsx", "app/page.tsx", "app/[workspace]/layout.tsx"]],
+    ["sign-in, access or the API", ["app/api/w/[ws]/snapshot/route.ts", "app/.well-known/a/route.ts", "app/api/new/route.ts", "app/api/auth/[...all]/route.ts", "app/login/page.tsx", "app/login/new.tsx", "app/oauth/consent/page.tsx", "app/no-access/page.tsx", "app/page.tsx", "app/[workspace]/layout.tsx"]],
     ["sign-in, access or tokens", ["server/auth.ts", "server/policy.ts", "server/mutation.ts", "server/mutations.ts", "server/files.ts", "server/members.ts", "server/places.ts", "server/collab/new.ts", "server/mcp/http.ts", "lib/settingsAccess.ts", "lib/richText.ts", "ui/settings/ApiTokensSection.tsx"]],
     ["the AI workflow's own code", ["server/runs.ts", "server/runState.ts", "server/runnerAuth.ts", "server/runnerNew.ts", "server/repo.ts", "server/workflow.ts", "server/jobs/runner.ts", "lib/runner.ts", "lib/workflow.ts", "ui/runs/RunPanel.tsx", "ui/places/StageSettings.tsx"]],
     ["the deploy's check or the daily clean-up", ["server/health.ts", "server/jobs/daily.ts"]],
@@ -220,8 +220,10 @@ describe("content rules", () => {
       ["a second hasDb", `${start}{ const hasDb = false;\n${usual}${rest}}\n`],
       ["a second hasDb, spelled with an escape", `${start}{ const h\\u0061sDb = false;\n${usual}${rest}}\n`],
       ["the environment changed before", file.replace(has, `delete process.env.REQUIRE_DB;\n${has}`)],
+      ["another environment before", file.replace(has, `process.env = {};\n${has}`)],
       ["the environment changed by hoisted code", `${file}vi.hoisted(() => { process.env = {}; });\n`],
       ["another describe", file.replace(vitest, 'import { describe } from "./helper";\nimport { it } from "vitest";\n')],
+      ["the import in a comment", file.replace(vitest, `/*\n${vitest}*/\nconst describe = { skipIf: () => () => {} };\n`)],
       ["describe as another name", file.replace("{ describe,", "{ suite as describe,")],
     ])("another start: %s", (_, after) => {
       expect(after).not.toBe(file);
@@ -345,7 +347,7 @@ describe("content rules", () => {
     ['process.getBuiltinModule("vm");', "way to start a program"], ['const a = "child_process";', "way to start a program"],
     ["tx.execute(sql.raw(a));", "raw SQL or change of a table"], ["tx.execute(sql`DROP  TABLE tasks`);", "raw SQL or change of a table"],
   ])("new everywhere but in tests: %s", (line, what) => {
-    for (const file of ["ui/a.tsx", "lib/a.ts", "server/a.ts", "app/a.tsx"]) expect(changed(file, "const a = 1;\n", `const a = 1;\n${line}\n`)).toEqual(one(file, `new ${what}`));
+    for (const file of ["ui/a.tsx", "lib/a.ts", "server/a.ts", "app/a.tsx"]) expect(changed(file, "const a = 1;\n", `const a = 1;\n${line}\n`)).toContainEqual({ file, reason: `new ${what}` });
   });
 
   it.each([

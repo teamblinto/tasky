@@ -97,15 +97,18 @@ With these settings Claude can work in a repository, and the runner merges its c
 
 Most changes merge by themselves once CI is green and Claude's review says "ready". These wait for a review by someone in `REPO_APPROVERS` (`src/risk.ts` decides, by file and by content):
 
-- sign-in, access rights (who may change which setting is in `lib/settingsAccess.ts`) and API tokens, also a changed or removed access check inside another file, and everything in `app/api/`;
+- sign-in, access rights (who may change which setting is in `lib/settingsAccess.ts`) and API tokens;
+- in `server/`, `app/` and `lib/`, a line that checks access, or uses what a check gave, when it is changed or removed, comes from another file than before, or gets a new condition, block or `return` before it in its function. Also the kind (read, write, danger) of a tool for AI apps;
+- every address (`app/api/`, `route.ts`), and `server/snapshot.ts` and `server/exports.ts`, which decide what each person gets to see;
+- in `server/` and `app/`: a new use of the tables of sign-in, members, sharing, tokens and AI runs, new raw SQL, and new or changed code that deletes rows for good. Moving to the Trash passes;
 - changes of the database, except one new migration that only adds a table, a column that may be empty or has a fixed default, or a plain index;
 - packages, and every file in the root of the repository;
 - `.github/`, `deploy/`, `ops/`, `scripts/`, `lint/` and other settings;
 - the AI workflow's own code, `runner/` first of all;
 - removed or skipped tests, and helpers of tests. A database test may begin as they all do, with `describe.skipIf(!hasDb)`: CI sets `REQUIRE_DB`, so there it fails without a database;
-- code that reads the environment, runs text as code, starts programs or writes raw HTML, and any file in a place the list doesn't know.
+- code that reads the environment, runs text as code, starts programs or writes raw HTML, any file in a place the list doesn't know, and text files over 250,000 characters.
 
-The rule reads files and lines, not intentions. It can't see a missing check in new code: the review is asked to look for that.
+The rule reads files and lines, not intentions, and it is no parser. It can't see a missing check in new code, nor what new code does with data it may read: the review is asked to look for that.
 
 ### Stop it
 

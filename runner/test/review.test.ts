@@ -676,7 +676,7 @@ describe.skipIf(windows)("the review stage", () => {
       const { end } = await run();
       expect(end).toMatchObject({ outcome: "blocked", summary: "It looks right.", reason: expect.stringMatching(/approving review[^]*live site[^]*can't be undone/) });
       expect(w.reports.at(-1)).toMatchObject({ state: "waiting", commit: w.headOf(B1), reasons: [{ file: "db/schema.ts" }, { file: "runner/x.ts" }] });
-      expect(w.comments).toEqual([{ approvers: true, text: expect.stringMatching(/db\/schema\.ts[^]*server\/x\.ts/) }]);
+      expect(w.comments).toEqual([{ approvers: true, text: expect.stringMatching(/db\/schema\.ts[^]*runner\/x\.ts/) }]);
       nothingMerged();
       // Again, also with a main that touched other files.
       w.push("main", { "ui/z.ts": "export {};\n" });
@@ -700,14 +700,14 @@ describe.skipIf(windows)("the review stage", () => {
     });
 
     it("shows the name of a file as one piece of code in the comment", async () => {
-      start({ "server/a`b\n\n# c.ts": "x\n" });
+      start({ "runner/a`b\n\n# c.ts": "x\n" });
       await run();
-      expect(w.comments[0].text).toContain("- `server/a b # c.ts`: ");
+      expect(w.comments[0].text).toContain("- `runner/a b # c.ts`: ");
     });
 
     it("asks once also when the list is too long for a comment", async () => {
       const deep = Array.from({ length: 4 }, () => "d".repeat(200)).join("/");
-      start(Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`server/${deep}/${i}.ts`, "x\n"])));
+      start(Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`runner/${deep}/${i}.ts`, "x\n"])));
       await run();
       await run({ id: "run2345678" });
       expect(w.comments.map((c) => c.text.length)).toEqual([65_000]);
