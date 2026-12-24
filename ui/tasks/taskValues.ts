@@ -38,6 +38,7 @@ import { dialogValues } from "./dialogValues";
 import { detailValues, IB_COMPOSER, type DetailDeps } from "./detailValues";
 import { followItem } from "@/ui/inbox/follow";
 import { loadWorkflow, openStatusEditor } from "@/ui/places/statusEditorValues";
+import { offerUndo } from "@/ui/shell/undo";
 import type { TaskActs } from "./taskActs";
 import { runLabel } from "@/ui/runs/runValues";
 
@@ -712,6 +713,19 @@ export function taskValues(server: Snapshot, ui: UiState, d: DetailDeps) {
       togglePrio: () => {
         d.acts.togglePriority(smTask.id);
         closeMenu();
+      },
+      // Whoever can open a project may create tasks in it (server/policy.ts canTask).
+      canDuplicate: server.projects.some((p) => p.id === smTask.projectId),
+      duplicate: () => {
+        const now = d.getUi();
+        // The first click of a double click closed the menu.
+        if (!now.menu) return;
+        const { id, saved } = d.acts.duplicate(smTask.id);
+        // Shown in the list like any new task, whatever its filters.
+        d.setUi({ menu: null, mtNew: [...now.mtNew, id], mtClosed: { ...now.mtClosed, [groupScopeKey(tui, "st-todo")]: false } });
+        void saved.then((ok) => {
+          if (ok) offerUndo("Task duplicated", undefined, { label: "Open", href: `/${d.workspaceSlug}/tasks/${id}`, open: () => d.openTask?.(id) });
+        });
       },
       canMove: true,
       move: smMenu.move,

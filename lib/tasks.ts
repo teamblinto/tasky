@@ -257,6 +257,45 @@ export function withOutOfSprint<T extends SprintTask>(task: T, before: SprintTas
 }
 
 // ---------------------------------------------------------------------------
+// Duplicate task
+// ---------------------------------------------------------------------------
+
+/** The longest task name, "Copy of " included. */
+export const TASK_NAME_MAX = 500;
+
+/**
+ * "Duplicate task": the copy of `t` under `id`, in To Do. Every field is named,
+ * so a new one isn't copied by accident. `parent` is the task's own while it
+ * exists; `canOpen` says who can still open the project (others are left out).
+ */
+export function duplicateOf(t: Task, id: string, parent: Pick<Task, "sprintId"> | undefined, sprints: readonly SprintLite[], canOpen: (userId: string) => boolean): Task {
+  const keep = (userId: string) => (userId && canOpen(userId) ? userId : "");
+  const copy: Task = {
+    id,
+    projectId: t.projectId,
+    parent: parent ? t.parent : "",
+    // A cut can leave the first half of an emoji: that goes too.
+    name: `Copy of ${t.name}`.slice(0, TASK_NAME_MAX).replace(/[\uD800-\uDBFF]$/, ""),
+    status: "todo",
+    priority: t.priority,
+    assignee: keep(t.assignee),
+    pm: keep(t.pm),
+    dept: t.dept,
+    due: t.due,
+    start: t.start,
+    startTime: t.startTime,
+    time: t.time,
+    estimate: t.estimate,
+    repeat: null,
+    sprintId: isOpenSprint(sprints, t.sprintId) ? t.sprintId : "",
+    outOfSprint: "",
+    outcome: null,
+    completedAt: "",
+  };
+  return withOutOfSprint(withParentSprint(copy, parent, sprints), undefined, sprints);
+}
+
+// ---------------------------------------------------------------------------
 // Rows ↔ store
 // ---------------------------------------------------------------------------
 

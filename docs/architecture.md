@@ -680,7 +680,7 @@ Requirements: [security.md §8.7](security.md#87-file-uploads).
   2. The client inserts `image {src: '/api/files/<id>', alt}` at the position saved before upload, mapped through remote changes with a Y relative position.
   3. Pasted HTML with `data:` images is uploaded the same way. Remote `https:` images are dropped (RTB:2353-2361).
   4. No base64 ever enters a Y.Doc. `renderHTML`, the sanitiser and `onStoreDocument` drop any other `src` ([security.md F19](security.md#7-findings)).
-- **Lifetime:** files live until their owner row is purged, because in-editor undo can bring a removed image back. The seed import converts the prototype's data-URL images to bucket files.
+- **Lifetime:** files live until their owner row is purged, because in-editor undo can bring a removed image back. The seed import converts the prototype's data-URL images to bucket files. "Duplicate task" stores the pictures of the description again as files of the copy (`copyPictures`), so neither task needs the other.
 
 ---
 

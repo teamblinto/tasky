@@ -16,11 +16,13 @@ import type { Mutation } from "./store.ts";
 import {
   canNestUnder,
   DEFAULT_STATUSES,
+  duplicateOf,
   isLockedStatus,
   PRIORITIES,
   projectStatuses,
   statusForPlacement,
   subtreeIds,
+  TASK_NAME_MAX,
   withOpenSprint,
   withOutOfSprint,
   isOpenSprint,
@@ -36,7 +38,7 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 const dateOrEmpty = z.union([isoDate, z.literal("")]);
 const timeOrEmpty = z.union([z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/), z.literal("")]);
 const statusRef = z.string().min(1).max(40);
-const taskName = z.string().trim().min(1).max(500);
+const taskName = z.string().trim().min(1).max(TASK_NAME_MAX);
 const person = ref;
 const shortText = z.string().max(100);
 /** EstimateEditor's fields: text plus per-day splits ({ "YYYY-MM-DD": minutes }). */
@@ -127,6 +129,8 @@ export const TASK_SCHEMAS = {
       sprintId: z.union([ref, z.literal("")]).optional(),
     })
     .strict(),
+  /** SubtaskMenu "Duplicate task": `newId` is the copy's; sent again, it answers with the copy already made (server/taskDuplicate.ts). */
+  "task.duplicate": z.object({ id: ref, newId }).strict(),
   /**
    * Field edits, status changes and completing (TM.setState). `copyId` is the
    * id for the next copy when this completes a repeating task (R3: ids are
@@ -252,6 +256,13 @@ export const TASK_APPLY: { [N in TaskMutationName]: (s: S, a: TaskArgs<N>) => S 
     };
     t = withOutOfSprint(withParentSprint(t, a.parent ? s.tasks[a.parent] : undefined, s.sprints), undefined, s.sprints);
     const tasks = { ...s.tasks, [a.id]: t };
+    return { ...s, tasks, projectStats: recount(s, tasks) };
+  },
+  "task.duplicate": (s, a) => {
+    const t = s.tasks[a.id];
+    if (!t || s.tasks[a.newId]) return s;
+    const members = s.projectMembers[t.projectId] ?? [];
+    const tasks = { ...s.tasks, [a.newId]: duplicateOf(t, a.newId, s.tasks[t.parent], s.sprints, (uid) => members.includes(uid)) };
     return { ...s, tasks, projectStats: recount(s, tasks) };
   },
   "task.update": (s, a) => applyTaskPatch(s, a),

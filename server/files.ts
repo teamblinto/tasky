@@ -7,7 +7,7 @@
 // never build one. Logs carry the file id and size only.
 // The AI runner reads and saves a run's files here too, with its own token and
 // the run's lease instead of a session (server/runs.ts says which files).
-import { and, count, eq, isNull, ne } from "drizzle-orm";
+import { and, count, eq, inArray, isNull, ne } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { createId, ID_PATTERN } from "../lib/ids.ts";
@@ -28,7 +28,7 @@ import { deleteObject, fileKey, getObject, putObject, storage } from "./bucket.t
 import { publish, type AppEvent, type Route, type Routed } from "./events.ts";
 import { logLine } from "./log.ts";
 import { appOrigin, defineMutation, type Tx } from "./mutation.ts";
-import { canFile, HttpError, loadAccessData, membershipFor, type FileOwner, type MemberCtx } from "./policy.ts";
+import { canFile, HttpError, loadAccessData, membershipFor, type FileOwner, type MemberCtx, type PlaceData } from "./policy.ts";
 import { failed } from "./runnerRoute.ts";
 import { filesOfTask, holdRun, runForLease, type HeldRun } from "./runs.ts";
 import { loadTaskDetail } from "./taskDetail.ts";
@@ -415,11 +415,65 @@ export async function handleRunUpload(request: Request, runId: string): Promise<
   }
 }
 
+type FileRow = typeof schema.files.$inferSelect;
+
+// ---------------------------------------------------------------------------
+// The pictures of a duplicated task's description (server/taskDuplicate.ts)
+// ---------------------------------------------------------------------------
+
+type PictureCopy = { from: FileRow; id: string };
+
+/** A picture in sanitised HTML, which writes ">" and quotes inside an attribute as entities. */
+const PICTURE = /(<img\b[^>]*? src="\/api\/files\/)([a-z0-9]{10})(?=")/g;
+
+/**
+ * `html` with a new file id for each picture a copy of the task gets as its
+ * own, and those pictures, for copyPictures. A picture of anything outside the
+ * task's project keeps its address: the copy would show it to people who can't
+ * open it where it is.
+ */
+export async function picturesToCopy(tx: Tx, ctx: MemberCtx, data: PlaceData, html: string, projectId: string): Promise<{ html: string; pictures: PictureCopy[] }> {
+  const ids = [...new Set([...html.matchAll(PICTURE)].map((m) => m[2]))];
+  if (!ids.length) return { html, pictures: [] };
+  const files = await tx.select().from(schema.files).where(and(inArray(schema.files.id, ids), eq(schema.files.workspaceId, ctx.workspaceId), isNull(schema.files.deletedAt)));
+  const copies = new Map<string, PictureCopy>();
+  for (const from of files) {
+    const owner = await resolveOwner(tx, ctx.workspaceId, from.ownerType, from.ownerId);
+    const here = !!owner && "projectId" in owner && owner.projectId === projectId;
+    if (here && INLINE_TYPES.has(from.mime) && canFile({ role: ctx.role, userId: ctx.userId }, "read", owner, data, from.uploadedBy)) copies.set(from.id, { from, id: createId() });
+  }
+  return { html: html.replace(PICTURE, (_tag, before: string, id: string) => before + (copies.get(id)?.id ?? id)), pictures: [...copies.values()] };
+}
+
+/**
+ * Stores each picture again, as a file of task `taskId`'s description. When one
+ * fails, what was stored is removed and the answer is 503.
+ */
+export async function copyPictures(tx: Tx, workspaceId: string, taskId: string, pictures: PictureCopy[]): Promise<void> {
+  if (!pictures.length) return;
+  if (!storage()) throw new HttpError(503, "storage_unavailable");
+  const keys: string[] = [];
+  try {
+    for (const { from, id } of pictures) {
+      const object = await getObject(from.key);
+      // Its bytes are gone, so the original doesn't show it either.
+      if (!object?.body) continue;
+      const key = fileKey(workspaceId, `${id}-${createId()}`);
+      keys.push(key);
+      await putObject(key, object.body, from.size, from.mime);
+      // The same uploader: an AI run reads only the files of people it may trust (filesOfTask).
+      await tx.insert(schema.files).values({ id, workspaceId, key, name: from.name, size: from.size, mime: from.mime, uploadedBy: from.uploadedBy, ownerType: "taskdesc", ownerId: taskId, inline: true });
+    }
+  } catch (error) {
+    for (const key of keys) await deleteObject(key).catch(() => undefined);
+    logLine({ level: "error", msg: "picture copy failed", id: taskId, error: (error as Error)?.name ?? "Error" });
+    throw new HttpError(503, "storage_unavailable");
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Remove and restore (soft, in a batch: Undo is Phase 13)
 // ---------------------------------------------------------------------------
-
-type FileRow = typeof schema.files.$inferSelect;
 
 /** Who sees the change: the task's project, for a task's or a comment's attachments. */
 async function changed(tx: Tx, file: FileRow, owner: FileOwner, op: "del" | "new", emit: (e: AppEvent, to: Route) => void): Promise<string | null> {

@@ -244,7 +244,7 @@ export async function insertRepeatCopy(tx: Tx, by: By, sourceId: string, copy: T
 }
 
 /** The committed rows to hand back (the client merges them, lib/taskMutations.ts mergeTaskResult). */
-async function rowsOf(tx: Tx, ctx: MemberCtx, w: World, ids: string[]): Promise<Task[]> {
+export async function rowsOf(tx: Tx, ctx: MemberCtx, w: World, ids: string[]): Promise<Task[]> {
   const visible = w.data.projects.filter((p) => canTask(actorOf(ctx), "view", p.id, w.data)).map((p) => p.id);
   return Object.values(await loadTasks(tx, ctx, visible, ids));
 }
@@ -265,7 +265,7 @@ const cleanLinks = (links: { url: string; title: string }[]) =>
  * on a due date change. notify() drops yourself, people who can't open the
  * project and kinds turned off.
  */
-async function notifyTaskChange(notify: Notify, w: World, before: Task | null, after: Task) {
+export async function notifyTaskChange(notify: Notify, w: World, before: Task | null, after: Task) {
   const base = { taskId: after.id, projectId: after.projectId };
   if (after.assignee && (!before || before.assignee !== after.assignee)) await notify({ ...base, to: after.assignee, kind: "assign", text: "assigned this task to you" });
   if (!before) return;

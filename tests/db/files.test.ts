@@ -7,7 +7,7 @@
 import { readFileSync } from "node:fs";
 import { makeSignature } from "better-auth/crypto";
 import { and, eq } from "drizzle-orm";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { closePool, getDb } from "@/db/client";
 import * as schema from "@/db/schema";
 import { deleteWorkspace, insertRows } from "@/db/seed/db";
@@ -421,6 +421,70 @@ describe.skipIf(!hasDb || !hasS3)("Phase 7: files (SEC-19)", () => {
       expect((await call(OWNER, "task.setText", { id: DEV, field: "blockNote", html: `<p>d<img src="${DATA}"></p>` })).status).toBe(200);
       const [t] = await db().select({ blockNoteHtml: schema.tasks.blockNoteHtml }).from(schema.tasks).where(eq(schema.tasks.id, DEV));
       expect(t.blockNoteHtml).not.toMatch(/data:/);
+    });
+  });
+
+  describe("pictures of a duplicated task (task.duplicate)", () => {
+    const tag = (id: string) => `<img src="/api/files/${id}" alt="shot" />`;
+    const describeTask = (html: string) => db().update(schema.tasks).set({ descHtml: html, descYdoc: null }).where(eq(schema.tasks.id, DEV));
+    const picture = async () => (await upload(MEMBER, PNG, { ownerType: "taskdesc", inline: true, name: "shot.png" })).id;
+    const descOf = async (id: string) => (await db().select({ html: schema.tasks.descHtml }).from(schema.tasks).where(eq(schema.tasks.id, id)))[0]?.html;
+    const shown = (html: string) => [...html.matchAll(/\/api\/files\/([a-z0-9]{10})/g)].map((m) => m[1]);
+    const duplicate = async (who = OWNER) => {
+      const newId = fid();
+      return { newId, ...(await call(who, "task.duplicate", { id: DEV, newId })) };
+    };
+    /** Deletes a task and its Trash entry for good, as Settings → Trash does. */
+    const purge = async (id: string) => {
+      expect((await call(OWNER, "task.delete", { id })).status).toBe(200);
+      const [entry] = await db().select().from(schema.trash).where(eq(schema.trash.rootId, id));
+      expect((await call(OWNER, "trash.delete", { id: entry.id })).status).toBe(200);
+    };
+
+    it("each task has its own: they load after the other is deleted for good", async () => {
+      const id = await picture();
+      // Shown twice, copied once.
+      await describeTask(`<p>a${tag(id)}b${tag(id)}</p>`);
+      const [one, two] = [await duplicate(), await duplicate()];
+      expect([one.status, two.status]).toEqual([200, 200]);
+      const [mine, same] = shown((await descOf(one.newId))!);
+      expect(same).toBe(mine);
+      expect(mine).not.toBe(id);
+      expect(await descOf(one.newId)).toBe(`<p>a${tag(mine)}b${tag(mine)}</p>`);
+      expect(await row(mine)).toMatchObject({ ownerType: "taskdesc", ownerId: one.newId, inline: true, uploadedBy: MEMBER, name: "shot.png", size: PNG.length, mime: "image/png" });
+      expect(shown((await descOf(DEV))!)).toEqual([id, id]);
+
+      await purge(two.newId);
+      expect((await download(GUEST, id)).status).toBe(200);
+      await purge(DEV);
+      expect((await download(GUEST, id)).status).toBe(404);
+      const res = await download(GUEST, mine);
+      expect(res.status).toBe(200);
+      expect(new Uint8Array(await res.arrayBuffer())).toEqual(PNG);
+    });
+
+    it("a picture of a task in another project keeps its address, so the copy opens it to nobody new", async () => {
+      const { id } = await upload(OWNER, PNG, { ownerType: "taskdesc", ownerId: TEMPLATES, inline: true });
+      await describeTask(`<p>${tag(id)}</p>`);
+      const { newId, status } = await duplicate();
+      expect(status).toBe(200);
+      expect(await descOf(newId)).toBe(`<p>${tag(id)}</p>`);
+      expect((await download(GUEST, id)).status).toBe(403);
+    });
+
+    it("a copy that fails makes no task and leaves nothing in the bucket", async () => {
+      await describeTask(`<p>${tag(await picture())}${tag(await picture())}</p>`);
+      const before = await objectsOf(SEED_WORKSPACE_ID, "");
+      // The first picture is stored; the bucket can't be reached for the second.
+      const real = globalThis.fetch;
+      let puts = 0;
+      const spy = vi.spyOn(globalThis, "fetch").mockImplementation((input, init) => (input instanceof Request && input.method === "PUT" && ++puts === 2 ? Promise.reject(new TypeError("fetch failed")) : real(input, init)));
+      const { newId, status, body } = await duplicate().finally(() => spy.mockRestore());
+      expect(puts).toBe(2);
+      expect([status, body.error]).toEqual([503, "storage_unavailable"]);
+      expect(await descOf(newId)).toBeUndefined();
+      expect(await db().select().from(schema.files).where(eq(schema.files.ownerId, newId))).toEqual([]);
+      expect(await objectsOf(SEED_WORKSPACE_ID, "")).toEqual(before);
     });
   });
 });

@@ -10,15 +10,17 @@ import { mergeDetail } from "@/lib/taskDetail";
 import { undoCountOf, undoKindOf, undoText, type RestoreResult } from "@/lib/trash";
 import type { Snapshot } from "@/server/snapshot";
 
-export type Toast = { id: number; text: string; canUndo: boolean; undo: () => void; close: () => void };
+/** `open` runs on a plain click; another click (a new tab) follows `href`. */
+export type ToastLink = { label: string; href: string; open: () => void };
+export type Toast = { id: number; text: string; canUndo: boolean; undo: () => void; link?: ToastLink; close: () => void };
 
 let current: Toast | null = null;
 let nextId = 1;
 const listeners = new Set<() => void>();
 const changed = () => listeners.forEach((l) => l());
 
-/** Shows the toast for a deletion, replacing any other (only the latest is undoable). */
-export function offerUndo(text: string, undo?: () => void): void {
+/** Shows the toast for a deletion, or another message (with a link), replacing any other (only the latest is undoable). */
+export function offerUndo(text: string, undo?: () => void, link?: ToastLink): void {
   const id = nextId++;
   const close = () => {
     if (current?.id !== id) return;
@@ -33,6 +35,7 @@ export function offerUndo(text: string, undo?: () => void): void {
       close();
       undo?.();
     },
+    link,
     close,
   };
   changed();

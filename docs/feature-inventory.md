@@ -678,6 +678,7 @@ Related maps: `state.taskComments[taskId]` (comments), `state.commentReactions`,
 3. **Rename** (disabled when read-only). From Task detail it focuses and selects the title input. Elsewhere it starts inline rename (`renameId`).
 4. **Change status** (when read-only, disabled): shown only on board cards grouped by status (`statusItem`, `TMB:5186-5187`). Opens the status picker at the same place.
 5. **Add to Priority List / Remove from Priority List**: shown only from list or detail views and only for **your own** tasks (`showPrio`, `TMB:4635`). Toggles `order` / `removed` (`TMB:4643-4664`).
+   - New in the app, not in the prototype: **Duplicate task** comes next ([differences.md](differences.md) #117).
 6. Separator, then **Move to ›** (when `canMove`): a searchable side sub-menu "Move to project" with "Back to task options" and a checkmark on the current project. Picking the current project just closes the menu.
 7. **Convert to subtask** (when `canConvert`).
 8. **Convert to parent task** (when the task is a subtask). Unlike Rename/Status (disabled when read-only) and Move/Convert to subtask (`canMoveTask`), it has **no permission or read-only gate** in the menu or in `setState` (SubtaskMenu.jsx:309-334; `toParent`, TMB:4665-4671; TM:2078-2095). Likely a gap: decide.

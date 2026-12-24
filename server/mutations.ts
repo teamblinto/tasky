@@ -10,6 +10,7 @@ import { isValidWorkspaceSlug } from "../lib/routes.ts";
 import { defineMutation, type MutationDef } from "./mutation.ts";
 import { PLACE_MUTATIONS } from "./places.ts";
 import { TASK_MUTATIONS } from "./tasks.ts";
+import { TASK_DUPLICATE_MUTATIONS } from "./taskDuplicate.ts";
 import { COMMENT_MUTATIONS } from "./comments.ts";
 import { FILE_MUTATIONS } from "./files.ts";
 import { NOTE_MUTATIONS } from "./notes.ts";
@@ -85,5 +86,5 @@ const workspaceCreate = defineMutation({
 });
 
 export const MUTATIONS: Readonly<Record<string, MutationDef>> = Object.fromEntries(
-  [workspaceVisit, workspaceCreate, ...PLACE_MUTATIONS, ...TASK_MUTATIONS, ...COMMENT_MUTATIONS, ...FILE_MUTATIONS, ...NOTE_MUTATIONS, ...SETTINGS_MUTATIONS, ...MEMBER_MUTATIONS, ...INBOX_MUTATIONS, ...PUSH_MUTATIONS, ...SPRINT_MUTATIONS, ...TIME_MUTATIONS, ...TRASH_MUTATIONS, ...TOKEN_MUTATIONS, ...EXPORT_MUTATIONS, ...WORKSPACE_MUTATIONS, ...APP_MUTATIONS, ...WORKFLOW_MUTATIONS, ...RUN_MUTATIONS].map((m) => [m.name, m as unknown as MutationDef]),
+  [workspaceVisit, workspaceCreate, ...PLACE_MUTATIONS, ...TASK_MUTATIONS, ...TASK_DUPLICATE_MUTATIONS, ...COMMENT_MUTATIONS, ...FILE_MUTATIONS, ...NOTE_MUTATIONS, ...SETTINGS_MUTATIONS, ...MEMBER_MUTATIONS, ...INBOX_MUTATIONS, ...PUSH_MUTATIONS, ...SPRINT_MUTATIONS, ...TIME_MUTATIONS, ...TRASH_MUTATIONS, ...TOKEN_MUTATIONS, ...EXPORT_MUTATIONS, ...WORKSPACE_MUTATIONS, ...APP_MUTATIONS, ...WORKFLOW_MUTATIONS, ...RUN_MUTATIONS].map((m) => [m.name, m as unknown as MutationDef]),
 );

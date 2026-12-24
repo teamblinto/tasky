@@ -199,6 +199,9 @@ export type SmOpen = {
   showPrio: boolean;
   prioLabel: string;
   togglePrio: () => void;
+  /** "Duplicate task" (docs/differences.md #117): whoever may create tasks in its project. */
+  canDuplicate: boolean;
+  duplicate: () => void;
   canMove: boolean;
   move: boolean;
   moveStr: AriaBool;

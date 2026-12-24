@@ -86,6 +86,69 @@ test("a task created with the dialog, then completed, shows in the other browser
   }
 });
 
+test("Duplicate task: from a list with the mouse, then from the open task on a phone with the keyboard", async ({ browser }, testInfo) => {
+  const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+  const path = "/projects/r4x8b3nf6a";
+  const owner = await signedIn(browser, APP_URL, "demo-omar", path);
+  const member = await signedIn(browser, APP_URL, "demo-yusuf", path);
+  const { page } = owner;
+  const stamp = Date.now().toString(36).slice(-6);
+  const id = `dup${stamp}x`;
+  const name = `Duplicate me ${stamp}`;
+  const toast = page.locator(".zt-undo-toast");
+  const title = page.locator('.zt-task-detail input[aria-label="Task name"]');
+  try {
+    const made = await page.evaluate(
+      async ([slug, id, name]) => {
+        const task = { id, projectId: "r4x8b3nf6a", parent: "", name, status: "progress", priority: "High", assignee: "demo-omar", pm: "demo-omar", dept: "", due: "", start: "", startTime: "", time: "", estimate: {}, repeat: null, descHtml: "<p>Copied text</p>", links: [] };
+        return (await fetch(`/api/w/${slug}/m/task.create`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(task) })).status;
+      },
+      [SLUG, id, name] as const,
+    );
+    expect(made).toBe(200);
+
+    await page.locator(`main [data-task-id="${id}"]`).hover();
+    await page.locator(`main [data-task-id="${id}"]`).getByRole("button", { name: "Task options" }).click();
+    await page.getByRole("menuitem", { name: "Duplicate task" }).click();
+    for (const p of [page, member.page]) {
+      const copy = p.locator("main [data-task-id]", { hasText: `Copy of ${name}` });
+      await expect(copy).toHaveCount(1);
+      await expect(copy.getByRole("button", { name: "Status: To Do" })).toBeVisible();
+    }
+    await expect(toast).toContainText("Task duplicated");
+    await toast.getByRole("link", { name: "Open" }).click();
+    await expect(toast).toHaveCount(0);
+    await expect(title).toHaveValue(`Copy of ${name}`);
+    await page.reload();
+    await expect(title).toHaveValue(`Copy of ${name}`);
+    await expect(page.locator(".zt-task-detail").getByText("Copied text").first()).toBeVisible();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.locator(".zt-task-detail").getByRole("button", { name: "Task options" }).first().focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("menuitem", { name: "Copy link" })).toBeFocused();
+    const item = page.getByRole("menuitem", { name: "Duplicate task" });
+    await expect(item).toBeInViewport({ ratio: 1 });
+    // Past New tab, Rename and the Priority List.
+    for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowDown");
+    await expect(item).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(item).toHaveCount(0);
+    await toast.getByRole("link", { name: "Open" }).click();
+    await expect(title).toHaveValue(`Copy of Copy of ${name}`);
+  } finally {
+    await page.evaluate(
+      async ([slug, stamp]) => {
+        const read = await (await fetch(`/api/w/${slug}/snapshot`)).json();
+        for (const t of Object.values((read.snapshot ?? read).tasks) as { id: string; name: string }[])
+          if (t.name.endsWith(stamp)) await fetch(`/api/w/${slug}/m/task.delete`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: t.id }) });
+      },
+      [SLUG, stamp] as const,
+    );
+    await Promise.all([owner.context.close(), member.context.close()]);
+  }
+});
+
 // Phase 6 two-browser check (new app only): with the same task open in two
 // browsers, a comment and a field edit made in one show in the other in
 // under a second. Both are undone at the end.

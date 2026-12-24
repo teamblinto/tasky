@@ -228,6 +228,31 @@ describe.skipIf(!hasDb)("Phase 8: the collaboration server (S3, SEC-10…15)", (
     expect(events).toContainEqual({ event: { type: "task", id: WEB_TASK, op: "upd" }, to: { places: [{ type: "project", id: projectId }] } });
   });
 
+  it("task.duplicate takes text typed but not stored yet, and gives the copy a document of its own", async () => {
+    await stop(inst);
+    // Nothing is stored by itself during the test.
+    inst = await start({ debounce: 60_000, maxDebounce: 60_000 });
+    const c = connect(inst, OWNER, docName(WS, "task", WEB_TASK));
+    await c.synced;
+    type(c.doc, "Typed just now");
+    // Reached the server, though not the database.
+    const other = connect(inst, MANAGER, docName(WS, "task", WEB_TASK));
+    await other.synced;
+    await until(() => bodyText(other.doc).includes("Typed just now"));
+    expect((await taskRow(WEB_TASK)).descText).not.toContain("Typed just now");
+    expect((await call(OWNER, "task.duplicate", { id: WEB_TASK, newId: "ztcopy0001" })).status).toBe(200);
+    const copy = await taskRow("ztcopy0001");
+    expect(copy.descText).toContain("Typed just now");
+    expect(copy.descYdoc).toBeNull();
+    // Its editor opens with the text, and typing there leaves the original alone.
+    const mine = connect(inst, OWNER, docName(WS, "task", "ztcopy0001"));
+    await mine.synced;
+    expect(bodyText(mine.doc)).toContain("Typed just now");
+    type(mine.doc, "Only in the copy");
+    await wait(100);
+    expect(bodyText(c.doc)).not.toContain("Only in the copy");
+  });
+
   it("no data: URL in any Y.Doc: an image that isn't one of our files is removed at store, for every client too", async () => {
     const c = connect(inst, OWNER, docName(WS, "task", WEB_TASK));
     await c.synced;
