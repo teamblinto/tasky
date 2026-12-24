@@ -36,7 +36,7 @@
     "@tiptap/react": "3.34.0",
     "@tiptap/starter-kit": "3.34.0",
     "@tiptap/suggestion": "3.34.0",
-    "@tiptap/y-tiptap": "3.3.0",
+    "@tiptap/y-tiptap": "3.3.2",
     "aws4fetch": "1.0.20",
     "better-auth": "1.7.29",
     "drizzle-orm": "0.45.4",
