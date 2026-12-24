@@ -195,7 +195,7 @@ The task's project is resolved **by `project_id` only** (F11). Comments, reactio
 | Project: create, rename, move, delete | ✓ | proj | — | — | `TM:842-855` |
 | Project: view | ✓ | proj | proj | proj | `P:131-136` |
 | Task: view | proj | proj | proj | proj | `P:172-222` |
-| Task: create | proj | proj | proj | proj (needs ≥1 shared project) | `TM:2782` |
+| Task: create, duplicate | proj | proj | proj | proj (needs ≥1 shared project) | `TM:2782` |
 | Task: edit fields, status, sprint, parent | proj | proj | proj | proj | `TM:872-913` |
 | Task: assign / set PM | proj; assignee must be an active project member | ← | ← | ← | `TM:891-910` |
 | Task: move project | needs both projects; inaccessible assignee/PM → mover | ← | ← | ← | `TM:883-899` |

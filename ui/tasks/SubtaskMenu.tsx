@@ -93,6 +93,7 @@ function SubtaskMenu({ v: e }: { v: SubtaskMenuVals }) {
       e.sm.id,
       e.sm.showPrio,
       e.sm.showStatus,
+      e.sm.canDuplicate,
       e.sm.isSub,
       e.sm.canMove,
       e.sm.canDel,
@@ -180,6 +181,22 @@ function SubtaskMenu({ v: e }: { v: SubtaskMenuVals }) {
                   {e.sm.prioLabel}
                 </button>
               </Fragment>
+            )}
+            {!!e.sm.canDuplicate && (
+              // New (docs/differences.md #117): the notes' "Make a copy" icon.
+              <button
+                className="zt-opt w-full [height:34px] flex items-center [gap:10px] [padding:0_8px] [border:0] [border-radius:6px] [background:transparent] font-sans [font-size:13px] font-medium [color:#374151] text-left cursor-pointer"
+                type="button"
+                role="menuitem"
+                onClick={e.sm.duplicate}
+                onMouseEnter={e.sm.closeMove}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <rect x="8" y="8" width="13" height="13" rx="2" />
+                  <path d="M4 16V5a1 1 0 0 1 1-1h11" />
+                </svg>
+                Duplicate task
+              </button>
             )}
             <div className="[height:1px] [background:#F3F4F6] [margin:2px_0]" />
             {!!e.sm.canMove && (

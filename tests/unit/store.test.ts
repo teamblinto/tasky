@@ -352,6 +352,15 @@ describe("Store: back online", () => {
     expect(store.hasFailed()).toBe(true);
   });
 
+  it("sends a duplicate again after a lost answer, with the same new id: the server makes one copy", async () => {
+    const sent: unknown[] = [];
+    const store = new Store<S, object>({ names: {} }, {}, async (_name, args) => (sent.push(args) === 1 ? { ok: false, status: 0, error: "network" } : { ok: true, result: null }));
+    await store.mutate({ name: "task.duplicate", args: { id: "t", newId: "copy" }, apply: (s) => s });
+    await store.reconnected([]);
+    expect(sent).toEqual([{ id: "t", newId: "copy" }, { id: "t", newId: "copy" }]);
+    expect(store.hasFailed()).toBe(false);
+  });
+
   it("sends a partly replaced change before the newer one, so the last pick stays", async () => {
     const w = world([false, false]);
     await w.update({ start: "S1", due: "D1" });
@@ -482,6 +491,13 @@ describe("Store: tasks to read again", () => {
     expect(stale).toEqual(["t", "u"]);
     store.discard();
     expect(stale).toEqual(["t", "u"]);
+  });
+
+  it("a discarded duplicate's copy too, as the server may have made it", async () => {
+    const { store, stale, answer } = setup();
+    await answer({ name: "task.duplicate", args: { id: "t", newId: "copy" }, apply: (s) => s }, 0, "network");
+    store.discard();
+    expect(stale).toEqual(["t", "copy"]);
   });
 
   it("one that is being sent again when it is discarded too", async () => {

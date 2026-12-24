@@ -1,7 +1,7 @@
 // Task domain rules (lib/tasks.ts, lib/repeat.ts) and the optimistic applies
 // that use them (lib/taskMutations.ts). The server runs the same functions
 // (server/tasks.ts); tests/db/tasks.test.ts checks it against Postgres.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { nextOccurrence, nextRepeat, normalizeRepeat } from "@/lib/repeat";
 import { mergeTaskResult, TASK_APPLY, TASK_SCHEMAS, taskMutation, validStatusList } from "@/lib/taskMutations";
 import {
@@ -293,6 +293,52 @@ describe("optimistic applies (lib/taskMutations.ts)", () => {
     ] as const) {
       expect(m.commit!(before, { tasks: [after], removed: [] }).tasks[after.id].run, m.name).toEqual(run);
     }
+  });
+  describe("duplicate", () => {
+    const SPRINTS = [
+      { id: "open", status: "planned", start: "2027-01-01", end: "2027-01-14" },
+      { id: "old", status: "done", start: "2026-01-01", end: "2026-01-14" },
+    ] as unknown as Snapshot["sprints"];
+    const world = (over: Partial<Task> = {}, more: Task[] = []) =>
+      snap([task("a", over), ...more], { sprints: SPRINTS, projectMembers: { p1: ["me", "you"] } });
+    const copyOf = (s: Snapshot) => TASK_APPLY["task.duplicate"](s, { id: "a", newId: "copy000001" }).tasks.copy000001;
+    const details = { priority: "High", assignee: "you", pm: "me", dept: "Design", due: "2027-02-03", start: "2027-02-01", startTime: "09:00", time: "17:30", estimate: { estimate: "2h" } };
+
+    it("copies the details into a To Do task of its own, and nothing else", () => {
+      const s = world({
+        ...details, name: "Plan", sprintId: "open", status: "done", completedAt: "2027-02-02", outcome: true, repeat: { every: 1, unit: "week", ends: "never" },
+        pmEstimate: "9h", pmEstimateDays: { "2027-02-01": 60 }, sprints: [{ id: "old", out: false, status: "done" }], run: { id: "r", state: "failed", wait: null, until: null } as Task["run"],
+      }, [task("sub", { parent: "a" })]);
+      const next = TASK_APPLY["task.duplicate"](s, { id: "a", newId: "copy000001" });
+      expect(next.tasks.copy000001).toEqual(task("copy000001", { ...details, name: "Copy of Plan", sprintId: "open" }));
+      expect(next.tasks.a).toBe(s.tasks.a);
+      expect(Object.keys(next.tasks)).toEqual(["a", "sub", "copy000001"]);
+      expect(next.projectStats.p1.tasks).toBe(3);
+      expect(copyOf(world({ status: "blocked" })).status).toBe("todo");
+    });
+    it("keeps the name within 500 characters, without half an emoji at the end", () => {
+      expect(copyOf(world({ name: "x".repeat(500) })).name).toBe("Copy of " + "x".repeat(492));
+      expect(copyOf(world({ name: "x".repeat(491) + "😀" })).name).toBe("Copy of " + "x".repeat(491));
+    });
+    it("leaves out a completed sprint, a parent that is gone and people who can't open the project", () => {
+      expect(copyOf(world({ sprintId: "old", parent: "gone", assignee: "left", pm: "left" }))).toEqual(task("copy000001", { name: "Copy of a", assignee: "", pm: "" }));
+    });
+    it("stays under its parent, and joins the parent's open sprint when it has none", () => {
+      expect(copyOf(world({ parent: "p" }, [task("p", { sprintId: "open" })]))).toMatchObject({ parent: "p", sprintId: "open" });
+    });
+    it("does nothing the second time, or when the task is gone", () => {
+      const once = TASK_APPLY["task.duplicate"](world(), { id: "a", newId: "copy000001" });
+      expect(TASK_APPLY["task.duplicate"](once, { id: "a", newId: "copy000001" })).toBe(once);
+      const s = world();
+      expect(TASK_APPLY["task.duplicate"](s, { id: "gone", newId: "copy000001" })).toBe(s);
+    });
+    it("the task screens send it once with a new id, and say when it is saved", async () => {
+      const mutate = vi.fn(() => Promise.resolve(true));
+      const { id, saved } = taskActs(() => world(), mutate, (go) => go()).duplicate("a");
+      expect(id).toMatch(/^[a-z0-9]{10}$/);
+      expect(mutate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: "task.duplicate", args: { id: "a", newId: id } }));
+      expect(await saved).toBe(true);
+    });
   });
   it("the committed rows replace the optimistic ones", () => {
     const s = mergeTaskResult(snap([task("a"), task("b")]), { tasks: [task("a", { name: "server" })], removed: ["b"] });

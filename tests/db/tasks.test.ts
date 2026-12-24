@@ -110,6 +110,7 @@ const newTask = (over: Record<string, unknown> = {}) => ({
 
 const VALID: Record<string, () => Record<string, unknown>> = {
   "task.create": () => newTask(),
+  "task.duplicate": () => ({ id: PLAN, newId: nid() }),
   "task.update": () => ({ id: PLAN, patch: { name: "Renamed" } }),
   "task.move": () => ({ id: PLAN, projectId: STORE }),
   "task.setParent": () => ({ id: PLAN, parent: "" }),
@@ -249,6 +250,116 @@ describe.skipIf(!hasDb)("Phase 5: task mutations", () => {
       // To a parent task: checked like an edit of the task's own project.
       expect((await call(GUEST, "task.setParent", { id: LAYOUTS, parent: "" })).status).toBe(200);
       expect((await row(LAYOUTS)).parentId).toBeNull();
+    });
+  });
+
+  // Pictures: tests/db/files.test.ts; text being typed: tests/db/collab.test.ts; AI stages: tests/db/runs.test.ts.
+  describe("duplicate", () => {
+    const notes = async () => (await db().select().from(schema.notifications).orderBy(schema.notifications.seq)).map((r) => [r.recipientId, r.taskId, r.actorId]);
+    const duplicate = async (who: string, id: string, newId = nid()) => ({ newId, ...(await call(who, "task.duplicate", { id, newId })) });
+    const LINKS = [{ url: "https://example.com", title: "Ex" }];
+    beforeEach(async () => {
+      await db().delete(schema.notifications);
+      await db().delete(schema.activity);
+      await db().update(schema.memberships).set({ profile: { notif: { assign: true, status: true, due: true } } }).where(eq(schema.memberships.workspaceId, SEED_WORKSPACE_ID));
+      await db()
+        .update(schema.tasks)
+        .set({ status: "done", completedAt: "2026-11-30", assigneeId: MEMBER, pmId: MANAGER, due: "2026-12-01", time: "17:30", dept: "Design", links: LINKS, descHtml: "<p>Read <strong>this</strong></p>", descText: "Read this", descYdoc: null, blockNoteHtml: "<p>Why</p>", pmEstimate: "9h", outcome: true, repeat: { every: 1, unit: "week", mode: "copy", when: "done", ends: "never", done: 0 }, repo: { number: 7 } })
+        .where(eq(schema.tasks.id, LAYOUTS));
+    });
+
+    it("stores the details, description and links in a To Do task of its own; the original stays as it was", async () => {
+      const before = await row(LAYOUTS);
+      const { newId, status, body } = await duplicate(OWNER, LAYOUTS);
+      expect(status).toBe(200);
+      expect(body.result).toMatchObject({ tasks: [{ id: newId, status: "todo" }], removed: [] });
+      const copy = await row(newId);
+      expect(copy).toMatchObject({
+        name: `Copy of ${before.name}`, projectId: WEBSITE, parentId: DEV, priority: before.priority, assigneeId: MEMBER, pmId: MANAGER, dept: "Design",
+        due: "2026-12-01", start: before.start, time: "17:30", startTime: before.startTime, estimate: before.estimate, links: LINKS, descHtml: before.descHtml, descText: "Read this", createdBy: OWNER,
+        status: "todo", completedAt: null, blockNoteHtml: null, pmEstimate: null, pmEstimateDays: null, outcome: null, repeat: null, repo: null, lastDone: null, descYdoc: null,
+      });
+      expect(await row(LAYOUTS)).toEqual(before);
+      // The parent's history, and nothing of the original's.
+      const history = await db().select().from(schema.activity);
+      expect(history.map((l) => [l.taskId, l.type, l.to, l.subId, l.actorId])).toEqual([[DEV, "subtask", copy.name, newId, OWNER]]);
+      const to = { places: [{ type: "project", id: WEBSITE }] };
+      expect(events.filter((e) => e.event.type === "task")).toEqual([{ event: { type: "task", id: newId, op: "new" }, to }, { event: { type: "task", id: DEV, op: "upd" }, to }]);
+      // Any other window reads it like any task.
+      expect((await snap(GUEST)).tasks[newId]).toMatchObject({ name: copy.name, status: "todo" });
+    });
+
+    it("leaves subtasks, comments, time and followers behind", async () => {
+      const { newId } = await duplicate(OWNER, DEV);
+      expect(await db().select().from(schema.tasks).where(eq(schema.tasks.parentId, newId))).toEqual([]);
+      expect(await db().select().from(schema.comments).where(eq(schema.comments.taskId, newId))).toEqual([]);
+      expect(await db().select().from(schema.timeEntries).where(eq(schema.timeEntries.taskId, newId))).toEqual([]);
+      expect(await db().select().from(schema.taskFollowers).where(eq(schema.taskFollowers.taskId, newId))).toEqual([]);
+    });
+
+    it("an edit or a delete of one doesn't touch the other", async () => {
+      const { newId } = await duplicate(OWNER, LAYOUTS);
+      const [original, copy] = [await row(LAYOUTS), await row(newId)];
+      expect((await call(OWNER, "task.setLinks", { id: newId, links: [] })).status).toBe(200);
+      expect((await call(OWNER, "task.delete", { id: newId })).status).toBe(200);
+      expect(await row(LAYOUTS)).toEqual(original);
+      const second = await duplicate(OWNER, LAYOUTS);
+      expect((await call(OWNER, "task.delete", { id: LAYOUTS })).status).toBe(200);
+      expect(await row(second.newId)).toMatchObject({ deletedAt: null, links: copy.links, descHtml: copy.descHtml });
+    });
+
+    it("sent again it answers with the same copy, also once the original is deleted", async () => {
+      const first = await duplicate(OWNER, LAYOUTS);
+      const count = async () => (await db().select({ id: schema.tasks.id }).from(schema.tasks)).length;
+      const [n, told] = [await count(), await notes()];
+      const again = await duplicate(OWNER, LAYOUTS, first.newId);
+      expect([again.status, again.body.result]).toEqual([200, first.body.result]);
+      await call(OWNER, "task.delete", { id: LAYOUTS });
+      expect((await duplicate(OWNER, LAYOUTS, first.newId)).body.result).toEqual(first.body.result);
+      await call(OWNER, "task.delete", { id: first.newId });
+      expect((await duplicate(OWNER, LAYOUTS, first.newId)).body.result).toEqual({ tasks: [], removed: [first.newId] });
+      expect(await count()).toBe(n);
+      expect(await notes()).toEqual(told);
+    });
+
+    it("two of the same request at one moment make one copy, and both answer with it", async () => {
+      const newId = nid();
+      const both = await Promise.all([duplicate(OWNER, LAYOUTS, newId), duplicate(OWNER, LAYOUTS, newId)]);
+      expect(both.map((r) => [r.status, r.body.result?.tasks.map((t) => t.id)])).toEqual([[200, [newId]], [200, [newId]]]);
+      expect(await notes()).toEqual([[MEMBER, newId, OWNER]]);
+    });
+
+    it("an id that is someone else's task is a 409, and tells nothing about it", async () => {
+      expect(await duplicate(OWNER, LAYOUTS, (await duplicate(MEMBER, LAYOUTS)).newId)).toMatchObject({ status: 409, body: { error: "id_conflict" } });
+    });
+
+    it("whoever can't open the project gets a 404, and nothing is made", async () => {
+      const { newId, status, body } = await duplicate(GUEST, CAMPAIGN_PLAN);
+      expect([status, body]).toEqual([404, { error: "not_found" }]);
+      expect(await row(newId)).toBeUndefined();
+      expect((await duplicate(GUEST, LAYOUTS)).status).toBe(200);
+    });
+
+    it("leaves out an assignee and a manager who can no longer open the project", async () => {
+      await db().insert(schema.placeAccess).values({ workspaceId: SEED_WORKSPACE_ID, placeType: "project", placeId: WEBSITE, userId: MANAGER, kind: "revoke" });
+      await db().update(schema.memberships).set({ status: "invited" }).where(and(eq(schema.memberships.workspaceId, SEED_WORKSPACE_ID), eq(schema.memberships.userId, MEMBER)));
+      const { newId, status } = await duplicate(OWNER, LAYOUTS);
+      expect(status).toBe(200);
+      expect(await row(newId)).toMatchObject({ assigneeId: null, pmId: null });
+      expect(await notes()).toEqual([]);
+    });
+
+    it("tells the assignee only, and nobody of their own copy", async () => {
+      const { newId } = await duplicate(OWNER, LAYOUTS);
+      expect(await notes()).toEqual([[MEMBER, newId, OWNER]]);
+      await duplicate(MEMBER, LAYOUTS);
+      expect(await notes()).toHaveLength(1);
+    });
+
+    it("a subtask whose parent is gone becomes a top-level task", async () => {
+      await db().update(schema.tasks).set({ deletedAt: new Date() }).where(eq(schema.tasks.id, DEV));
+      const { newId } = await duplicate(OWNER, LAYOUTS);
+      expect((await row(newId)).parentId).toBeNull();
     });
   });
 
@@ -602,6 +713,8 @@ describe.skipIf(!hasDb)("Phase 5: task mutations", () => {
     const strip = (t: Task) => ({ ...t, completedAt: t.completedAt ? "day" : "" });
     it.each([
       ["task.create", () => newTask({ parent: DEV, status: "review", due: "2026-12-02", priority: "High" })],
+      ["task.duplicate", () => ({ id: DEV, newId: nid() })],
+      ["task.duplicate", () => ({ id: LAYOUTS, newId: nid() })],
       ["task.update", () => ({ id: PLAN, patch: { name: "Renamed", due: "2026-12-04", status: "done", priority: "Low" } })],
       ["task.update", () => ({ id: DOCS, patch: { status: "done" }, copyId: nid() })],
       ["task.move", () => ({ id: WRITE, projectId: STORE })],

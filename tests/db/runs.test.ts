@@ -212,6 +212,16 @@ describe.skipIf(!hasDb)("AI runs follow the task's stage", () => {
       expect(await runs(DEV)).toEqual([["review", "queued"]]);
     });
 
+    it("a duplicate of a task in an AI stage is in To Do and starts nothing; the original's run goes on", async () => {
+      const id = await working(PLAN);
+      const newId = createId();
+      expect(await ok(OWNER, "task.duplicate", { id: PLAN, newId })).toMatchObject({ tasks: [{ id: newId, status: "todo" }] });
+      expect((await task(newId)).status).toBe("todo");
+      expect(await runs(newId)).toEqual([]);
+      expect((await run(id)).state).toBe("running");
+      expect(await allRuns()).toHaveLength(1);
+    });
+
     // The person's own events are skipped, so this answer is all their page hears of the run it now asks about.
     it("answers a status change, a new task and a move with the row and its new run", async () => {
       await workflow(STORE);

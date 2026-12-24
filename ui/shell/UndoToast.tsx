@@ -93,6 +93,21 @@ export function UndoToast() {
           Undo
         </button>
       )}
+      {toast.link && (
+        <a
+          className="zt-btn [height:28px] shrink-0 flex items-center [padding:0_10px] [border-radius:6px] font-sans [font-size:13px] font-semibold [color:#0070C9] no-underline"
+          href={toast.link.href}
+          onClick={(event) => {
+            // A click with a key held opens a tab, as any link does.
+            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            toast.close();
+            toast.link?.open();
+          }}
+        >
+          {toast.link.label}
+        </a>
+      )}
       <button
         className="zt-icon [width:28px] [height:28px] shrink-0 [border:0] [border-radius:6px] [background:transparent] [color:#6B7280] flex items-center justify-center cursor-pointer [padding:0]"
         type="button"

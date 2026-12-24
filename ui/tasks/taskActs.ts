@@ -67,6 +67,11 @@ export function taskActs(getServer: () => Snapshot, mutate: (m: Mutation<Snapsho
       if (n) update(id, { name: n });
     },
     create: (args: TaskArgs<"task.create">) => mutate(taskMutation("task.create", args)),
+    /** Copies a task under a new id; `saved` says whether the server made it. */
+    duplicate: (id: string) => {
+      const newId = createId();
+      return { id: newId, saved: Promise.resolve(mutate(taskMutation("task.duplicate", { id, newId }))) };
+    },
     move: (id: string, projectId: string) => change("task.move", { id, projectId }, subtree(id)),
     setParent: (id: string, parent: string) => change("task.setParent", { id, parent }, [id]),
     remove: (id: string) => change("task.delete", { id }, subtree(id)),

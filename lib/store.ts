@@ -56,6 +56,9 @@ function writes(name: string, args: Record<string, unknown>): { keys: string[]; 
       return { keys: [`task:${id}:${String(args.field)}`], safe: true };
     case "task.setLinks":
       return { keys: [`task:${id}:links`], safe: true };
+    case "task.duplicate":
+      // The server answers a repeat with the copy it already made.
+      return { keys: [], safe: true };
     case "priority.set":
       return { keys: ["priority"], safe: true };
     case "space.rename":
@@ -336,7 +339,8 @@ export class Store<S, U> {
   }
 
   private stale(changes: Pending<S>[]) {
-    const ids = new Set(changes.filter((m) => m.name.startsWith("task.")).map((m) => String(m.args.id)));
+    // A duplicate's copy too: the server may have made it.
+    const ids = new Set(changes.filter((m) => m.name.startsWith("task.")).flatMap((m) => [String(m.args.id), ...(m.name === "task.duplicate" ? [String(m.args.newId)] : [])]));
     if (ids.size) this.readStale?.([...ids]);
   }
 
