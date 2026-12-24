@@ -8,7 +8,7 @@
 // - know that a write (create, merge, comment, rerun) which failed as `passing`
 //   with status 0, 2xx or 5xx may have happened. Look before doing it again;
 // - after a merge refused with 405 or 409, start over: `main` or the head moved.
-import { createPrivateKey, sign } from "node:crypto";
+import { createHmac, createPrivateKey, sign } from "node:crypto";
 import type { GitHubSettings } from "./config.ts";
 import { redactor as redactorOf, type Redactor } from "./redact.ts";
 
@@ -77,6 +77,14 @@ const cut = (text: string, max: number) => (text.length <= max ? text : Array.fr
 export const cleanTitle = (title: string) => cut(clean(title.replace(/\s+/g, " ")).trim(), MAX_TITLE) || "Change";
 const cleanText = (text: string) => cut(clean(text), MAX_TEXT);
 
+/** No two that look alike, and no vowels, so no words. */
+const SIGNS = "3479CDFGHJKMNPRTVWXY";
+/**
+ * The short code of a change, by its hash. With the App's key in it, so that
+ * nobody can look for two changes with the same code.
+ */
+export const codeOf = (key: string, change: string) => [...createHmac("sha256", key).update(`approval ${change}`).digest().subarray(0, 8)].map((byte) => SIGNS[byte % SIGNS.length]).join("");
+
 export type User = { id: number; login: string };
 export type Pull = {
   number: number;
@@ -112,7 +120,7 @@ export type WorkflowRun = {
   run_started_at: string;
 };
 export type Job = { id: number; name: string; status: string; conclusion: string | null; started_at: string | null; completed_at: string | null; /** Empty for a job that never began. */ steps?: { conclusion: string | null }[] };
-export type Rule = { type: string; parameters?: Record<string, unknown> };
+export type Rule = { type: string; ruleset_id?: number; parameters?: Record<string, unknown> };
 export type Environment = { deployment_branch_policy: { protected_branches: boolean; custom_branch_policies: boolean } | null };
 export type BranchPolicy = { name: string; type?: "branch" | "tag" };
 
@@ -304,6 +312,8 @@ export function createGitHub(o: {
     /** Not those on lines or in reviews. */
     comments: (repo: string, number: number) => list<{ id: number; user: User | null; body: string }>(repo, "comments", `/issues/${number}/comments`),
     reviews: (repo: string, number: number) => list<Review>(repo, "reviews", `/pulls/${number}/reviews`),
+    /** What an approval of this change must hold. */
+    code: (change: string) => codeOf(settings.keyPem, change),
     /** The comments on lines. */
     reviewComments: (repo: string, number: number) => list<ReviewComment>(repo, "review comments", `/pulls/${number}/comments`),
 
@@ -326,8 +336,10 @@ export function createGitHub(o: {
       await request(repo, "rerun", `/actions/runs/${runId}/rerun-failed-jobs`, { method: "POST" });
     },
 
-    /** What GitHub asks of `main`. */
+    /** What GitHub asks of `main`: the rules of every active ruleset for it. */
     rules: (repo: string) => list<Rule>(repo, "rules", "/rules/branches/main"),
+    /** One of the repository or of its owner. */
+    ruleset: (repo: string, id: number) => call<{ current_user_can_bypass?: unknown }>(repo, "ruleset", `/rulesets/${id}`),
     environment: (repo: string, name: string) => call<Environment>(repo, "environment", `/environments/${part(name)}`),
     environmentBranches: (repo: string, name: string) => list<BranchPolicy>(repo, "environment branches", `/environments/${part(name)}/deployment-branch-policies`, "branch_policies"),
   };

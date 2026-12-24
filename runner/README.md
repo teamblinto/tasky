@@ -69,12 +69,12 @@ With these settings Claude can work in a repository, and the runner merges its c
 | `GITHUB_APP_ID` | The App's id, a number |
 | `GITHUB_APP_KEY_FILE` | The full path of the App's private key (`.pem`). Readable by the runner's user only (`chmod 600`), in that user's home folder, but not in `projects/` or `git/` there |
 | `REPO_ALLOWLIST` | The repositories it may work in, as `owner/name`, separated by commas |
-| `REPO_APPROVERS` | Who may approve a risky change, as `login:id` of GitHub users, separated by commas. The id is what counts: `gh api users/<login> --jq .id` |
+| `REPO_APPROVERS` | Who may approve a risky change, as `login:id` of GitHub users, separated by commas. The id is what counts: `gh api users/<login> --jq .id`. An approval counts only with the code from the runner's comment in its text. A new change has a new code |
 
 ### Set up
 
 1. On GitHub, a private App with the permissions Contents, Pull requests and Actions (read and write), Checks and Metadata (read), and no others. No webhook. Install it on the one repository.
-2. A ruleset for `main` (Settings, Rules, Rulesets). It requires a pull request with **0** approvals (with more, no ordinary change merges by itself), and the three checks of `CI`, each with GitHub Actions as its source, with "Require branches to be up to date". It allows no force push and no deletion. Nobody is on its bypass list, above all not the App: GitHub could then merge what the rules forbid, and the runner does not check for that. Don't turn on a merge queue: the runner doesn't work with one.
+2. A ruleset for `main` (Settings, Rules, Rulesets). It requires a pull request with **0** approvals (with more, no ordinary change merges by itself), and the three checks of `CI`, each with GitHub Actions as its source, with "Require branches to be up to date". It allows no force push and no deletion. Nobody is on its bypass list, above all not the App: GitHub would then merge what the rules forbid, so the runner refuses every merge unless GitHub tells it that the App may bypass none of the rulesets for `main`. Don't turn on a merge queue: the runner doesn't work with one.
 3. The environment `test` limited to `main`: Settings, Environments, `test`, "Deployment branches and tags", "Selected branches and tags", then one rule for the branch `main` and no other. Without it the runner refuses every merge, and the task ends in Blocked.
 4. Make a private key in the App's settings and bring the file to the server, as `tasky`:
 

@@ -154,12 +154,12 @@ function kept(before: string[], after: string[]): boolean {
 // Who may do what is also decided inside ordinary files: by these calls, by
 // whose row it is, and by the holds on the AI workflow.
 const CALLS = String.raw`(?:allow|assert|can|may|require|visible)[A-Z][\w$]*|load(?:AccessData|Comment|Entry|Note|Task)|lockSubtree|membershipFor|activeRoles|isManager|isProjectMember|notificationRecipient|docAccess|openProject|timeable|sprintChangesAllowed|forbidden|notFound|HttpError|safeUrl|safeImageSrc|sanitizeRichHtml|hold(?:Workflow|Workspace)|lockWorkflows|runsAfterStatus|cancelRuns|validRepoStages`;
-const ACCESS_NAME = new RegExp(`^(?:${CALLS})$`);
+const ACCESS_NAME = new RegExp(`^(?:${CALLS}|actorOf|loadWorld)$`);
 const WORDS = String.raw`\b(?:role|roles|workspaceId|userId|ownerId|authorId|deletedBy|shared|sharedWithWorkspace)\b`;
 // An AI app that may only read doesn't get the tools of another kind.
 const KIND = /\bkind\b.*["'](?:read|write|danger)["']/;
 /** Access names that ordinary files export. All others come from protected ones. */
-const HOMES = new Set(["loadTask server/tasks", "canSetLeave lib/sprints", "canSetLeave lib/sprintMutations", "canNestUnder lib/tasks"]);
+const HOMES = new Set(["loadTask server/tasks", "loadWorld server/tasks", "actorOf server/tasks", "canSetLeave lib/sprints", "canSetLeave lib/sprintMutations", "canNestUnder lib/tasks"]);
 /** The protected files whose functions check access or clean what people write. */
 const CHECKERS = /^(?:server\/(?:files|members|places|policy)|lib\/(?:richText|settingsAccess))\.ts$/;
 /** Of one check, so that a file made to be slow is not. */

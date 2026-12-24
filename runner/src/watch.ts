@@ -21,7 +21,7 @@ const REPORT_TIME = 60_000;
 
 export type WatchDeps = {
   tasky: Pick<Tasky, "changes" | "report">;
-  github: Pick<GitHub, "token" | "botLogin" | "pull" | "updatePull" | "reviews" | "reviewComments">;
+  github: Pick<GitHub, "token" | "botLogin" | "pull" | "updatePull" | "reviews" | "reviewComments" | "code" | "comments" | "comment">;
   /** `REPO_ALLOWLIST`, in lower case. */
   repos: string[];
   approvers: { id: number }[];
@@ -85,6 +85,15 @@ export async function watchPulls(o: WatchDeps, stop: AbortSignal): Promise<void>
     }
   }
 
+  /** Says once that an approval didn't count. The link to the review in it is how the runner knows, also after a restart. */
+  async function tell(name: string, pull: Pull, review: number, code: string): Promise<void> {
+    // With its first words: a comment can also hold the name of a file.
+    const link = `[An approval](${pull.html_url}#pullrequestreview-${review})`;
+    const bot = await github.botLogin();
+    if ((await github.comments(name, pull.number)).some((c) => c.user?.login === bot && c.body.includes(link))) return;
+    await github.comment(name, pull.number, `${link} didn't count: its text doesn't hold the code of this change. Look at the change as it is now, then approve it once more, with this code in the text of the review:\n\n\`\`\`\n${code}\n\`\`\``, { approvers: true });
+  }
+
   async function look(change: RepoChange, name: string): Promise<void> {
     const pull = await github.pull(name, change.number);
     if (!(await isOurs(github, name, pull))) return;
@@ -95,8 +104,11 @@ export async function watchPulls(o: WatchDeps, stop: AbortSignal): Promise<void>
     const people = new Set(approvers.map((a) => a.id));
     // Without a word of theirs there is nothing to compare, so nothing to fetch.
     if (!(await github.reviews(name, change.number)).some((r) => r.user && people.has(r.user.id) && (r.state === "APPROVED" || r.state === "CHANGES_REQUESTED"))) return;
-    const { approved, asked } = await approval({ github, repo: await cloneOf(name), name, number: change.number, approvers }, pull.head.sha);
-    if (!approved && !asked.length) return;
+    const { approved, asked, ignored, code } = await approval({ github, repo: await cloneOf(name), name, number: change.number, approvers }, pull.head.sha);
+    if (!approved && !asked.length) {
+      for (const { id } of ignored) await tell(name, pull, id, code);
+      return;
+    }
     let feedback: string | undefined;
     if (asked.length) {
       const ids = new Set(asked.map((r) => r.id));

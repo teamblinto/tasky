@@ -1,12 +1,13 @@
 // For the review stage, the gate and the watch: a real git with a folder as its
 // remote, and stand-ins for GitHub, Tasky and the change on its way.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { repoReport, type RepoReply, type RepoReport, type RunJob, type TaskChange, type TaskForRun } from "../../lib/runner.ts";
 import type { RepoDeps } from "../src/change.ts";
-import { clean, GitHubError, type BranchPolicy, type CheckRun, type Pull, type Review, type ReviewComment, type Rule, type WorkflowRun } from "../src/github.ts";
+import { clean, codeOf, GitHubError, type BranchPolicy, type CheckRun, type Pull, type Review, type ReviewComment, type Rule, type WorkflowRun } from "../src/github.ts";
 import { createRedactor } from "../src/redact.ts";
 import { openRepoAt, type Repo } from "../src/repo.ts";
 import { openReview, type ReviewDeps } from "../src/review.ts";
@@ -19,8 +20,8 @@ export const SECRET = `tskr_${"a1".repeat(21)}b`;
 export const BOB = { id: 7, login: "bob" };
 export const EVE = { id: 8, login: "eve" };
 export const rulesOfMain = (): Rule[] => [
-  { type: "pull_request" },
-  { type: "required_status_checks", parameters: { strict_required_status_checks_policy: true, required_status_checks: REQUIRED_CHECKS.map((context) => ({ context, integration_id: 15368 })) } },
+  { type: "pull_request", ruleset_id: 5 },
+  { type: "required_status_checks", ruleset_id: 5, parameters: { strict_required_status_checks_policy: true, required_status_checks: REQUIRED_CHECKS.map((context) => ({ context, integration_id: 15368 })) } },
 ];
 export const never = () => new AbortController().signal;
 
@@ -86,6 +87,8 @@ export function world() {
   /** What tests change. `ci`: how a try of a commit ends; null: it doesn't. `answer`: to "may I merge?". */
   const set = {
     rules: rulesOfMain(),
+    /** What GitHub says of each ruleset: whether the App may pass over it. */
+    bypass: { 5: "never" } as Record<number, unknown>,
     policy: { protected_branches: false, custom_branch_policies: true } as { protected_branches: boolean; custom_branch_policies: boolean } | null,
     branches: [{ name: "main", type: "branch" }] as BranchPolicy[],
     ci: (() => "success") as (sha: string, attempt: number) => string | null,
@@ -124,9 +127,16 @@ export function world() {
     Object.assign(pull, { state: "closed", merged: true, merged_at: "2026-01-01T00:00:00Z", merge_commit_sha: headOf("main") });
     return headOf("main");
   }
+  const code = (change: string) => codeOf("key", change);
+  /** The code of what a commit changes, as the runner's comment shows it. */
+  const codeAt = (commit = headOf(pulls[0].head.ref)) => {
+    const diff = execFileSync("git", ["diff", "--no-renames", "--full-index", "--ignore-submodules=none", `main...${commit}`], { cwd: remote });
+    return code(createHash("sha256").update(diff).digest("hex"));
+  };
+  /** An approval holds the code unless `more` says otherwise. */
   const review = (user: { id: number; login: string } | null, state: Review["state"], more: Partial<Review> = {}): Review => {
     const id = reviews.length + 1;
-    reviews.push({ id, user, state, body: "", commit_id: headOf(pulls[0].head.ref), submitted_at: new Date(Date.UTC(2026, 0, 1, 0, id)).toISOString(), ...more });
+    reviews.push({ id, user, state, body: state === "APPROVED" ? codeAt() : "", commit_id: headOf(pulls[0].head.ref), submitted_at: new Date(Date.UTC(2026, 0, 1, 0, id)).toISOString(), ...more });
     return reviews.at(-1)!;
   };
 
@@ -163,6 +173,7 @@ export function world() {
       tries.set(sha, tried(sha) + 1);
     },
     reviews: async () => structuredClone(reviews),
+    code,
     reviewComments: async () => structuredClone(lines),
     comment: async (_, __, text, to) => {
       comments.push({ text: clean(text), ...to });
@@ -170,6 +181,7 @@ export function world() {
     },
     comments: async () => comments.map(({ text }, i) => ({ id: i + 1, user: { id: 1, login: "app[bot]" }, body: `@bob\n\n${text}` })),
     rules: async () => set.rules,
+    ruleset: async (_, id) => ({ current_user_can_bypass: set.bypass[id] }),
     environment: async () => ({ deployment_branch_policy: set.policy }),
     environmentBranches: async () => set.branches,
     merge: async (_, number, p) => {
@@ -238,7 +250,7 @@ export function world() {
   };
 
   return {
-    root, home, git, inRemote, headOf, push, pushSubmodule, open, squash, review, pulls, reviews, lines, comments, calls, set, github, saved, change, reports, report, ships, shipped, loop,
+    root, home, git, inRemote, headOf, push, pushSubmodule, open, squash, review, codeAt, pulls, reviews, lines, comments, calls, set, github, saved, change, reports, report, ships, shipped, loop,
     setFile: (ship: Ship | null) => void (file = ship),
     close: () => rmSync(root, { recursive: true, force: true }),
     clone: (taskId = TASK): Repo => openRepoAt(remote, { home, dir: path.join(home, "projects/project123/tasks", taskId), taskId }),

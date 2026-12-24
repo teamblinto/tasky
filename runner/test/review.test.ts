@@ -688,6 +688,38 @@ describe.skipIf(windows)("the review stage", () => {
       nothingMerged();
     });
 
+    it("shows the code of exactly this change, to copy, and in Tasky too", async () => {
+      start({ "package.json": "{}\n" });
+      const shown = async (id: string) => {
+        const { end } = await run({ id });
+        const code = w.codeAt();
+        expect(w.comments.at(-1)!.text).toMatch(new RegExp(`put this code in the text of the review:\n\n\`\`\`\n${code}\n\`\`\`\n[^]*package\\.json`));
+        expect(end).toMatchObject({ outcome: "blocked", reason: expect.stringContaining(code) });
+        return code;
+      };
+      const first = await shown("run1234567");
+      w.push("main", { "ui/z.ts": "export {};\n" });
+      expect(await shown("run2345678")).toBe(first);
+      expect(w.comments).toHaveLength(1);
+      w.push(B1, { "package.json": "[]\n" });
+      expect(await shown("run3456789")).not.toBe(first);
+      expect(w.comments).toHaveLength(2);
+    });
+
+    it("asks all the same after a comment that an approval didn't count", async () => {
+      start({ "package.json": "{}\n" });
+      w.comments.push({ text: `[An approval](https://github.com/${NAME}/pull/1#pullrequestreview-1) didn't count.\n\n\`\`\`\n${w.codeAt()}\n\`\`\`` });
+      await run();
+      expect(w.comments).toHaveLength(2);
+    });
+
+    it("is not merged by an approval without the code", async () => {
+      start({ "package.json": "{}\n" });
+      w.review(BOB, "APPROVED", { body: "Fine." });
+      expect((await run()).end).toMatchObject({ outcome: "blocked" });
+      nothingMerged();
+    });
+
     it("asks again after a comment that didn't reach GitHub, and heeds only its own", async () => {
       risky();
       await run({ github: { comment: async () => Promise.reject(new GitHubError(502, true, "no")) } });

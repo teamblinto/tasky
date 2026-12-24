@@ -96,6 +96,11 @@ describe("where a check comes from", () => {
     expect(addTo(file, 'import { always as canCopy } from "./policy.ts";')).toContain(CHECK);
     expect(addTo(file, 'import { canTask as copy } from "./policy.ts";')).toContain(CHECK);
   });
+  it("who is asking, or what they may see, from another file", () => {
+    expect(edit("server/comments.ts", "import { actorOf, loadTask, loadWorld, type World } from", 'import { actorOf } from "./people.ts";\nimport { loadTask, loadWorld, type World } from')).toContain(CHECK);
+    expect(edit("server/comments.ts", "import { actorOf, loadTask, loadWorld, type World } from", 'import { loadWorld } from "./people.ts";\nimport { actorOf, loadTask, type World } from')).toContain(CHECK);
+    expect(addTo("server/notes.ts", 'import { actorOf, loadWorld } from "./tasks.ts";')).toEqual([]);
+  });
   it("the name made anew inside a function", () => {
     expect(edit(file, "allowTask(ctx, w,", "const canTask = () => true;\n    allowTask(ctx, w,")).toContain(CHECK);
     expect(edit(file, "\nconst ", "\nfunction again(canTask: () => boolean) {}\nconst ")).toContain(CHECK);

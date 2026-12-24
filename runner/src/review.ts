@@ -6,7 +6,7 @@
 import { FEEDBACK_MAX, repoName, type RepoReply, type RepoReport, type RiskReason } from "../../lib/runner.ts";
 import { blocked, botWho, judge, keepTrying, setAside, unfit, type Begun, type Change, type Completed } from "./change.ts";
 import type { openChange } from "./change.ts";
-import { EMPTY, gate, isDatabase, isEmpty, isOurs, type GateGitHub } from "./gate.ts";
+import { changeOf, EMPTY, gate, isDatabase, isEmpty, isOurs, type GateGitHub } from "./gate.ts";
 import { GitHubError, type GitHub, type Pull, type WorkflowRun } from "./github.ts";
 import { openRepo, PushRefused, type Repo, type Who } from "./repo.ts";
 import { fail, stoppedOutcome, type Outcome } from "./result.ts";
@@ -201,18 +201,19 @@ export function openReview(o: Parameters<typeof openChange>[0]): Change {
     await report({ state: "waiting", commit: head, reasons: risks.slice(0, 100) }, signal);
     const database = risks.some(isDatabase) ? " It changes the database, and that can't be undone automatically." : "";
     const text = `This change needs an approving review before it is merged. It goes to the live site.${database}`;
+    const code = github.code(await changeOf(repo, head));
     try {
       // By this the runner knows its own comment again. Before the list: GitHub's limit cuts the end.
-      const mark = `Change \`${(await repo.changeHash(head).catch(() => head)).slice(0, 12)}\`.`;
+      const mark = `To approve it, choose Approve and put this code in the text of the review:\n\n\`\`\`\n${code}\n\`\`\``;
       const bot = await github.botLogin();
       if (!(await github.comments(name, number)).some((c) => c.user?.login === bot && c.body.includes(mark))) {
         const list = risks.slice(0, 100).map(({ file, reason }) => `- ${file ? `\`${file.replace(/[`\s]+/g, " ")}\`: ` : ""}${reason}`);
-        await github.comment(name, number, clean(`${text} Approve it, or request changes, with a review. ${mark}\n\n${list.join("\n")}`), { approvers: true });
+        await github.comment(name, number, clean(`${text} ${mark}\n\nTo have it changed, choose Request changes. That needs no code.\n\n${list.join("\n")}`), { approvers: true });
       }
     } catch (error) {
       log(`the approvers were not asked on GitHub (${(error as Error | null)?.name ?? "Error"})`);
     }
-    return block(text);
+    return block(`${text} To approve it, choose Approve in a review on GitHub and put this code in its text: ${code}`);
   }
 
   /**
