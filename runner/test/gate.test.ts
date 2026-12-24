@@ -98,6 +98,32 @@ describe("each rule alone holds it back", () => {
     expect(await pass()).toEqual({ is: "refused", reason: expect.stringContaining(words) });
   });
 
+  const mapped = (id?: number) => rulesOfMain().map((rule, i) => (i ? { ...rule, ruleset_id: id } : rule));
+  it.each<[string, () => unknown]>([
+    ["the App may always pass over the rules", () => (w.set.bypass = { 5: "always" })],
+    ["it may in pull requests", () => (w.set.bypass = { 5: "pull_requests_only" })],
+    ["it may, by a word nobody knows yet", () => (w.set.bypass = { 5: "exempt" })],
+    ["GitHub doesn't say whether it may", () => (w.set.bypass = { 5: undefined })],
+    ["it may pass over one of two rulesets", () => ((w.set.rules = mapped(6)), (w.set.bypass = { 5: "never", 6: "always" }))],
+    ["GitHub says nothing about one of two rulesets", () => ((w.set.rules = mapped(6)), (w.set.bypass = { 5: "never" }))],
+    ["GitHub doesn't say which ruleset a rule is from", () => (w.set.rules = mapped())],
+  ])("6: %s, and it says what to set", async (_, act) => {
+    act();
+    expect(await pass()).toEqual({ is: "refused", reason: expect.stringContaining("bypass list") });
+  });
+
+  it("6: two rulesets, and the App may pass over neither", async () => {
+    w.set.rules = mapped(6);
+    w.set.bypass = { 5: "never", 6: "never" };
+    expect(await pass()).toMatchObject({ is: "open" });
+  });
+
+  it("6: the App may not read a ruleset; without an answer it is no verdict at all", async () => {
+    const failing = (status: number, passing: boolean) => ({ github: { ...w.github, ruleset: async () => Promise.reject(new GitHubError(status, passing, `GitHub answered ${status}`)) } });
+    expect(await pass(failing(403, false))).toEqual({ is: "refused", reason: expect.stringMatching(/bypass list.*403/) });
+    await expect(pass(failing(503, true))).rejects.toThrow();
+  });
+
   it("6: the environment is missing; without an answer it is no verdict at all", async () => {
     const failing = (status: number, passing: boolean) => ({ github: { ...w.github, environment: async () => Promise.reject(new GitHubError(status, passing, "no")) } });
     expect(await pass(failing(404, false))).toMatchObject({ is: "refused" });
@@ -127,7 +153,8 @@ it("lets an approved change through, by rule 5 and no other", async () => {
 });
 
 describe("an approval", () => {
-  const approved = async () => (await approval({ github: w.github, repo, name: NAME, number: 1, approvers: [BOB, ANN] }, ready)).approved;
+  const on = () => ({ github: w.github, repo, name: NAME, number: 1, approvers: [BOB, ANN] });
+  const approved = async () => (await approval(on(), ready)).approved;
   beforeEach(() => risky());
 
   it.each<[string, boolean, () => unknown]>([
@@ -154,6 +181,65 @@ describe("an approval", () => {
   ])("%s: %s", async (_, yes, act) => {
     act();
     expect(await approved()).toBe(yes);
+  });
+
+  it.each<[string, boolean, (code: string) => string]>([
+    ["alone", true, (code) => code],
+    ["in small letters", true, (code) => code.toLowerCase()],
+    ["among other words and lines", true, (code) => `Looks good.\n\n(${code}), thanks!`],
+    ["as code", true, (code) => `_\`${code}\`_`],
+    ["missing", false, () => ""],
+    ["missing, with other words", false, () => "LGTM"],
+    ["cut", false, (code) => code.slice(0, -1)],
+    ["inside a longer word", false, (code) => `x${code}`],
+    ["before more signs", false, (code) => `${code}7`],
+    ["in two pieces", false, (code) => `${code.slice(0, 4)} ${code.slice(4)}`],
+    ["of another change", false, () => w.github.code("another")],
+  ])("with the code %s: %s", async (_, yes, body) => {
+    w.review(BOB, "APPROVED", { body: body(w.codeAt()) });
+    expect(await approved()).toBe(yes);
+  });
+
+  it("without a text at all doesn't count", async () => {
+    w.review(BOB, "APPROVED", { body: null as unknown as string });
+    expect(await approved()).toBe(false);
+  });
+
+  it("doesn't count with the code of an older change, whatever commit GitHub notes", async () => {
+    const body = w.codeAt();
+    await risky({ "package.json": "{}\n" });
+    const { id } = w.review(BOB, "APPROVED", { body });
+    expect(w.reviews[0].commit_id).toBe(ready);
+    expect(await approval(on(), ready)).toMatchObject({ approved: false, ignored: [{ id }], code: w.codeAt() });
+    w.review(BOB, "APPROVED");
+    expect(await approval(on(), ready)).toMatchObject({ approved: true, ignored: [] });
+  });
+
+  it("without the code isn't told of when it is of an older change: that has had its own question", async () => {
+    w.review(BOB, "APPROVED", { body: "" });
+    await risky({ "package.json": "{}\n" });
+    expect(await approval(on(), ready)).toMatchObject({ approved: false, ignored: [] });
+  });
+
+  it("without the code takes back neither an earlier refusal nor an earlier approval's place", async () => {
+    w.review(BOB, "CHANGES_REQUESTED");
+    w.review(BOB, "APPROVED", { body: "" });
+    w.review(ANN, "APPROVED");
+    expect(await approved()).toBe(false);
+    w.review(BOB, "APPROVED");
+    expect(await approved()).toBe(true);
+    w.reviews.length = 0;
+    w.review(BOB, "APPROVED");
+    w.review(BOB, "APPROVED", { body: "" });
+    expect(await approved()).toBe(false);
+  });
+
+  it("counts for a change whose diff can't be read, by the code of its commit", async () => {
+    repo = { ...repo, changeHash: async () => Promise.reject(new GitError("maxBuffer")) };
+    w.review(BOB, "APPROVED");
+    expect(await approved()).toBe(false);
+    w.review(BOB, "APPROVED", { body: w.github.code(ready) });
+    expect(await approved()).toBe(true);
   });
 
   it("doesn't count for an older change, nor does a refusal of one", async () => {

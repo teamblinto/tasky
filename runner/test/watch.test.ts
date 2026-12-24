@@ -83,6 +83,71 @@ describe("a change that waits", () => {
     expect([reports, w.calls]).toEqual([[], []]);
   });
 
+  describe("whose approval lacks the code", () => {
+    const told = () => w.comments.map((c) => c.text);
+    beforeEach(() => void w.review(BOB, "APPROVED", { body: "Fine." }));
+
+    it("stays, and the approvers are told once, with the code, also after a restart", async () => {
+      await look({ watch: [item()] });
+      await look({ watch: [item()] });
+      expect(w.comments).toEqual([{ approvers: true, text: expect.stringContaining(`\`\`\`\n${w.codeAt()}\n\`\`\``) }]);
+      expect(told()[0]).toContain(`(https://github.com/${NAME}/pull/1#pullrequestreview-1)`);
+      expect(reports).toEqual([]);
+      w.review(BOB, "APPROVED");
+      await look({ watch: [item()] });
+      expect([told().length, reports]).toMatchObject([1, [{ state: "open" }]]);
+    });
+
+    it("tells of each such review, also when the number of one begins like another's", async () => {
+      w.reviews[0].id = 12;
+      await look({ watch: [item()] });
+      w.review(BOB, "APPROVED", { id: 1, body: "Please!" });
+      await look({ watch: [item()] });
+      expect(told()).toEqual([expect.stringContaining("pullrequestreview-12)"), expect.stringContaining("pullrequestreview-1)")]);
+    });
+
+    it("tells of one with the code of an older change", async () => {
+      w.reviews.length = 0;
+      const body = w.codeAt();
+      w.push(B1, { "package.json": "{}\n" });
+      w.review(BOB, "APPROVED", { body });
+      await look({ watch: [item()] });
+      expect(told()).toEqual([expect.stringContaining(w.codeAt())]);
+      expect(told()[0]).not.toContain(body);
+      expect(reports).toEqual([]);
+    });
+
+    it("tells again after a comment that didn't reach GitHub, and heeds only its own", async () => {
+      const { lines } = await look({ watch: [item()] }, { github: { ...w.github, comment: async () => Promise.reject(new GitHubError(502, true, "no")) } });
+      expect([told(), lines.length]).toEqual([[], 1]);
+      const others: World["github"]["comments"] = async () => [{ id: 1, user: EVE, body: "#pullrequestreview-1)" }];
+      await look({ watch: [item()] }, { github: { ...w.github, comments: others } });
+      expect(told()).toHaveLength(1);
+    });
+
+    it.each<[string, () => unknown]>([
+      ["someone else's", () => (w.reviews[0].user = EVE)],
+      ["one that was dismissed", () => (w.reviews[0].state = "DISMISSED")],
+      ["one of an older change", () => w.push(B1, { "package.json": "{}\n" })],
+      ["a comment", () => (w.reviews[0].state = "COMMENTED")],
+    ])("doesn't tell of %s", async (_, act) => {
+      act();
+      await look({ watch: [item()] });
+      expect([told(), reports]).toEqual([[], []]);
+    });
+
+    it("goes back without a word about it when it is refused after all", async () => {
+      w.review(BOB, "CHANGES_REQUESTED", { body: "No." });
+      await look({ watch: [item()] });
+      expect([told(), reports]).toMatchObject([[], [{ state: "open", feedback: expect.stringContaining("No.") }]]);
+    });
+
+    it("says nothing while a run has it", async () => {
+      await look({ watch: [item({ state: "open" })] });
+      expect([told(), reports]).toEqual([[], []]);
+    });
+  });
+
   it("is over once closed on GitHub", async () => {
     w.pulls[0].state = "closed";
     await look({ watch: [item()] });

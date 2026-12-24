@@ -68,8 +68,8 @@ if (/rulesets/.test(at)) {
   const comments: { id: number; pull: number; user: { id: number; login: string }; body: string }[] = [];
   const runs: Run[] = [];
   const writes: string[] = [];
-  /** `late`: how long GitHub goes on showing the old try, in ms. `refuses`: a path that the App may not read. `tells`: whether GitHub says who may bypass. `trips`: a path whose next read gives a 502, once. */
-  const set = { reviewNotes: "seen" as "seen" | "newest", late: 0, refuses: "", tells: true, trips: undefined as RegExp | undefined };
+  /** `reviewNotes`: the commit of a review, that of the page or the newest. `late`: how long GitHub goes on showing the old try, in ms. `refuses`: a path that the App may not read. `tells`: whether GitHub says who may bypass. `trips`: a path whose next read gives a 502, once. */
+  const set = { reviewNotes: "newest" as "seen" | "newest", late: 0, refuses: "", tells: true, trips: undefined as RegExp | undefined };
   type Ruleset = { rules?: Rule[]; bypass_actors?: { actor_id: number }[] };
   const ruleset = (): Ruleset => (existsSync(kept) ? (JSON.parse(readFileSync(kept, "utf8")) as Ruleset) : {});
   const rules = () => ruleset().rules ?? [];
@@ -211,8 +211,8 @@ if (/rulesets/.test(at)) {
       return { status: 201, json: comments.at(-1) };
     }
     if (kind === "commits") return { json: { check_runs: checks(second) } };
-    if (at === "/rules/branches/main") return { json: rules() };
-    if (kind === "rulesets") return { json: second ? { id: 5, ...(set.tells && { current_user_can_bypass: bypass() ? "always" : "never" }) } : [{ id: 5, name: "main" }] };
+    if (at === "/rules/branches/main") return { json: rules().map((rule) => ({ ...rule, ruleset_id: 5 })) };
+    if (at === "/rulesets/5") return { json: { id: 5, ...(set.tells && { current_user_can_bypass: bypass() ? "always" : "never" }) } };
     if (at === "/environments/test") return { json: { deployment_branch_policy: { protected_branches: false, custom_branch_policies: true } } };
     if (kind === "environments") return { json: { branch_policies: [{ name: "main", type: "branch" }] } };
     if (at === "/actions/workflows/deploy.yml/dispatches") {
@@ -253,6 +253,9 @@ if (/rulesets/.test(at)) {
     ready: () => void git(bare, "clone", "--quiet", bare, work),
     /** What the person does. */
     open: (number: number) => void seen.set(number, head(pulls[number - 1].head.ref)!),
+    /** The code in the App's last comment that has one. */
+    codeOn: (number: number) => /```\n(\w+)\n```/.exec(comments.filter((c) => c.pull === number && c.user === BOT && c.body.includes("```")).at(-1)?.body ?? "")?.[1] ?? "",
+    said: (number: number) => comments.filter((c) => c.pull === number && c.user === BOT).map((c) => c.body),
     comment: (number: number, user: { id: number; login: string }, body: string) => void comments.push({ id: nextId++, pull: number, user, body }),
     review(number: number, user: { id: number; login: string }, verdict: Review["state"], body = ""): void {
       const now = head(pulls[number - 1].head.ref)!;

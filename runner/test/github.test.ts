@@ -4,7 +4,7 @@ import { generateKeyPairSync, verify } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { clean, cleanTitle, createGitHub, GitHubError, type GitHub } from "../src/github.ts";
+import { clean, cleanTitle, codeOf, createGitHub, GitHubError, type GitHub } from "../src/github.ts";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const PEM = privateKey.export({ type: "pkcs8", format: "pem" }) as string;
@@ -300,6 +300,15 @@ describe("what is sent", () => {
   });
 });
 
+it("gives each change a code of its own that is easy to type, and that needs the key", () => {
+  const codes = Array.from({ length: 2000 }, (_, i) => github.code(`${i}`));
+  expect(new Set(codes).size).toBe(2000);
+  // Nothing that looks like another one: 0 O Q, 1 I L, 2 Z, 5 S, 6 G, 8 B, U V.
+  for (const code of codes) expect(code).toMatch(/^[3479CDFGHJKMNPRTVWXY]{8}$/);
+  expect(github.code("1")).toBe(codes[1]);
+  expect(codeOf("another key", "1")).not.toBe(codes[1]);
+});
+
 describe("the calls", () => {
   it.each([
     ["pulls of a branch", (g: GitHub) => g.pulls(REPO, "tasky/a-1"), "GET", `/pulls?head=acme%3Atasky%2Fa-1&base=main&state=all&per_page=100`],
@@ -309,6 +318,7 @@ describe("the calls", () => {
     ["jobs", (g: GitHub) => g.jobs(REPO, 4), "GET", "/actions/runs/4/jobs?filter=latest&per_page=100"],
     ["failed jobs again", (g: GitHub) => g.rerunFailedJobs(REPO, 4), "POST", "/actions/runs/4/rerun-failed-jobs"],
     ["rules of main", (g: GitHub) => g.rules(REPO), "GET", "/rules/branches/main?per_page=100"],
+    ["a ruleset", (g: GitHub) => g.ruleset(REPO, 5), "GET", "/rulesets/5"],
     ["an environment", (g: GitHub) => g.environment(REPO, "test"), "GET", "/environments/test"],
     ["its branches", (g: GitHub) => g.environmentBranches(REPO, "test"), "GET", "/environments/test/deployment-branch-policies?per_page=100"],
   ] as [string, (g: GitHub) => Promise<unknown>, string, string][])("%s", async (_, call, method, path) => {

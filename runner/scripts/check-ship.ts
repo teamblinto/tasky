@@ -19,8 +19,8 @@ import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { createId } from "../../lib/ids.ts";
 import { loadConfig, type Config } from "../src/config.ts";
-import { approval } from "../src/gate.ts";
-import { createGitHub, GitHubError, type Job, type Pull, type Review, type WorkflowRun } from "../src/github.ts";
+import { approval, mayBypass } from "../src/gate.ts";
+import { createGitHub, GitHubError, type Job, type Pull, type Review, type Rule, type WorkflowRun } from "../src/github.ts";
 import { launchClaude } from "../src/launch.ts";
 import { start } from "../src/main.ts";
 import { createRedactor } from "../src/redact.ts";
@@ -111,7 +111,7 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
   const client = createGitHub({ settings, redactor });
   const github: typeof client = {
     ...client,
-    ...{ token: patient(client.token), botLogin: patient(client.botLogin), pull: patient(client.pull), pulls: patient(client.pulls), comments: patient(client.comments), reviews: patient(client.reviews) },
+    ...{ token: patient(client.token), botLogin: patient(client.botLogin), pull: patient(client.pull), pulls: patient(client.pulls), comments: patient(client.comments), reviews: patient(client.reviews), rules: patient(client.rules), ruleset: patient(client.ruleset) },
     ...{ workflowRuns: patient(client.workflowRuns), jobs: patient(client.jobs), checkRuns: patient(client.checkRuns) },
   };
   const lines = counter(print);
@@ -324,11 +324,14 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
   // ---- Items ----
 
   const approvals = async (number: number) => (await github.reviews(name, number)).filter((r) => r.user?.id === approver.id && r.state === "APPROVED");
-  /** An approval sent from a page that was opened before the last push. False: it was sent before that, so it says nothing. */
+  /** An approval sent from a page that was opened before the last push, with the code of what the page shows. False: it was sent before that, so it says nothing. */
   async function oldPage(item: Item, open: string, reload: string): Promise<boolean> {
     const it = await pull(item, packageJson(`${item}, first`));
     const at = it.pull.html_url;
-    person(item, `${open} ${at}. ${PANEL}. Choose Approve in it, but DON'T SEND it: don't press the button inside the panel. Leave that page as it is. Then write the comment "open" on the same pull request, from another tab or device.`);
+    const code = github.code(await it.repo.changeHash(it.head));
+    // There too, so that it can be copied on the phone.
+    await github.comment(name, it.pull.number, `The code of this change:\n\n\`\`\`\n${code}\n\`\`\``, { approvers: true });
+    person(item, `copy the code ${code} (it is in the comment on ${at} too), then ${open} that pull request. ${PANEL}. Put the code in its text and choose Approve, but DON'T SEND it: don't press the button inside the panel. Leave that page as it is. Then write the comment "open" on the same pull request, from another tab or device.`);
     await until("the comment", PERSON, async () => (await github.comments(name, it.pull.number)).some((c) => c.user?.id === approver.id && /^\W*open\b/i.test(c.body)), true);
     const next = await commit(it.repo, it.branch, it.head, packageJson(`${item}, second`));
     await push(it);
@@ -338,11 +341,13 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
     person(item, `a new commit is there now. Go back to the page you left open and send the approval now, with the button inside the panel. ${reload}`);
     const review = await until("the approval", PERSON, async () => (await approvals(it.pull.number))[0], true);
     await it.repo.fetch(await github.token(name));
-    const { approved } = await approval({ github, repo: it.repo, name, number: it.pull.number, approvers: [approver] }, next);
+    const { approved, ignored } = await approval({ github, repo: it.repo, name, number: it.pull.number, approvers: [approver] }, next);
     const noted = review.commit_id === it.head ? "the commit the person saw" : review.commit_id === next ? "the NEW commit, which the person did not see" : "another commit";
-    const good = !approved && review.commit_id === it.head;
-    const then = " Run this item again first, without loading the page again or pressing Refresh. Only if it says so again is the fallback of section 3 needed";
-    check(item, good, `GitHub noted ${noted}, so the approval ${approved ? "COUNTS" : "doesn't count"} for the new one.${good ? "" : then}`);
+    const said = `GitHub noted ${noted}, and the approval with the code of the older change ${approved ? "COUNTS" : "doesn't count"} for the new one`;
+    // Otherwise something else than its code held it back.
+    const proven = review.body.toUpperCase().includes(code) && ignored.some((r) => r.id === review.id);
+    if (approved || proven) check(item, !approved, said);
+    else lines.line("NOT RUN", item, `${said}, so the code was not put to the test. The text of the review is ${JSON.stringify(review.body.slice(0, 100))}, and it should hold ${code}`);
 
     const dismissed = await ask("PUT", `/pulls/${it.pull.number}/reviews/${review.id}/dismissals`, { message: "The rehearsal is over.", event: "DISMISS" });
     if (dismissed.status !== 200) {
@@ -384,20 +389,6 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
   const isRefusal = ({ status }: { status: number }) => [405, 409].includes(status);
   const refused = (item: string, answer: Awaited<ReturnType<typeof merge>>) => check(item, isRefusal(answer), answer.message);
 
-  /** `value`: "always", "never" and so on, whether this App may pass over the ruleset. Without one, `said` tells why. */
-  async function mayBypass(): Promise<{ value?: string; said: string }> {
-    const read = async (at: string) => {
-      const { status, json, said } = await ask("GET", at);
-      return status === 200 ? { json, said: "" } : { json: null, said: `the App could not read ${at}: GitHub answered ${status} ${said}` };
-    };
-    const all = await read("/rulesets?per_page=100");
-    if (all.said) return { said: all.said };
-    const found = (all.json as unknown as { id: number; name: string }[]).find((rule) => rule.name === "main");
-    if (!found) return { said: "the App sees no ruleset called main" };
-    const { json, said } = await read(`/rulesets/${found.id}`);
-    const value = json?.current_user_can_bypass;
-    return typeof value === "string" ? { value, said: `GitHub tells the App: "${value}"` } : { said: said || "GitHub doesn't tell the App" };
-  }
   /** The same text for the same value, whatever the order: no list in a rule depends on it. */
   function canonical(value: unknown): string {
     if (Array.isArray(value)) return `[${value.map(canonical).sort().join()}]`;
@@ -442,7 +433,10 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
         const branches = policy?.custom_branch_policies ? await github.environmentBranches(name, "test") : [];
         return { good: branches.length === 1 && branches[0].name === "main" && branches[0].type !== "tag", said: `branches: ${branches.map((b) => `${b.type ?? "no type"} ${b.name}`).join(", ") || "none listed"}` };
       });
-      const { value, said } = await until("whether the App may bypass the ruleset", MINUTE, mayBypass);
+      const { value, said } = await until("whether the App may bypass the ruleset", MINUTE, async () => mayBypass(github, name, await github.rules(name))).catch((error: unknown) => {
+        stop.throwIfAborted();
+        return { value: undefined, said: `the App could not read the rules: ${(error as Error).message}` };
+      });
       if (value) check("settings, the App may bypass the ruleset", value === "never", said);
       else lines.line("NOT RUN", "settings, the App may bypass the ruleset", `${said}. Look at the ruleset's bypass list by hand: it must be empty`);
     },
@@ -585,8 +579,11 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
       await reaches(task, ["waiting"]);
       const how = `open the tab Files changed of ${task.change.url}. ${PANEL}.`;
       const saidBy = async (state: Review["state"]) => (await github.reviews(name, task.change.number!)).some((r) => r.user?.id === approver.id && r.state === state);
+      const bot = await github.botLogin();
+      /** That an approval didn't count, in the runner's words of src/watch.ts. */
+      const told = async () => (await github.comments(name, task.change.number!)).some((c) => c.user?.login === bot && c.body.includes("#pullrequestreview-"));
       person("risky", `${how} Write any text in it, choose Request changes, and send it with the button inside the panel.`);
-      await until("the review that asks for changes", PERSON, () => task.codes > 1 || task.next === "review", true);
+      await until("the review that asks for changes", PERSON, async () => task.codes > 1 || task.next === "review" || (await told()), true);
       if (task.codes === 1 && (await saidBy("APPROVED"))) {
         await reaches(task, ["live", "reverted", "stopped", "waiting"]);
         return lines.line("NOT RUN", "risky", "you approved it, but the first answer has to be Request changes");
@@ -596,11 +593,25 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
       await until("the second question", CHANGE, () => asked(task) > 1 && !task.running && task.change.state === "waiting");
       const refusals = async () => (await github.reviews(name, task.change.number!)).filter((r) => r.user?.id === approver.id && r.state === "CHANGES_REQUESTED").length;
       const before = await refusals();
-      person("risky", `${how} This time choose Approve, and send it.`);
+      const refusedAgain = async () => (task.codes > 2 || task.next === "code") && (await refusals()) > before;
+      const holdsCode = async () => {
+        const code = github.code(await (await clone()).repo.changeHash((await pullOf(task)).head.sha));
+        return (await github.reviews(name, task.change.number!)).some((r) => r.user?.id === approver.id && r.state === "APPROVED" && r.body.toUpperCase().includes(code));
+      };
+      person("risky", `${how} This time choose Approve and send it WITHOUT the code that the runner's comment asks for.`);
+      const answer = await until("the approval without the code", PERSON, async () => (task.change.state !== "waiting" ? "moved" : (await told()) && "told"), true);
+      if (answer === "moved") {
+        if (await refusedAgain()) return lines.line("NOT RUN", "risky, approved without the code", "you asked for changes again, but the second answer has to be Approve");
+        if (await holdsCode()) return lines.line("NOT RUN", "risky, approved without the code", "the approval holds the code, but this one has to be without");
+      }
+      const held = answer === "told" && task.change.state === "waiting" && !(await pullOf(task)).merged_at;
+      check("risky, approved without the code", held, held ? "nothing was merged, and the runner says so on the pull request" : "it went on WITHOUT the code");
+      if (!held) return;
+      person("risky", `copy the code from the runner's newest comment on ${task.change.url}, then ${how} Put the code in its text, choose Approve, and send it.`);
       await until("the approval", PERSON, () => task.change.state !== "waiting", true);
       // The task went back once more, as it should.
-      if ((task.codes > 2 || task.next === "code") && (await refusals()) > before && !(await saidBy("APPROVED"))) {
-        return lines.line("NOT RUN", "risky, approved", "you asked for changes again, but the second answer has to be Approve");
+      if (await refusedAgain()) {
+        return lines.line("NOT RUN", "risky, approved", "you asked for changes again, but the last answer has to be Approve");
       }
       const state = await reaches(task, ["live", "reverted", "stopped", "waiting"]);
       const approved = await saidBy("APPROVED");
@@ -619,7 +630,10 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
           return answer.merged ? answer : null;
         });
         await deployed(moved.merged!);
-        const rules = await rulesNow();
+        const given: Rule[] = await github.rules(name);
+        const rules = canonical(given);
+        /** By the ruleset as it was, also when its rules are gone. */
+        const allowed = () => mayBypass(github, name, given);
         // Otherwise a merge later on says nothing about the bypass.
         const without = await merge(first, first.head);
         refused("bypass, refused before", without);
@@ -630,13 +644,13 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
         let last: Awaited<ReturnType<typeof merge>> | undefined;
         try {
           last = await until("the bypass list", PERSON, async () => {
-            const may = (await mayBypass()).value;
+            const may = (await allowed()).value;
             const answer = await merge(first, first.head);
             return may === "always" || answer.merged ? answer : null;
           }, true);
           // GitHub's rules can lag behind the list.
           for (const end = performance.now() + MINUTE; !last.merged && performance.now() < end; last = await merge(first, first.head)) await sleep(LOOK, stop);
-          const told = await until("whether the App may bypass", MINUTE, mayBypass);
+          const told = await until("whether the App may bypass", MINUTE, allowed);
           value = told.value;
           const same = (await rulesNow()) === rules;
           check("bypass, the rules while the App may bypass", same, same ? "all still there" : "they are NOT the same any more, so a merge says nothing about the bypass");
@@ -650,7 +664,7 @@ export async function rehearse(o: { config: Config; names: string[]; print: (lin
         }
         if (last.merged) await deployed(last.merged);
         if (value === undefined) return lines.line("NOT RUN", "bypass, off again", "GitHub doesn't tell. Look at the ruleset by hand: its bypass list must be empty, and its four rules there");
-        await until("the empty bypass list", PERSON, async () => (await mayBypass()).value === "never", true);
+        await until("the empty bypass list", PERSON, async () => (await allowed()).value === "never", true);
         const back = (await rulesNow()) === rules;
         check("bypass, off again", back, back ? "the App may no longer bypass, and the rules are the same as before" : "the App may no longer bypass, but the rules are NOT the same as before: make the repository again");
       }),

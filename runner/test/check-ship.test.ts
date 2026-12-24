@@ -103,6 +103,7 @@ describe.runIf(systemd)("the rehearsal", () => {
   async function run(names: string[] = [], other?: (time: number, number: number) => boolean | void) {
     const lines: string[] = [];
     const asked = new Map<string, number>();
+    const codes = new Map<string, string>();
     const code = await rehearse({
       config: readSettings(good, system),
       names,
@@ -116,12 +117,13 @@ describe.runIf(systemd)("the rehearsal", () => {
         const number = Number(/\/pull\/(\d+)/.exec(line)?.[1] ?? asked.get(`${item} pull`));
         asked.set(`${item} pull`, number);
         if (other?.(time, number)) return;
-        if (item === "risky") github.review(number, BOB, time === 1 ? "CHANGES_REQUESTED" : "APPROVED", "Use another word.");
+        if (item === "risky") github.review(number, BOB, time === 1 ? "CHANGES_REQUESTED" : "APPROVED", time < 3 ? "Use another word." : `Fine. ${github.codeOn(number).toLowerCase()}`);
         else if (item === "bypass") expect(github.make(...line.split("rehearsal-repo.sh ")[1].split(" ")).status).toBe(0);
         else if (line.includes("/pull/")) {
+          codes.set(item, github.codeOn(number));
           github.open(number);
           github.comment(number, BOB, "open");
-        } else github.review(number, BOB, "APPROVED");
+        } else github.review(number, BOB, "APPROVED", codes.get(item));
       },
     });
     const all = lines.filter((line) => /^(PASS|FAIL|NOT RUN) /.test(line));
@@ -159,21 +161,33 @@ describe.runIf(systemd)("the rehearsal", () => {
     expect(lines.join("\n")).not.toContain("ghs_fake");
   }, 180_000);
 
-  it("fails when GitHub notes the newest commit in an approval of an older page", async () => {
+  it("asks for the old code on an older page, which doesn't count for the new commit", async () => {
     created();
-    github.set.reviewNotes = "newest";
-    const { code, bad } = await run(["oldpage"]);
-    expect(code).toBe(1);
-    expect(bad).toEqual([expect.stringMatching(/COUNTS for the new one\. Run this item again first.*Only if it says so again.*fallback/)]);
+    const { all, lines } = await run(["oldpage"]);
+    expect(all).toEqual([expect.stringMatching(/^PASS {2}oldpage: GitHub noted the NEW commit.*doesn't count for the new one/), expect.stringMatching(/^PASS {2}oldpage, dismissed/)]);
+    expect(lines.find((line) => line.startsWith("DO NOW"))).toContain(`copy the code ${github.codeOn(1)} `);
+  }, 60_000);
+
+  it.each<[string, () => string | void]>([
+    ["GitHub notes the commit the person saw", () => void (github.set.reviewNotes = "seen")],
+    ["the person forgot it", () => "Fine."],
+  ])("proves nothing about the code when %s", async (_, act) => {
+    created();
+    const text = act();
+    const { bad } = await run(["oldpage"], (time, number) => {
+      if (time !== 2 || text === undefined) return;
+      github.review(number, BOB, "APPROVED", text);
+      return true;
+    });
+    expect(bad).toEqual([expect.stringMatching(/^NOT RUN {2}oldpage: .*not put to the test/)]);
   }, 60_000);
 
   it("proves nothing by an approval that was sent too early, and asks again", async () => {
     created();
-    github.set.reviewNotes = "newest";
     const early = (time: number, number: number) => void (time === 1 && github.review(number, BOB, "APPROVED"));
     const { bad, lines } = await run(["oldpage"], early);
     expect(lines.join("\n")).toContain("sent too early");
-    expect(bad).toEqual([expect.stringMatching(/COUNTS for the new one\. Run this item again first.*Only if it says so again.*fallback/)]);
+    expect(bad).toEqual([]);
     expect(new Set(lines.flatMap((line) => /^DO NOW.*\/pull\/(\d+)/.exec(line)?.[1] ?? [])).size).toBe(2);
 
     const always = await run(["oldapp"], (_, number) => {
@@ -205,15 +219,15 @@ describe.runIf(systemd)("the rehearsal", () => {
   }, 60_000);
 
   it.each([
-    ["/rulesets", "NOT RUN", "the App may bypass"],
-    ["/rules/", "FAIL", "the ruleset"],
-    ["/environments", "FAIL", "the environment"],
-  ])("does not take a refused %s for a good setting", async (refuses, verdict, what) => {
+    ["/rulesets", [["NOT RUN", "the App may bypass"]]],
+    ["/rules/", [["FAIL", "the ruleset"], ["NOT RUN", "the App may bypass"]]],
+    ["/environments", [["FAIL", "the environment"]]],
+  ])("does not take a refused %s for a good setting", async (refuses, missing) => {
     created();
     github.set.refuses = refuses;
     const { code, bad } = await run(["settings"]);
     expect(code).toBe(1);
-    expect(bad).toEqual([expect.stringMatching(new RegExp(`^${verdict} +settings, ${what}.*could not read.*403`))]);
+    expect(bad).toEqual(missing.map(([verdict, what]) => expect.stringMatching(new RegExp(`^${verdict} +settings, ${what}.*could not read.*403`))));
   }, 60_000);
 
   it("does not take silence about the bypass for a no", async () => {
@@ -237,13 +251,32 @@ describe.runIf(systemd)("the rehearsal", () => {
     expect(bad).toEqual([expect.stringMatching(/^FAIL {2}restarted: stopped; .*could not be taken back/)]);
   }, 60_000);
 
+  it("merges a risky change only with the code, and says once that an approval without it didn't count", async () => {
+    created();
+    const { all, lines } = await run(["risky"]);
+    expect(all).toEqual([expect.stringMatching(/^PASS {2}risky, refused once/), expect.stringMatching(/^PASS {2}risky, approved without the code/), expect.stringMatching(/^PASS {2}risky, approved:/)]);
+    expect(lines.filter((line) => line.startsWith("DO NOW"))).toHaveLength(3);
+    // Two questions, for two changes, and the one word in between.
+    expect(github.said(1).map((text) => text.includes("didn't count"))).toEqual([false, false, true]);
+  }, 60_000);
+
+  it("proves nothing if the person puts the code where it should be missing", async () => {
+    created();
+    const { bad } = await run(["risky"], (time, number) => {
+      if (time !== 2) return;
+      github.review(number, BOB, "APPROVED", github.codeOn(number));
+      return true;
+    });
+    expect(bad).toEqual([expect.stringMatching(/^NOT RUN {2}risky, approved without the code: the approval holds the code/)]);
+  }, 60_000);
+
   it("proves nothing if the person asks for changes twice", async () => {
     created();
     const { bad } = await run(["risky"], (_, number) => {
       github.review(number, BOB, "CHANGES_REQUESTED", "Use another word.");
       return true;
     });
-    expect(bad).toEqual([expect.stringMatching(/^NOT RUN {2}risky, approved: .*has to be Approve/)]);
+    expect(bad).toEqual([expect.stringMatching(/^NOT RUN {2}risky, approved without the code: .*has to be Approve/)]);
   }, 60_000);
 
   it("takes the same rules in another order for the same", async () => {
