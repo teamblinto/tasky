@@ -1,7 +1,8 @@
 // Spaces, folders, projects, statuses, access, members and settings.
 import { z } from "zod";
 import { createId } from "../../../lib/ids.ts";
-import { MEMBER_ROLES, NOTIF_KEYS, personalOf, SETTINGS_SCHEMAS } from "../../../lib/settings.ts";
+import { NOTIF_KEYS, personalOf, SETTINGS_SCHEMAS } from "../../../lib/settings.ts";
+import { MEMBER_ROLES } from "../../../lib/settingsAccess.ts";
 import { statusPlaces } from "../../../lib/taskMutations.ts";
 import { nameTaken } from "../../../lib/places.ts";
 import { isValidWorkspaceSlug } from "../../../lib/routes.ts";

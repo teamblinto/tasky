@@ -5,15 +5,12 @@
 // (security.md §5), validates as the prototype's save does (Work schedule,
 // Sprint rules), writes an audit row for every workspace settings change
 // (security.md §8.5) and emits {type,id,op} events published after commit.
-// Input schemas: lib/settings.ts.
+// Input schemas: lib/settings.ts; who may save what: lib/settingsAccess.ts.
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import * as schema from "../db/schema.ts";
 import { createId } from "../lib/ids.ts";
 import {
-  canEditSetting,
   deptRemap,
-  normalizeEmail,
-  SECTION_OF,
   SETTINGS_SCHEMAS,
   sprintRulesError,
   validateWorkSchedule,
@@ -21,6 +18,7 @@ import {
   type SettingsMutationName,
   type WsSettings,
 } from "../lib/settings.ts";
+import { canEditSetting, normalizeEmail, SECTION_OF } from "../lib/settingsAccess.ts";
 import type { AppEvent, Route } from "./events.ts";
 import { defineMutation, type MutationDef, type Tx } from "./mutation.ts";
 import { HttpError, type MemberCtx } from "./policy.ts";

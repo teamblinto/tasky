@@ -1,17 +1,16 @@
 // Settings (feature-inventory Part B3): the workspace part of the
-// prototype's DEFAULT_SETTINGS (model/defaults.js:98-148), the per-section
-// keys and who may save them (model/permissions.js SETTINGS_SECTIONS,
-// canEditSetting), the Work schedule and Sprint rules checks
+// prototype's DEFAULT_SETTINGS (model/defaults.js:98-148), the Work schedule
+// and Sprint rules checks
 // (lib/workSchedule.js validateWorkSchedule, model/sprintRules.js
 // sprintRulesError), and each settings and member mutation's input schema,
-// checked again on the server (server/settings.ts, server/members.ts).
+// checked again on the server (server/settings.ts, server/members.ts). Who
+// may save what is in lib/settingsAccess.ts.
 // Pure: the client and the server both run it.
 import { z } from "zod";
 import { ID_PATTERN } from "./ids.ts";
+import { email, MEMBER_SCHEMAS } from "./settingsAccess.ts";
 import { asStatusList, PRIORITIES, type StatusTemplate } from "./tasks.ts";
 import { breakMinutesFor, parseWorkDuration, workdayMinutes, type WorkSchedule } from "./estimates.ts";
-
-export type SettingsRole = "owner" | "manager" | "member" | "guest";
 
 /** lib/colors.js TEAM_COLORS: [background, text, dot] per palette key (departments and teams). */
 export const TEAM_COLORS = {
@@ -28,38 +27,6 @@ export const TEAM_COLORS = {
 } as const satisfies Record<string, readonly [string, string, string]>;
 export type TeamColorKey = keyof typeof TEAM_COLORS;
 export const TEAM_COLOR_KEYS = Object.keys(TEAM_COLORS) as TeamColorKey[];
-
-/** The keys each Settings tab may save (permissions.js SETTINGS_SECTIONS). Members are their own mutations here. */
-export const SETTINGS_SECTIONS = {
-  profile: ["name", "title"],
-  notif: ["notif"],
-  prefs: ["dateFmt", "time24", "navHidden"],
-  tasks: ["defPrio", "billableDefault", "subtaskLevels"],
-  company: ["company", "coWeb", "coEmail", "coAddr", "coLogo"],
-  depts: ["depts"],
-  work: ["workDays", "workStart", "workEnd", "breakDuration", "breakStart", "breakEnd", "breakMode", "breakDays", "breaks"],
-  sprints: ["sprintDays", "planMin", "planMax", "workHours", "fullHours"],
-  team: ["members", "teams", "defTeamName", "defTeamColor"],
-} as const;
-export type SettingsSection = keyof typeof SETTINGS_SECTIONS;
-
-/** Saved into the person's own membership, never the workspace (permissions.js PERSONAL_SETTING_KEYS), plus the avatar. */
-export const PERSONAL_SETTING_KEYS = ["name", "title", "notif", "dateFmt", "time24", "navHidden", "avatar"] as const;
-
-const isLimited = (role: SettingsRole) => role === "member" || role === "guest";
-
-/**
- * canEditSetting (permissions.js:73-83): who may change a section's key.
- * company and the billable default are the owner's; tasks, departments,
- * work schedule, sprint rules and the team are owners' and managers';
- * profile, notifications and preferences are everyone's own.
- */
-export function canEditSetting(role: SettingsRole, section: string, key: string): boolean {
-  if (section === "team" && key === "members") return !isLimited(role);
-  if (section === "company" || (section === "tasks" && key === "billableDefault")) return role === "owner";
-  if (["tasks", "depts", "work", "sprints", "team"].includes(section)) return !isLimited(role);
-  return ["profile", "notif", "prefs"].includes(section);
-}
 
 /** Notification switches (Settings → Notifications), for the Inbox and push alike, and their defaults: all on but status. */
 export const NOTIF_KEYS = ["assign", "mention", "like", "comment", "due", "status", "sprint", "approval"] as const;
@@ -212,10 +179,6 @@ export function sprintRulesError(s: Pick<WsSettings, "sprintDays" | "planMin" | 
   return bad ? "Enter hours a day like 4h or 4h 30m." : "";
 }
 
-/** The invite form's email check (Base:8794-8832). */
-export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-export const normalizeEmail = (email: string) => email.trim().toLowerCase();
-
 // ---------------------------------------------------------------------------
 // Mutation schemas. Server-owned fields (the workspace, who invited, status,
 // user ids, positions) are in none of them (security.md §8.3).
@@ -227,10 +190,6 @@ const fileRef = z.union([z.literal(""), z.string().regex(ID_PATTERN)]);
 const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/);
 const durationText = z.string().max(20);
 const weekday = z.number().int().min(0).max(6);
-const email = z.string().trim().toLowerCase().max(254).regex(EMAIL_RE);
-/** Roles a person can be given: never the owner (one owner, no transfer, security.md §3). No default (SEC-3). */
-export const MEMBER_ROLES = ["manager", "member", "guest"] as const;
-const memberRole = z.enum(MEMBER_ROLES);
 const ref = z.string().min(1).max(64);
 
 /** UI choices saved per person (PER_ACCOUNT_KEYS, mockData.js:222-283; the sidebar's layout): ui/shell/prefsSync.ts. */
@@ -340,24 +299,11 @@ export const SETTINGS_SCHEMAS = {
   "me.prefs": z
     .object({ prefs: z.partialRecord(z.enum(PREF_KEYS), z.unknown()).refine((p) => JSON.stringify(p).length <= PREFS_MAX) })
     .strict(),
-  /** Settings → Team → Members and roles (owners and managers). Re-inviting someone removed is an invite. */
-  "member.invite": z.object({ email, role: memberRole }).strict(),
-  "member.setRole": z.object({ email, role: memberRole }).strict(),
-  "member.remove": z.object({ email }).strict(),
+  ...MEMBER_SCHEMAS,
 } as const;
 
 export type SettingsMutationName = keyof typeof SETTINGS_SCHEMAS;
 export type SettingsArgs<N extends SettingsMutationName> = z.infer<(typeof SETTINGS_SCHEMAS)[N]>;
-
-/** The section whose canEditSetting rule a workspace settings mutation follows. */
-export const SECTION_OF = {
-  "settings.company": "company",
-  "settings.tasks": "tasks",
-  "settings.depts": "depts",
-  "settings.work": "work",
-  "settings.sprints": "sprints",
-  "settings.teams": "team",
-} as const satisfies Partial<Record<SettingsMutationName, SettingsSection>>;
 
 /**
  * remapTaskDepartments, by the names rows had when the page loaded rather

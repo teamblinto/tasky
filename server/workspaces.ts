@@ -13,7 +13,7 @@ import { and, eq, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import { getDb } from "../db/client.ts";
 import * as schema from "../db/schema.ts";
 import { createId } from "../lib/ids.ts";
-import { normalizeEmail } from "../lib/settings.ts";
+import { normalizeEmail } from "../lib/settingsAccess.ts";
 import { canBecomeOwner, confirmMatches, FORMER_OWNER_ROLE, purgeAt, restorable, WORKSPACE_RESTORE_DAYS, WORKSPACE_SCHEMAS } from "../lib/workspaceLifecycle.ts";
 import { deleteObject, storage } from "./bucket.ts";
 import type { AppEvent } from "./events.ts";
