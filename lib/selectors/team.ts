@@ -8,7 +8,8 @@
 // Pure.
 import { formatDate, formatDateRange } from "../dateFormat.ts";
 import { estimateByDay, type EstimateFields } from "../estimates.ts";
-import { normalizeEmail, personalOf } from "../settings.ts";
+import { personalOf } from "../settings.ts";
+import { normalizeEmail } from "../settingsAccess.ts";
 import type { Task } from "../tasks.ts";
 import type { TimeEntry } from "../timeEntries.ts";
 import type { Snapshot } from "../../server/snapshot.ts";

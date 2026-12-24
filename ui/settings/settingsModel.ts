@@ -10,7 +10,6 @@
 import type { SettingsTab } from "@/lib/routes";
 import type { Mutation } from "@/lib/store";
 import {
-  canEditSetting,
   personalOf,
   sprintRulesError,
   validateWorkSchedule,
@@ -18,6 +17,7 @@ import {
   type SettingsMutationName,
   type WsSettings,
 } from "@/lib/settings";
+import { canEditSetting } from "@/lib/settingsAccess";
 import type { Role } from "@/server/policy";
 import type { Snapshot } from "@/server/snapshot";
 

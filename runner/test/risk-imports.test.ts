@@ -66,6 +66,23 @@ describe("the import tests", () => {
     expect(unseen).toEqual([]);
   });
 
+  it("without a database CI fails, it doesn't skip", () => {
+    const steps = readFileSync(path.join(root, ".github/workflows/ci.yml"), "utf8").split(/^ {2}runner:$/m)[0]!.split(/^ +- (?=name:|run:|uses:)/m).filter((step) => /^ *(?:run: )?.*\bpnpm test$/m.test(step));
+    expect(steps).toHaveLength(1);
+    expect(steps[0]).toMatch(/^ +env:\n(?: +\w+: .*\n)* +REQUIRE_DB: "1"$/m);
+    expect(steps[0]).not.toMatch(/continue-on-error|^ *if:|\|\|/m);
+    expect((JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as { scripts: { test: string } }).scripts.test).toBe("vitest run");
+    expect(readFileSync(path.join(root, "vitest.config.ts"), "utf8")).toContain('"tests/db/**/*.test.ts"');
+  });
+
+  it("every database test fails in CI without a database, and a new one like them needs no person", () => {
+    const db = files("tests/db").filter((file) => file.endsWith(".test.ts"));
+    const source = (file: string) => readFileSync(path.join(root, file), "utf8");
+    expect(db.filter((file) => !/^if \([^\n]*REQUIRE_DB === "1"[^\n]*\) throw new Error\(/m.test(source(file)))).toEqual([]);
+    const stops = (file: string) => riskyReasons(`:000000 100644 ${"0".repeat(40)} ${"1".repeat(40)} A\0${file}\0`, () => Buffer.from(source(file))).length > 0;
+    expect(["leave", "settings", "tasks"].map((name) => `tests/db/${name}.test.ts`).filter(stops)).toEqual([]);
+  });
+
   it("the protected tables are named as in the schema", () => {
     const tables = [...readFileSync(path.join(root, "db/schema.ts"), "utf8").matchAll(/pgTable\(\s*"(\w+)"/g)].map((found) => found[1]!);
     expect(tables.filter((name) => PROTECTED_TABLE.test(name)).sort()).toEqual([

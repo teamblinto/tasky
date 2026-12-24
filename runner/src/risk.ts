@@ -30,7 +30,7 @@ const PROTECTED: [RegExp, string][] = [
   [/^server\/(?:(?:apiTokens|auth|bucket|connectedApps|files|headers|log|members|mutation|mutations|oauth|places|policy|push|sse|tokens|workspaces)\.ts$|collab\/|mcp\/(?:http|tool)\.ts$)/, "sign-in, access or tokens"],
   [/^ui\/(?:settings\/(?:ApiTokensSection|AiAppsSection|WorkspaceLifecycle)|places\/ProjectShareDialog)\.tsx$/, "sign-in, access or tokens"],
   // richText.ts cleans what people write; ids.ts and docNames.ts check the names a request may use.
-  [/^lib\/(?:docNames|files|ids|integrations|mcp|richText|routes|settings|workspaceLifecycle|workspaceSlug)\.ts$/, "sign-in, access or tokens"],
+  [/^lib\/(?:docNames|files|ids|integrations|mcp|richText|routes|settingsAccess|workspaceLifecycle|workspaceSlug)\.ts$/, "sign-in, access or tokens"],
   [/^(?:server\/(?:repo|run\w*|workflow|jobs\/runner)\.ts$|lib\/(?:runner|workflow)\.ts$|ui\/(?:runs\/|places\/StageSettings\.tsx$|tasks\/WorkflowSetup\.tsx$))/, "the AI workflow's own code"],
   // The deploy asks health.ts whether the new version works; daily.ts deletes for good.
   [/^server\/(?:health|jobs\/daily)\.ts$/, "the deploy's check or the daily clean-up"],
@@ -114,6 +114,31 @@ const plain = (source: string) =>
 const lines = (source: string, pattern: RegExp) => source.split("\n").map((line) => line.trim()).filter((line) => pattern.test(line));
 const tests = (source: string) => code(source).match(/(?<![\w$.])(?:it|test)(?:\.(?:each|for|only|skip|concurrent|sequential|serial|fails))?\s*[(`]/g)?.length ?? 0;
 
+const SKIP = /\.(?:skip|only|todo|fixme|skipIf|runIf)\b/;
+// Every database test begins with these lines. CI sets REQUIRE_DB, so without
+// a database the test fails there; only elsewhere it is skipped.
+const DB_TEST = /^tests\/db\/[^/]+\.test\.ts$/;
+const DB_START = /^const hasDb = !!process\.env\.DATABASE_URL;\n(?:const hasS3 = !!process\.env\.S3_ENDPOINT;\n)?if \((?:!hasDb && process\.env\.REQUIRE_DB === "1"|process\.env\.REQUIRE_DB === "1" && (?:!hasDb|\(!hasDb \|\| !hasS3\)))\) throw new Error\("[^"\\\n]*"\);$/m;
+const DB_START_LINE = /^(?:const has(?:Db|S3) =|if \(.*\bREQUIRE_DB\b)/;
+const DB_DESCRIBE = /^describe\.skipIf\(!hasDb\)\("[^"\\]*", (?:async )?\(\) => \{$/;
+const VITEST = /^import \{ (?:\w+, )*describe(?:, \w+)* \} from "vitest";$/m;
+
+/** Whether `hasDb` is what it is in every database test: nothing else sets it, or changes the environment before it is read. */
+function usualStart(source: string): boolean {
+  const start = DB_START.exec(source);
+  if (!start) return false;
+  const before = source.slice(0, start.index);
+  const rest = plain(before + source.slice(start.index + start[0].length)).replace(/\bskipIf\(!hasDb\b/g, "");
+  return VITEST.test(before) && !/\bprocess\b/.test(plain(before)) && !/hasDb|REQUIRE_DB|\bvi\.mock\b|\bhoisted\b/.test(rest);
+}
+
+/** The lines that skip tests or single them out. */
+function skips(file: string, raw: string): string[] {
+  const source = raw.replaceAll("\r\n", "\n");
+  const usual = DB_TEST.test(file) && usualStart(source);
+  return lines(source.split("\n").filter((line) => !(usual && DB_DESCRIBE.test(line) && !SKIP.test(line.slice("describe.skipIf".length)))).join("\n"), SKIP);
+}
+
 /** All of `before` still there, in its order. */
 function kept(before: string[], after: string[]): boolean {
   let found = 0;
@@ -167,8 +192,8 @@ function content(file: string, before: string, after: string): string[] {
   if (UNUSUAL_LINE_END.test(after)) reasons.push("an unusual line end");
   if (file.startsWith("tests/")) {
     if (tests(after) < tests(before)) reasons.push("fewer tests than before");
-    const skip = /\.(?:skip|only|todo|fixme|skipIf|runIf)\b/;
-    if (more(lines(before, skip), lines(after, skip))) reasons.push("a test is skipped or singled out");
+    const start = (source: string) => (DB_TEST.test(file) ? lines(source, DB_START_LINE) : []);
+    if (more(skips(file, before), skips(file, after)) || !kept(start(before), start(after))) reasons.push("a test is skipped or singled out");
   }
   if (file.endsWith(".css")) {
     if (more(lines(before, CSS_LOADS), lines(after, CSS_LOADS))) reasons.push("a stylesheet loads something new, or has a new escape");

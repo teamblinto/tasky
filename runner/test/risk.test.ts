@@ -38,14 +38,14 @@ describe("the list of ordinary files", () => {
 
   it.each([
     "ui/Tooltip.tsx", "ui/tasks/dialogValues.ts", "ui/editor/editor.css", "app/globals.css", "app/layout.tsx", "app/[workspace]/[[...path]]/page.tsx",
-    "app/[workspace]/WorkspaceClient.tsx", "lib/dates.ts", "lib/tasks.ts", "lib/taskMutations.ts", "lib/pwa/install.ts", "server/tasks.ts",
+    "app/[workspace]/WorkspaceClient.tsx", "lib/dates.ts", "lib/settings.ts", "lib/tasks.ts", "lib/taskMutations.ts", "lib/pwa/install.ts", "server/tasks.ts",
     "server/jobs/due.ts", "server/mcp/tools/read.ts", "server/new.ts", "lib/live.ts", "lib/richTextEditing.ts", "lib/shortcuts.ts", "lib/sortable.ts",
     "lib/store.ts", "lib/selectors/a/b.ts", "docs/a/b.md", "public/icons/a.png", "public/a.woff2", "tests/unit/a.test.ts", "tests/e2e/a.spec.ts",
   ])("%s is ordinary", (file) => expect(added(file)).toEqual([]));
 
   it.each([
     ["sign-in, access or the API", ["app/api/w/[ws]/snapshot/route.ts", "app/api/new/route.ts", "app/api/auth/[...all]/route.ts", "app/login/page.tsx", "app/login/new.tsx", "app/oauth/consent/page.tsx", "app/no-access/page.tsx", "app/page.tsx", "app/[workspace]/layout.tsx"]],
-    ["sign-in, access or tokens", ["server/auth.ts", "server/policy.ts", "server/mutation.ts", "server/mutations.ts", "server/files.ts", "server/members.ts", "server/places.ts", "server/collab/new.ts", "server/mcp/http.ts", "lib/settings.ts", "lib/richText.ts", "ui/settings/ApiTokensSection.tsx"]],
+    ["sign-in, access or tokens", ["server/auth.ts", "server/policy.ts", "server/mutation.ts", "server/mutations.ts", "server/files.ts", "server/members.ts", "server/places.ts", "server/collab/new.ts", "server/mcp/http.ts", "lib/settingsAccess.ts", "lib/richText.ts", "ui/settings/ApiTokensSection.tsx"]],
     ["the AI workflow's own code", ["server/runs.ts", "server/runState.ts", "server/runnerAuth.ts", "server/runnerNew.ts", "server/repo.ts", "server/workflow.ts", "server/jobs/runner.ts", "lib/runner.ts", "lib/workflow.ts", "ui/runs/RunPanel.tsx", "ui/places/StageSettings.tsx"]],
     ["the deploy's check or the daily clean-up", ["server/health.ts", "server/jobs/daily.ts"]],
   ])("%s", (reason, files) => {
@@ -163,6 +163,79 @@ describe("content rules", () => {
 
   it.each(["skip", "only", "todo", "fixme", "skipIf", "runIf"])("a new .%s", (word) => {
     expect(changed(t, 'it("a", f);\n', `it("a", f);\nit.${word}("b", f);\n`)).toEqual(one(t, "a test is skipped or singled out"));
+  });
+
+  describe("a database test that is skipped without a database", () => {
+    const db = "tests/db/a.test.ts";
+    const vitest = 'import { describe, expect, it } from "vitest";\n';
+    const has = "const hasDb = !!process.env.DATABASE_URL;\n";
+    const guard = 'if (!hasDb && process.env.REQUIRE_DB === "1") throw new Error("REQUIRE_DB=1 but DATABASE_URL is not set");\n';
+    const start = `${vitest}\n${has}${guard}\n`;
+    const usual = 'describe.skipIf(!hasDb)("leave days", () => {\n';
+    const rest = '  it("a", f);\n});\n';
+    const file = `${start}${usual}${rest}`;
+    const skipped = (path: string) => one(path, "a test is skipped or singled out");
+
+    it("the usual line passes, in a new file and in an old one", () => {
+      expect(added(db, file)).toEqual([]);
+      expect(added(db, file.replace("() =>", "async () =>"))).toEqual([]);
+      expect(added(db, file.replaceAll("\n", "\r\n"))).toEqual([]);
+      expect(changed(db, file, `${file}\n${usual.replace("leave", "more")}${rest}`)).toEqual([]);
+      expect(added(db, file.replace(has, `${has}const hasS3 = !!process.env.S3_ENDPOINT;\n`))).toEqual([]);
+      expect(added(db, file.replace(guard, 'if (process.env.REQUIRE_DB === "1" && !hasDb) throw new Error("no database");\n'))).toEqual([]);
+      expect(added(db, file.replace(has, `${has}const hasS3 = !!process.env.S3_ENDPOINT;\n`).replace("(!hasDb && process.env.REQUIRE_DB === \"1\")", '(process.env.REQUIRE_DB === "1" && (!hasDb || !hasS3))'))).toEqual([]);
+    });
+
+    it.each(["tests/unit/a.test.ts", "tests/e2e/a.spec.ts", "tests/db/x/a.test.ts", "tests/db/a.spec.ts"])("not in %s", (path) => {
+      expect(added(path, file)).toEqual(skipped(path));
+    });
+
+    it.each([
+      ["it", 'it.skipIf(!hasDb)("a", f);\n'],
+      ["another condition", 'describe.skipIf(!hasDb || !hasS3)("a", () => {\n'],
+      ["the opposite", 'describe.skipIf(hasDb)("a", () => {\n'],
+      ["always", 'describe.skipIf(true)("a", () => {\n'],
+      ["runIf", 'describe.runIf(hasDb)("a", () => {\n'],
+      [".only before", 'describe.only.skipIf(!hasDb)("a", () => {\n'],
+      [".only after", 'describe.skipIf(!hasDb).only("a", () => {\n'],
+      ["more on the line", 'describe.skipIf(!hasDb)("a", () => { it.skip("b", f);\n'],
+      [".skip in the name", 'describe.skipIf(!hasDb)("a .skip", () => {\n'],
+      ["options", 'describe.skipIf(!hasDb)("a", { retry: 3 }, () => {\n'],
+      ["inside something", '  describe.skipIf(!hasDb)("a", () => {\n'],
+    ])("another shape: %s", (_, line) => {
+      expect(added(db, start + line + rest)).toEqual(skipped(db));
+      expect(changed(db, file, file + line + rest)).toEqual(skipped(db));
+    });
+
+    it.each([
+      ["never a database", file.replace(has, "const hasDb = false;\n")],
+      ["let", file.replace("const hasDb", "let hasDb")],
+      ["imported", file.replace(has, 'import { hasDb } from "./helper";\n')],
+      ["imported, without the check", `${vitest}import { hasDb } from "./helper";\n${usual}${rest}`],
+      ["no check", file.replace(guard, "")],
+      ["a check that never fails", file.replace('=== "1"', '=== "2"')],
+      ["a check that only warns", file.replace("throw new Error", "console.warn")],
+      ["a check in a comment", file.replace(guard, `// ${guard}`)],
+      ["a check that comes too late", file.replace(guard, `delete process.env.REQUIRE_DB;\n${guard}`)],
+      ["a second hasDb", `${start}{ const hasDb = false;\n${usual}${rest}}\n`],
+      ["a second hasDb, spelled with an escape", `${start}{ const h\\u0061sDb = false;\n${usual}${rest}}\n`],
+      ["the environment changed before", file.replace(has, `delete process.env.REQUIRE_DB;\n${has}`)],
+      ["the environment changed by hoisted code", `${file}vi.hoisted(() => { process.env = {}; });\n`],
+      ["another describe", file.replace(vitest, 'import { describe } from "./helper";\nimport { it } from "vitest";\n')],
+      ["describe as another name", file.replace("{ describe,", "{ suite as describe,")],
+    ])("another start: %s", (_, after) => {
+      expect(after).not.toBe(file);
+      expect(added(db, after)).toEqual(skipped(db));
+      expect(changed(db, file, after)).toContainEqual(skipped(db)[0]);
+    });
+
+    it("the start stays also in a file with another shape", () => {
+      const s3 = file.replace(has, `${has}const hasS3 = !!process.env.S3_ENDPOINT;\n`).replace("skipIf(!hasDb)", "skipIf(!hasDb || !hasS3)");
+      expect(changed(db, s3, `${s3}// more\n`)).toEqual([]);
+      expect(changed(db, s3, s3.replace(has, "const hasDb = false;\n"))).toEqual(skipped(db));
+      expect(changed(db, s3, s3.replace(guard, ""))).toEqual(skipped(db));
+      expect(changed(db, s3, s3.replace("!!process.env.S3_ENDPOINT", "false"))).toEqual(skipped(db));
+    });
   });
 
   it("an old .skip may stay", () => {

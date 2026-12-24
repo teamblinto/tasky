@@ -97,12 +97,12 @@ With these settings Claude can work in a repository, and the runner merges its c
 
 Most changes merge by themselves once CI is green and Claude's review says "ready". These wait for a review by someone in `REPO_APPROVERS` (`src/risk.ts` decides, by file and by content):
 
-- sign-in, access rights and API tokens, also a changed or removed access check inside another file, and everything in `app/api/`;
+- sign-in, access rights (who may change which setting is in `lib/settingsAccess.ts`) and API tokens, also a changed or removed access check inside another file, and everything in `app/api/`;
 - changes of the database, except one new migration that only adds a table, a column that may be empty or has a fixed default, or a plain index;
 - packages, and every file in the root of the repository;
 - `.github/`, `deploy/`, `ops/`, `scripts/`, `lint/` and other settings;
 - the AI workflow's own code, `runner/` first of all;
-- removed or skipped tests, and helpers of tests;
+- removed or skipped tests, and helpers of tests. A database test may begin as they all do, with `describe.skipIf(!hasDb)`: CI sets `REQUIRE_DB`, so there it fails without a database;
 - code that reads the environment, runs text as code, starts programs or writes raw HTML, and any file in a place the list doesn't know.
 
 The rule reads files and lines, not intentions. It can't see a missing check in new code: the review is asked to look for that.

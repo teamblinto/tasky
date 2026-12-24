@@ -18,7 +18,7 @@ import { createHash } from "node:crypto";
 import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import * as schema from "../db/schema.ts";
 import { disconnectApps } from "./oauth.ts";
-import { normalizeEmail, SETTINGS_SCHEMAS } from "../lib/settings.ts";
+import { MEMBER_SCHEMAS, normalizeEmail } from "../lib/settingsAccess.ts";
 import type { AppEvent } from "./events.ts";
 import { defineMutation, type MutationDef, type Tx } from "./mutation.ts";
 import { canMember, HttpError, type MemberCtx, type Role } from "./policy.ts";
@@ -73,7 +73,7 @@ async function revokeTokens(tx: Tx, ctx: MemberCtx, userId: string) {
 const memberInvite = defineMutation({
   name: "member.invite",
   scope: "workspace",
-  schema: SETTINGS_SCHEMAS["member.invite"],
+  schema: MEMBER_SCHEMAS["member.invite"],
   run: async ({ ctx, input, tx, emit }) => {
     if (!canMember(actorOf(ctx), "invite", null)) throw forbidden();
     if (await rowOf(tx, ctx, input.email)) throw new HttpError(409, "already_listed");
@@ -92,7 +92,7 @@ const memberInvite = defineMutation({
 const memberSetRole = defineMutation({
   name: "member.setRole",
   scope: "workspace",
-  schema: SETTINGS_SCHEMAS["member.setRole"],
+  schema: MEMBER_SCHEMAS["member.setRole"],
   run: async ({ ctx, input, tx, emit }) => {
     const row = await rowOf(tx, ctx, input.email);
     if (!row) throw new HttpError(404, "not_found");
@@ -119,7 +119,7 @@ const memberSetRole = defineMutation({
 const memberRemove = defineMutation({
   name: "member.remove",
   scope: "workspace",
-  schema: SETTINGS_SCHEMAS["member.remove"],
+  schema: MEMBER_SCHEMAS["member.remove"],
   run: async ({ ctx, input, tx, emit }) => {
     const row = await rowOf(tx, ctx, input.email);
     if (!row) throw new HttpError(404, "not_found");
