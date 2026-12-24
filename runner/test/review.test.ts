@@ -669,20 +669,20 @@ describe.skipIf(windows)("the review stage", () => {
   });
 
   describe("a risky change", () => {
-    const risky = () => start({ "server/x.ts": "x\n", "db/schema.ts": "x\n" });
+    const risky = () => start({ "runner/x.ts": "x\n", "db/schema.ts": "x\n" });
 
     it("waits for a person, who is asked once", async () => {
       risky();
       const { end } = await run();
       expect(end).toMatchObject({ outcome: "blocked", summary: "It looks right.", reason: expect.stringMatching(/approving review[^]*live site[^]*can't be undone/) });
-      expect(w.reports.at(-1)).toMatchObject({ state: "waiting", commit: w.headOf(B1), reasons: [{ file: "db/schema.ts" }, { file: "server/x.ts" }] });
+      expect(w.reports.at(-1)).toMatchObject({ state: "waiting", commit: w.headOf(B1), reasons: [{ file: "db/schema.ts" }, { file: "runner/x.ts" }] });
       expect(w.comments).toEqual([{ approvers: true, text: expect.stringMatching(/db\/schema\.ts[^]*server\/x\.ts/) }]);
       nothingMerged();
       // Again, also with a main that touched other files.
       w.push("main", { "ui/z.ts": "export {};\n" });
       await run({ id: "run2345678" });
       expect(w.comments).toHaveLength(1);
-      w.push(B1, { "server/x.ts": "y\n" });
+      w.push(B1, { "runner/x.ts": "y\n" });
       await run({ id: "run3456789" });
       expect(w.comments).toHaveLength(2);
       nothingMerged();
@@ -726,7 +726,7 @@ describe.skipIf(windows)("the review stage", () => {
       risky();
       expect((await run({ github: { comment: async () => Promise.reject(new GitHubError(502, true, "no")) } })).end).toMatchObject({ outcome: "blocked", reason: expect.stringContaining("approving review") });
       const report = async (body: RepoReport) => (body.state === "waiting" ? Promise.reject(new TaskyError(409, "not_active")) : w.report(body));
-      w.push(B1, { "server/x.ts": "y\n" });
+      w.push(B1, { "runner/x.ts": "y\n" });
       expect((await run({ id: "run2345678", report })).end).toMatchObject({ outcome: "blocked", reason: expect.stringContaining("Tasky did not take") });
       expect(w.comments).toEqual([]);
     });

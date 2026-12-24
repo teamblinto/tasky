@@ -737,6 +737,7 @@ When a run ends, the runner calls `POST /api/runner/runs/:id/finish` (`finishRun
 The same finish again gets the run's state and changes nothing. A run that went back to the queue has no lease any more, so there a repeat gets 409.
 
 In a project with a repository (`server/repo.ts`) a task's change has a state of its own, `tasks.repo`:
+- Most changes merge without a person. `runner/src/risk.ts` names those that wait for one: sign-in, access and tokens, anything but an addition to the database, packages, deploy and settings, the AI workflow itself, and removed tests (`runner/README.md`, "What waits for a person").
 - `GET /api/runner/repo` lists the pull requests the runner looks at, and those to close: of deleted and completed tasks, and of a repository that isn't their project's any more. `POST` reports a new state, or asks "may I merge?". Both need the runner's token only, since a change outlives its run and its lease. The same report again changes nothing.
 - A finish can also be `changes` (back to the code stage) or `blocked`. A run that failed for good moves its task to Blocked.
 - Only a change that is `live` completes the task. While it is `merging`, no end of a run moves the task.
