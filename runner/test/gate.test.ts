@@ -104,7 +104,7 @@ describe("each rule alone holds it back", () => {
     ["it may in pull requests", () => (w.set.bypass = { 5: "pull_requests_only" })],
     ["it may, by a word nobody knows yet", () => (w.set.bypass = { 5: "exempt" })],
     ["GitHub doesn't say whether it may", () => (w.set.bypass = { 5: undefined })],
-    ["it may pass over one of two rulesets", () => ((w.set.rules = mapped(6)), (w.set.bypass = { 5: "never", 6: "always" }))],
+    ["it may pass over one of two rulesets", () => ((w.set.rules = mapped(6)), (w.set.bypass = { 5: "never", 6: "pull_requests_only" }))],
     ["GitHub says nothing about one of two rulesets", () => ((w.set.rules = mapped(6)), (w.set.bypass = { 5: "never" }))],
     ["GitHub doesn't say which ruleset a rule is from", () => (w.set.rules = mapped())],
   ])("6: %s, and it says what to set", async (_, act) => {
@@ -240,6 +240,21 @@ describe("an approval", () => {
     expect(await approved()).toBe(false);
     w.review(BOB, "APPROVED", { body: w.github.code(ready) });
     expect(await approved()).toBe(true);
+  });
+
+  it("without the code keeps an earlier refusal of a commit that is gone in doubt", async () => {
+    w.review(BOB, "CHANGES_REQUESTED", { commit_id: "0".repeat(39) + "1" });
+    w.review(BOB, "APPROVED", { body: "" });
+    w.review(ANN, "APPROVED");
+    expect(await approved()).toBe(false);
+  });
+
+  it("doesn't count beside a refusal of an older commit while the diff of the head can't be read", async () => {
+    const { changeHash } = repo;
+    w.review(ANN, "CHANGES_REQUESTED", { commit_id: w.headOf("main") });
+    w.review(BOB, "APPROVED", { body: w.github.code(ready) });
+    repo = { ...repo, changeHash: async (commit) => (commit === ready ? Promise.reject(new GitError("maxBuffer")) : changeHash(commit)) };
+    expect(await approved()).toBe(false);
   });
 
   it("doesn't count for an older change, nor does a refusal of one", async () => {

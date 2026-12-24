@@ -87,10 +87,11 @@ export async function watchPulls(o: WatchDeps, stop: AbortSignal): Promise<void>
 
   /** Says once that an approval didn't count. The link to the review in it is how the runner knows, also after a restart. */
   async function tell(name: string, pull: Pull, review: number, code: string): Promise<void> {
-    const link = `#pullrequestreview-${review})`;
+    // With its first words: a comment can also hold the name of a file.
+    const link = `[An approval](${pull.html_url}#pullrequestreview-${review})`;
     const bot = await github.botLogin();
     if ((await github.comments(name, pull.number)).some((c) => c.user?.login === bot && c.body.includes(link))) return;
-    await github.comment(name, pull.number, `[An approval](${pull.html_url}${link} didn't count: its text doesn't hold the code of this change. Look at the change as it is now, then approve it once more, with this code in the text of the review:\n\n\`\`\`\n${code}\n\`\`\``, { approvers: true });
+    await github.comment(name, pull.number, `${link} didn't count: its text doesn't hold the code of this change. Look at the change as it is now, then approve it once more, with this code in the text of the review:\n\n\`\`\`\n${code}\n\`\`\``, { approvers: true });
   }
 
   async function look(change: RepoChange, name: string): Promise<void> {

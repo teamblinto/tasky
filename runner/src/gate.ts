@@ -53,7 +53,7 @@ async function missingSettings(github: GateGitHub, name: string): Promise<string
   const asked = strict.flatMap((p) => p.required_status_checks ?? []).filter((check) => check.integration_id === ACTIONS).map((check) => check.context);
   for (const check of REQUIRED_CHECKS) if (!asked.includes(check)) missing.push(`a rule for main that requires the check "${check}" from GitHub Actions, with branches up to date`);
   const bypass = await mayBypass(github, name, rules);
-  if (bypass.value !== "never") missing.push(`the App on no bypass list of the rulesets for main (${bypass.said})`);
+  if (bypass.value !== "never") missing.push(`${bypass.value ? "" : "GitHub's word that the App may not bypass the rules, so rulesets the App can read, with "}the App on no bypass list of the rulesets for main (${bypass.said})`);
 
   const policy = await github.environment(name, ENVIRONMENT).then(
     (environment) => environment.deployment_branch_policy,
@@ -109,6 +109,8 @@ export async function approval({ github, repo, name, number, approvers }: Omit<O
   /** Null: it can't be told. */
   const isThis = async ({ commit_id }: Review): Promise<boolean | null> => {
     if (commit_id === head) return true;
+    // The diff of the head can't be read, so nothing can be compared with it.
+    if (mine === head) return null;
     // The reviewed commit may be gone from GitHub.
     return repo.changeHash(commit_id).then((hash) => hash === mine, () => null);
   };
