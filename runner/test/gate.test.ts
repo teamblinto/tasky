@@ -22,7 +22,7 @@ afterEach(() => w.close());
 
 const pass = (more: object = {}) => gate({ github: w.github, repo, name: NAME, number: 1, approvers: [BOB, ANN], branch: BRANCH, ready, fetch: () => repo.fetch("t"), ...more });
 /** Makes the change risky. */
-async function risky(files: Record<string, string> = { "server/x.ts": "x\n" }) {
+async function risky(files: Record<string, string> = { "runner/x.ts": "x\n" }) {
   ready = w.push(BRANCH, files);
   await repo.fetch("t");
 }
@@ -131,8 +131,8 @@ describe("each rule alone holds it back", () => {
   });
 
   it("5: a file that isn't ordinary, with those of the database first", async () => {
-    await risky({ "app/x.ts": "x\n", "db/schema.ts": "x\n", "server/x.ts": "x\n" });
-    expect(await pass()).toMatchObject({ is: "risky", risks: [{ file: "db/schema.ts" }, { file: "app/x.ts" }, { file: "server/x.ts" }] });
+    await risky({ "other/x.ts": "x\n", "db/schema.ts": "x\n", "runner/x.ts": "x\n" });
+    expect(await pass()).toMatchObject({ is: "risky", risks: [{ file: "db/schema.ts" }, { file: "other/x.ts" }, { file: "runner/x.ts" }] });
   });
   it("5: what an ordinary file holds", async () => {
     await risky({ "ui/x.ts": "export const x = process.env.X;\n" });
@@ -245,7 +245,7 @@ describe("an approval", () => {
   it("doesn't count for an older change, nor does a refusal of one", async () => {
     w.review(BOB, "APPROVED");
     const refused = w.review(ANN, "CHANGES_REQUESTED");
-    await risky({ "server/x.ts": "y\n" });
+    await risky({ "runner/x.ts": "y\n" });
     expect(await approved()).toBe(false);
     w.review(BOB, "APPROVED");
     expect(await approved()).toBe(true);
@@ -254,7 +254,7 @@ describe("an approval", () => {
   });
 
   it("holds when main changed other files, and not when it changed the same", async () => {
-    w.push("main", { "server/x.ts": "1\n2\n3\n4\n5\n6\n7\n8\n9\n" });
+    w.push("main", { "runner/x.ts": "1\n2\n3\n4\n5\n6\n7\n8\n9\n" });
     const merge = async () => {
       await repo.fetch("t");
       const { conflicts } = await repo.mergeMain(BRANCH, { name: "r", email: "r@example.com" });
@@ -263,14 +263,14 @@ describe("an approval", () => {
     };
     w.git(`${w.root}/seed`, "push", "--quiet", "--force", "origin", `main:refs/heads/${BRANCH}`);
     // A change of the last line, of a file that main has too.
-    w.push(BRANCH, { "server/x.ts": "1\n2\n3\n4\n5\n6\n7\n8\nnine\n" }, "main");
+    w.push(BRANCH, { "runner/x.ts": "1\n2\n3\n4\n5\n6\n7\n8\nnine\n" }, "main");
     await repo.fetch("t");
     ready = w.headOf(BRANCH);
     w.review(BOB, "APPROVED");
     w.push("main", { "ui/other.ts": "export {};\n" });
     await merge();
     expect(await approved()).toBe(true);
-    w.push("main", { "server/x.ts": "one\n2\n3\n4\n5\n6\n7\n8\n9\n" });
+    w.push("main", { "runner/x.ts": "one\n2\n3\n4\n5\n6\n7\n8\n9\n" });
     await merge();
     expect(await approved()).toBe(false);
   });

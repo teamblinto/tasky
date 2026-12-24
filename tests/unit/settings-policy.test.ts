@@ -5,7 +5,8 @@
 // mutation are in tests/db/settings.test.ts. Also: the department remap.
 import { describe, expect, it } from "vitest";
 import { canMember, type Actor, type MemberAction, type Role } from "@/server/policy";
-import { canEditSetting, deptRemap, SETTINGS_SECTIONS, SETTINGS_SCHEMAS } from "@/lib/settings";
+import { deptRemap, SETTINGS_SCHEMAS } from "@/lib/settings";
+import { canEditSetting, SETTINGS_SECTIONS } from "@/lib/settingsAccess";
 
 const PERSONAS = ["owner", "manager", "member", "guest", "removed"] as const;
 type Persona = (typeof PERSONAS)[number];

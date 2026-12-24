@@ -452,7 +452,7 @@ export function docAccess(actor: Actor, doc: DocTarget | null, data: PlaceData):
 // Settings and members (security.md §5 settings and team-list rows).
 // ---------------------------------------------------------------------------
 
-export { canEditSetting } from "../lib/settings.ts";
+export { canEditSetting } from "../lib/settingsAccess.ts";
 
 export type MemberAction = "invite" | "role" | "remove";
 
