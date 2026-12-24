@@ -779,7 +779,7 @@ Path 18 for a stage that changes to manual: cancel its active runs, as nobody wo
 - Turning the switch on for a project that has no saved stages offers the "Workflow" template: `applyTemplate` for the list, then `defaultStages`. The offer is a button, so turning the switch on never replaces the project's own statuses by itself. Nothing is saved before **Apply changes**.
 - **Copy workflow from another project**: a list of projects with a workflow that the person can manage. It fetches that project's workflow, replaces the list through `applyTemplate`, and copies the project settings and the stages by position. No new endpoint. With no runner set up, copied AI stages become manual and keep their instruction, as `defaultStages` does.
 - `save`: when `wf` is not null and it is on, or was on when opened, send `workflow.save` with `postMutation` (`ui/settings/SettingsDialog.tsx`) and wait for the answer, because the store's queue is optimistic and shows errors elsewhere. Show the error in the dialog and keep it open. `postMutation` sends no tab id, so the tab gets its own live events and refreshes. Otherwise send `statuses.set` as today.
-- Removing a stage with active runs adds to the existing note: "Claude's work in this stage will be cancelled."
+- Removing a stage with active runs adds to the existing note: "Claude's unfinished work in the changed stages will be cancelled."
 
 | State | What shows |
 |---|---|
