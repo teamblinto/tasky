@@ -351,7 +351,7 @@ describe("status editor: workflow", () => {
   });
 
   it("says before Save that a changed address or repository step cancels Claude's work", async () => {
-    const SAID = "Claude's work in this stage will be cancelled.";
+    const SAID = "Claude's unfinished work in the changed stages will be cancelled.";
     const tasks = { t: { id: "t", projectId: "a", status: "progress", run: { state: "running" } } };
     const changes: [string, boolean, (e: ReturnType<typeof editor>) => void][] = [
       ["nothing", false, () => {}],
@@ -542,12 +542,12 @@ describe("status editor: workflow", () => {
       await e.open();
       row(e.v(), "Extra").remove();
       expect(e.v().movedNote).toContain("will move to To Do");
-      expect(e.v().movedNote.includes("Claude's work in this stage will be cancelled.")).toBe(said);
+      expect(e.v().movedNote.includes("Claude's unfinished work in the changed stages will be cancelled.")).toBe(said);
     }
   });
 
   it("says so before Save when a stage stops being Claude's or the workflow is turned off under an active run", async () => {
-    const SAID = "Claude's work in this stage will be cancelled.";
+    const SAID = "Claude's unfinished work in the changed stages will be cancelled.";
     const stages = [stage("progress", { mode: "ai" })];
     const at = (projectId: string, state: string) => ({ t: { id: "t", projectId, status: "progress", run: { state } } });
     const changes: Record<string, (e: ReturnType<typeof editor>) => void> = {
@@ -581,7 +581,7 @@ describe("status editor: workflow", () => {
     row(e.v(), "Extra").remove();
     e.v().wf!.toggle();
     expect(e.v().movedNote).toContain("will move to To Do");
-    expect(e.v().movedNote.split("Claude's work").length).toBe(2);
+    expect(e.v().movedNote.split("Claude's unfinished work").length).toBe(2);
   });
 
   it("drops a late copy when a field, the list or the template changed while it loaded", async () => {
