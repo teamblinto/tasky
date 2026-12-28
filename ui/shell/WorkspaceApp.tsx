@@ -822,6 +822,10 @@ export function WorkspaceApp({ snapshot }: { snapshot: Snapshot }) {
           const jpeg = await squareJpeg(file);
           return jpeg ? uploadFile(slug, tab, { ownerType: "logo", ownerId: store.getView().server.workspace.id }, jpeg, "logo.jpg") : null;
         },
+        uploadTeamPhoto: async (file) => {
+          const jpeg = await squareJpeg(file);
+          return jpeg ? uploadFile(slug, tab, { ownerType: "teamphoto", ownerId: store.getView().server.workspace.id }, jpeg, "team.jpg") : "";
+        },
         anchor: sgAnchor,
         setAnchor: setSgAnchor,
         copyText: (text) => void navigator.clipboard?.writeText(text).catch(() => {}),

@@ -175,6 +175,7 @@ The task's project is resolved **by `project_id` only** (F11). Comments, reactio
 | Create workspace | approved creator | ← | ← | ← | `WS:22, 118-119` |
 | Settings: company, billable default | ✓ | — | — | — | `P:76-77` |
 | Settings: tasks, departments, work schedule, sprint rules | ✓ | ✓ | — | — | `P:78-79`, `routes.js:309` |
+| Settings: teams and their photos (upload, change, remove); everyone in the workspace sees the photos | ✓ | ✓ | — | — | `canEditSetting`, `canFile` |
 | Settings: team list (invite, role, remove) | ✓ | ✓ (**decide** for manager rows, F13) | — | — | `P:74-75`, `TMB:9671-9687` |
 | Workspace: delete (soft, 30 days), transfer ownership | ✓ (typed link name + re-auth) | — | — | — | new: `server/workspaces.ts`. Transfer goes to an active manager or member; the former owner becomes a manager |
 | Workspace: restore a deleted one | ✓ (its recorded owner, within 30 days) | — | — | — | account-scoped; others get 404 |
@@ -525,14 +526,14 @@ Jobs take a Postgres advisory lock or use unique keys so a restart never double-
   - **The client never supplies a URL.**
 - **Checks before storing:**
   - Access to the owning task or note.
-  - Size: attachments ≤25 MB proposed (owner decision, architecture.md §15), ≤1 MiB for inline images (the prototype limit, `attachments.js:8`) and ≤2 MB for avatars.
+  - Size: attachments ≤25 MB proposed (owner decision, architecture.md §15), ≤1 MiB for inline images (the prototype limit, `attachments.js:8`) and ≤2 MB for avatars, the logo and team photos.
   - Type: an allowlist checked against magic bytes, not the browser's type.
 - **Downloads** go through `GET /api/files/:id`, which checks access every time and streams the object (a 302 to a presigned URL would need the bucket host in `img-src`). Responses send:
   - `Content-Disposition: attachment` (inline only for png, jpeg, gif and webp)
   - `X-Content-Type-Options: nosniff`
   - `Cache-Control: private`
 - **Never serve SVG or HTML inline.** Block executables and active content (`.html .svg .js .exe .bat`, macro Office files) or force them to download.
-- Avatars and the logo: re-encode server-side, or accept only the client's 160 px JPEG after checking magic bytes and size.
+- Avatars, the logo and team photos: re-encode server-side, or accept only the client's 160 px JPEG after checking magic bytes and size.
 
 ### 8.8 Security headers and CSP
 ```

@@ -8,7 +8,7 @@
 // Pure.
 import { formatDate, formatDateRange } from "../dateFormat.ts";
 import { estimateByDay, type EstimateFields } from "../estimates.ts";
-import { personalOf } from "../settings.ts";
+import { fileUrl, personalOf } from "../settings.ts";
 import { normalizeEmail } from "../settingsAccess.ts";
 import type { Task } from "../tasks.ts";
 import type { TimeEntry } from "../timeEntries.ts";
@@ -34,6 +34,9 @@ export function teamsOf(s: Pick<Snapshot, "people" | "wsSettings">): TeamDef[] {
   const name = (w.defTeamName || "").trim() || ((w.company || "").trim() || "Workspace") + " team";
   return [{ id: "default", name, color: w.defTeamColor || "blue", members: s.people.flatMap((p) => (p.email ? [p.email] : [])) }, ...(w.teams || [])];
 }
+
+/** A team's photo (its URL), or "" to show its letter. */
+const photoOf = (s: Pick<Snapshot, "wsSettings">, teamId: string) => fileUrl(s.wsSettings.teamPhotos?.[teamId] ?? "");
 
 /** `X4`: a team cell's [ok, over] heights; a day off with time is all over (unlike the personal views). */
 export function teamBar(total: number, cap: number) {
@@ -99,6 +102,7 @@ export function selectTeam(s: Snapshot, tv: TimeViewsUi, teamId: string | null, 
         return {
           id: o.id,
           name,
+          photo: photoOf(s, o.id),
           ini: name.charAt(0).toUpperCase(),
           icBg,
           icFg,
@@ -355,6 +359,7 @@ function teamDetail(s: Snapshot, tv: TimeViewsUi, team: TeamDef, members: Snapsh
     isDetail: true as const,
     teamId: team.id,
     name: (team.name || "").trim() || "Team",
+    photo: photoOf(s, team.id),
     ini: ((team.name || "T").trim().charAt(0) || "T").toUpperCase(),
     icBg,
     icFg,

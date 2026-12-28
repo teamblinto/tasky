@@ -1,0 +1,1 @@
+ALTER TYPE "public"."file_owner_type" ADD VALUE 'teamphoto';

@@ -8,6 +8,7 @@
 import type { ChangeEvent, KeyboardEvent, MouseEvent } from "react";
 import { formatTime, type DateFormatPrefs } from "@/lib/dateFormat";
 import { breakMinutesFor, formatDuration, workdayMinutes } from "@/lib/estimates";
+import { PICTURE_LIMIT } from "@/lib/files";
 import { createId } from "@/lib/ids";
 import { dayMinutes, fileUrl, sprintRulesError, validateWorkSchedule, validPlanLimits, validSprintDays, workScheduleOf, type Team } from "@/lib/settings";
 import { EMAIL_RE } from "@/lib/settingsAccess";
@@ -19,7 +20,7 @@ import type { Snapshot } from "@/server/snapshot";
 import { PRIORITY_COLORS, TEAM_COLORS } from "@/ui/palette";
 import { openStatusEditor } from "@/ui/places/statusEditorValues";
 import type { SettingsMenu, SgUi, UiState } from "@/ui/shell/viewModel";
-import { currentOf, editDraft, memberMutation, savedOf, type DraftTab, type Saved } from "./settingsModel";
+import { currentOf, draftPhotos, editDraft, memberMutation, savedOf, type DraftTab, type Saved } from "./settingsModel";
 import type { SettingsDeps } from "./settingsValues";
 
 type Ev = { stopPropagation?: () => void } | undefined;
@@ -52,6 +53,9 @@ const ROLES = [
 type MemberRole = (typeof ROLES)[number][0];
 const roleName = (r: string) => (r === "manager" ? "Manager" : r === "guest" ? "Guest" : "Member");
 const rank = (r: string) => (r === "owner" ? 0 : r === "manager" ? 1 : r === "guest" ? 3 : 2);
+const PHOTO_TYPES = ["image/png", "image/jpeg", "image/webp"];
+const PHOTO_INVALID = "Choose a PNG, JPEG or WebP picture up to 2 MB.";
+const PHOTO_FAILED = "The photo couldn't be uploaded. Check your connection and try again.";
 /** "8h", "7h 30m"; "0h" when zero (`Be`). */
 const dur = (mins: number) => formatDuration(Math.round(mins || 0)) || "0h";
 
@@ -552,8 +556,27 @@ export function workspaceValues(server: Snapshot, ui: UiState, deps: SettingsDep
   const defTeamName = teamsSet.defTeamName.trim() || ((saved.company || "").trim() || "Workspace") + " team";
   const tmenuTeam = menu && (menu.type === "teammenu" || menu.type === "teampick") ? menu : null;
   const allTeams: (Team & { isDefault?: boolean })[] = [{ id: "default", name: defTeamName, color: teamsSet.defTeamColor || "blue", members: everyone.map((m) => m.key), isDefault: true }, ...teamsSet.teams];
+  /** The draft's photo changes without `id`'s. */
+  const photosWithout = (id: string) => Object.fromEntries(Object.entries(draftPhotos(view().ui.settingsDrafts)).filter(([k]) => k !== id));
+  /** Drafts a team's photo ("": none); back at the saved one, it leaves the draft. */
+  const setTeamPhoto = (id: string, file: string) => {
+    const rest = photosWithout(id);
+    edit("team", { teamPhotos: file === (savedOf(view().server).teamPhotos?.[id] ?? "") ? rest : { ...rest, [id]: file } });
+  };
+  const setUpload = (id: string, busy: boolean, error: string) => setSg({ teamUploads: { ...view().ui.sgUi.teamUploads, [id]: { busy, error } } });
+  const uploadTeamPhoto = async (id: string, file: File | undefined) => {
+    if (!file || !staff || view().ui.sgUi.teamUploads[id]?.busy) return;
+    if (!PHOTO_TYPES.includes(file.type) || file.size > PICTURE_LIMIT) return setUpload(id, false, PHOTO_INVALID);
+    setUpload(id, true, "");
+    const fileId = await deps.uploadTeamPhoto(file);
+    setUpload(id, false, fileId ? "" : fileId === null ? PHOTO_FAILED : PHOTO_INVALID);
+    // The team may have been deleted meanwhile.
+    if (fileId && (id === "default" || teamsNow().some((x) => x.id === id))) setTeamPhoto(id, fileId);
+  };
   const teamRows = allTeams.map((t) => {
     const pal = deptColors(t.color);
+    const photo = fileUrl(teamsSet.teamPhotos[t.id] ?? "");
+    const upload = sgUi.teamUploads[t.id];
     const people = everyone.filter((m) => t.members.includes(m.key));
     const open = sgUi.teamOpen === t.id;
     const editing = sgUi.teamEdit === t.id;
@@ -565,6 +588,21 @@ export function workspaceValues(server: Snapshot, ui: UiState, deps: SettingsDep
       bg: pal[0],
       fg: pal[1],
       ini: (name.trim() || "T").charAt(0).toUpperCase(),
+      photo,
+      hasPhoto: !!photo,
+      noPhoto: !photo,
+      canPhoto: staff,
+      photoBusy: !!upload?.busy,
+      photoError: upload?.error ?? "",
+      upload: (event: ChangeEvent<HTMLInputElement>) => {
+        const file = event.target.files?.[0];
+        event.target.value = "";
+        return uploadTeamPhoto(t.id, file);
+      },
+      removePhoto: () => {
+        setUpload(t.id, false, "");
+        setTeamPhoto(t.id, "");
+      },
       countLabel: people.length + (people.length === 1 ? " member" : " members"),
       stack: people.slice(0, 4).map(personOf),
       hasMore: people.length > 4,
@@ -843,7 +881,7 @@ export function workspaceValues(server: Snapshot, ui: UiState, deps: SettingsDep
     tmmCancel: () => setMenu(null),
     tmmDelete: () => {
       const m = menuNow();
-      if (m?.type === "teammenu" && m.id !== "default") edit("team", { teams: teamsNow().filter((t) => t.id !== m.id) });
+      if (m?.type === "teammenu" && m.id !== "default") edit("team", { teams: teamsNow().filter((t) => t.id !== m.id), teamPhotos: photosWithout(m.id) });
       setMenu(null);
     },
     tpkOpen: tmenuTeam?.type === "teampick",

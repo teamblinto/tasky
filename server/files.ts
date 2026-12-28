@@ -83,7 +83,8 @@ export async function resolveOwner(db: Db, workspaceId: string, ownerType: Owner
       return n.kind === "project" ? (n.projectId ? { type: "note", projectId: n.projectId, ownerId: n.ownerId, shared: false } : null) : { type: "note", projectId: null, ownerId: n.ownerId, shared: n.shared };
     }
     case "logo":
-      return ownerId === workspaceId ? { type: "logo" } : null;
+    case "teamphoto":
+      return ownerId === workspaceId ? { type: ownerType } : null;
     case "avatar": {
       const [m] = await db
         .select({ userId: schema.memberships.userId })

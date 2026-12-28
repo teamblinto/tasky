@@ -388,6 +388,7 @@ export type FileOwner =
   | { type: "comment"; projectId: string; authorId: string | null }
   | { type: "note"; projectId: string | null; ownerId: string | null; shared: boolean }
   | { type: "logo" }
+  | { type: "teamphoto" }
   | { type: "avatar"; userId: string }
   | { type: "pending" };
 
@@ -413,6 +414,9 @@ export function canFile(actor: Actor, action: "read" | "write", owner: FileOwner
     case "logo":
       // Settings → company is the owner's (security.md §5).
       return action === "read" || actor.role === "owner";
+    case "teamphoto":
+      // Settings → Teams is the owner's and managers' (security.md §5).
+      return action === "read" || isManager(actor.role);
     case "avatar":
       return action === "read" || owner.userId === actor.userId;
   }

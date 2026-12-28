@@ -40,8 +40,8 @@ reading ones, and can't call the others.
 - **Managing:** spaces, folders, projects, access, statuses, members, Trash;
   company, task, schedule, sprint, department, team and personal settings.
 
-Not offered on purpose: API tokens, imports and exports, and deleting a
-workspace or transferring its ownership. Those stay in the browser.
+Not offered on purpose: API tokens, imports and exports, pictures (logo,
+avatar, team photos), and deleting a workspace or transferring its ownership. Those stay in the browser.
 
 A tool never quietly changes more than it was asked to. Maps are merged; a
 list that would drop departments, teams or the status of existing tasks is

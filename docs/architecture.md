@@ -302,7 +302,7 @@ All tables have `created_at timestamptz default now()`. "ws" means `workspace_id
 
 | Table | Key columns | Constraints and notes |
 |---|---|---|
-| `workspaces` | id, slug, name, owner_id→user, settings jsonb, statuses jsonb, timezone | `unique(slug)`. `settings` is the workspace part of `DEFAULT_SETTINGS` (`model/defaults.js:98-148`): company, logo_file_id, departments, teams, work schedule, sprint rules, default priority, billable default, subtask levels. `timezone` is captured from the creator's browser and not shown in the UI. "Today" for jobs needs it; the prototype uses the browser's date (`lib/tasks.js` `todayIso`). |
+| `workspaces` | id, slug, name, owner_id→user, settings jsonb, statuses jsonb, timezone | `unique(slug)`. `settings` is the workspace part of `DEFAULT_SETTINGS` (`model/defaults.js:98-148`): company, logo_file_id, departments, teams, team photos (`teamPhotos`: team id, or `default`, to file id; apart from the team list, which is saved whole), work schedule, sprint rules, default priority, billable default, subtask levels. `timezone` is captured from the creator's browser and not shown in the UI. "Today" for jobs needs it; the prototype uses the browser's date (`lib/tasks.js` `todayIso`). |
 | `creator_allowlist` | email | PK. Replaces `APPROVED_CREATORS` ([security.md F22](security.md#7-findings)). |
 | `memberships` | ws, user_id→user null, email, role enum(owner, manager, member, guest), status enum(invited, active), invited_by, profile jsonb, prefs jsonb, priority_order text[], timer jsonb, last_seen_at | `unique(workspace_id, lower(email))`, `unique(workspace_id, user_id)`. **This is the invite list:** an invited row has `user_id null` and is linked on first sign-in. `profile` holds `PERSONAL_SETTING_KEYS` (P:26-36). `priority_order` is a column because managers read it on the Team page (TMB:8508-8512). |
 
@@ -341,7 +341,7 @@ All tables have `created_at timestamptz default now()`. "ws" means `workspace_id
 | `notifications` | id, ws, recipient_id, actor_id, kind, task_id, comment_id null, parts jsonb, dedupe_key null, read_at, cleared_at | `unique(recipient_id, dedupe_key)` for job-made rows. Shape from `mockData.js:1008-1021`. There is no `threads` table: inbox threads are the task's comments (`mockData.js:1432-1434`). |
 | `trash` | id, ws, type enum(task, note, projnote), root_id, name, project_id, owner_id, deleted_by, deleted_at, deleted_batch, priority_ids text[], favorite_ids text[] | One row per visible trash entry (`mockData.js:1365-1378`). Trashed rows stay in their own tables with `deleted_at` and `trash_id`. Personal-note entries are served to their owner only ([security.md F7](security.md#7-findings)). |
 | `api_tokens` | id, ws, user_id, description, token_hash bytea, last4, scopes, expires_at, last_used_at, revoked_at | `unique(token_hash)`. Max 50 live per user per workspace (`model/integrations.js:27`). |
-| `files` | id, ws, key, name, size, mime, uploaded_by, owner_type enum(task, comment, note, taskdesc, logo, avatar), owner_id, run_id null, deleted_at, deleted_batch | Access follows the owner row (§9) |
+| `files` | id, ws, key, name, size, mime, uploaded_by, owner_type enum(task, comment, note, taskdesc, logo, avatar, teamphoto), owner_id, run_id null, deleted_at, deleted_batch | Access follows the owner row (§9) |
 | `imports` | id, ws, kind, by, at, status, total, done, failed, error, meta jsonb | Import history (`mockData.js:1379-1424`) |
 | `audit_log` | id, ws, actor_id, via enum(session, token, job, mcp, ai), action, target_type, target_id, at, ip_hash, details jsonb | Events listed in [security.md §8.5](security.md#85-audit-log). Not for task edits, which `activity` covers. |
 | `push_subscriptions` | id, user_id, session_id, endpoint, p256dh, auth, created_at | `unique(endpoint)`. One browser's Web Push subscription. Deleted with its session, so signing out ends push there. |
@@ -666,7 +666,7 @@ Requirements: [security.md §8.7](security.md#87-file-uploads).
 
 - **Bucket:** a private R2 bucket. Each upload attempt has its own object key, `ws/<workspaceId>/<fileId>-<random>`, saved in `files.key`; reads and purges use the row's key (older and seeded rows have no random part). No public URLs. The client never supplies a URL.
 - **Upload:** `POST /api/w/:ws/files?ownerType=&ownerId=` with the raw body, streamed through the server to the bucket.
-  - The policy checks that the user can edit the owner (task, comment, note, task description, logo or avatar).
+  - The policy checks that the user can edit the owner (task, comment, note, task description, logo, avatar or team photo).
   - The server sniffs the magic bytes against a type allowlist and enforces the size limit while streaming.
   - It inserts the `files` row and returns `{id}`.
   - Through the server is simpler than presigned PUTs: one round trip, magic bytes checked before anything is stored, and no pending-upload cleanup job. At 30–100 users the bandwidth is trivial.
@@ -674,7 +674,7 @@ Requirements: [security.md §8.7](security.md#87-file-uploads).
 - **Limits:**
   - Attachments: **decision for the owner** (25 MB proposed). The prototype's 1 MB rule (`lib/attachments.js:8, 19`) is a localStorage artefact.
   - Editor images keep the prototype's client-side processing verbatim (§7.1): ≤1200 px wide, the PNG→JPEG switch at 400 KB, and a **1 MiB cap per image** (the data-URL equivalent of `ATTACHMENT_INLINE_LIMIT`), but uploaded as a Blob instead of a data URL. The server enforces 1 MiB.
-  - Avatars and logo: the same flow with `ownerType = avatar | logo`.
+  - Avatars, logo and team photos: the same flow with `ownerType = avatar | logo | teamphoto`, up to 2 MB. The owner of a logo or a team photo is the workspace.
 - **Editor images:**
   1. A pasted, dropped or picked image is scaled client-side and uploaded with `ownerType = note | taskdesc`.
   2. The client inserts `image {src: '/api/files/<id>', alt}` at the position saved before upload, mapped through remote changes with a Y relative position.

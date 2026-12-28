@@ -92,6 +92,7 @@ const ROWS: [label: string, name: string, body: () => Record<string, unknown>, a
   ["work schedule", "settings.work", () => ({ workStart: "08:00" }), STAFF],
   ["sprint rules", "settings.sprints", () => ({ sprintDays: 10 }), STAFF],
   ["teams", "settings.teams", () => ({ defTeamName: "Everyone" }), STAFF],
+  ["team photos", "settings.teams", () => ({ teamPhotos: { default: "" } }), STAFF],
   ["own profile", "me.settings", () => ({ title: "Lead" }), EVERYONE],
   ["own preferences", "me.prefs", () => ({ prefs: { showDone: true } }), EVERYONE],
   ["invite", "member.invite", () => ({ email: NEW_EMAIL, role: "member" }), STAFF],
@@ -367,6 +368,88 @@ describe.skipIf(!hasDb)("Phase 9: settings and members", () => {
       expect((await call(OWNER, "settings.company", { coLogo: "zznofile01" })).status).toBe(400);
       expect((await call(MEMBER, "me.settings", { avatar: "zznofile01" })).status).toBe(400);
       expect((await call(OWNER, "settings.company", { coLogo: "" })).status).toBe(200);
+    });
+    describe("team photos", () => {
+      const A = { id: "zzteam0001", name: "A", color: "blue", members: [] };
+      const B = { id: "zzteam0002", name: "B", color: "teal", members: [] };
+      const OTHER = "zzotherws1";
+      let n = 0;
+      /** A stored file's row (the upload itself is tests/db/files.test.ts). */
+      async function file(o: Partial<typeof schema.files.$inferInsert> = {}) {
+        const id = `zzphoto${String(n++).padStart(3, "0")}`;
+        await db()
+          .insert(schema.files)
+          .values({ id, workspaceId: WS, key: `ws/${WS}/${id}`, name: "team.jpg", size: 10, mime: "image/jpeg", uploadedBy: MANAGER, ownerType: "teamphoto", ownerId: WS, ...o });
+        return id;
+      }
+      const save = async (who: string, body: Record<string, unknown>) => (await call(who, "settings.teams", body)).status;
+      const photos = async () => (await settingsRow()).teamPhotos;
+      beforeEach(async () => {
+        n = 0;
+        expect(await save(OWNER, { teams: [A, B] })).toBe(200);
+      });
+
+      it("an owner and a manager set, change and remove one, on a team and on the default team", async () => {
+        for (const who of [OWNER, MANAGER]) {
+          const [first, second, everyone] = [await file(), await file(), await file()];
+          events.length = 0;
+          expect(await save(who, { teamPhotos: { [A.id]: first, default: everyone } })).toBe(200);
+          expect(await photos()).toEqual({ [A.id]: first, default: everyone });
+          // Another open window reads it again on this event.
+          expect(events).toEqual([{ event: { type: "settings", id: WS, op: "upd" }, to: "workspace" }]);
+          expect(await save(who, { teamPhotos: { [A.id]: second } })).toBe(200);
+          expect(await photos()).toEqual({ [A.id]: second, default: everyone });
+          expect(await save(who, { teamPhotos: { [A.id]: "", default: "" } })).toBe(200);
+          expect(await photos()).toEqual({});
+        }
+      });
+      it("a save without photos keeps them; a new team gets one with its first save; a deleted team's goes", async () => {
+        const [a, b, d] = [await file(), await file(), await file()];
+        expect(await save(MANAGER, { teamPhotos: { [A.id]: a, default: d } })).toBe(200);
+        expect(await save(MANAGER, { teams: [{ ...A, name: "Renamed" }, B] })).toBe(200);
+        expect(await photos()).toEqual({ [A.id]: a, default: d });
+        const C = { ...B, id: "zzteam0003" };
+        expect(await save(MANAGER, { teams: [A, B, C], teamPhotos: { [C.id]: b } })).toBe(200);
+        expect(await photos()).toEqual({ [A.id]: a, default: d, [C.id]: b });
+        expect(await save(MANAGER, { teams: [B, C] })).toBe(200);
+        expect(await photos()).toEqual({ default: d, [C.id]: b });
+        // A photo for a team that isn't there is dropped.
+        expect(await save(MANAGER, { teamPhotos: { [A.id]: a } })).toBe(200);
+        expect(await photos()).toEqual({ default: d, [C.id]: b });
+      });
+      it("refuses an unknown file, a logo, another workspace's and a removed one, and changes nothing", async () => {
+        await db().insert(schema.workspaces).values({ id: OTHER, slug: "zz-other-ws", name: "Other", ownerId: OWNER, timezone: "UTC", settings: {} });
+        try {
+          const good = await file();
+          expect(await save(OWNER, { teamPhotos: { [A.id]: good } })).toBe(200);
+          const bad = {
+            unknown: "zznofile01",
+            logo: await file({ ownerType: "logo" }),
+            "another workspace's": await file({ workspaceId: OTHER, ownerId: OTHER }),
+            removed: await file({ deletedAt: new Date() }),
+          };
+          for (const [label, id] of Object.entries(bad)) expect(await save(OWNER, { teamPhotos: { [A.id]: id }, defTeamName: "Changed" }), label).toBe(400);
+          expect(await photos()).toEqual({ [A.id]: good });
+          expect((await settingsRow()).defTeamName).not.toBe("Changed");
+        } finally {
+          await db().delete(schema.workspaces).where(eq(schema.workspaces.id, OTHER));
+        }
+      });
+      it("a saved photo whose file is gone doesn't block another save", async () => {
+        const a = await file();
+        expect(await save(OWNER, { teamPhotos: { [A.id]: a } })).toBe(200);
+        await db().update(schema.files).set({ deletedAt: new Date() }).where(eq(schema.files.id, a));
+        expect(await save(OWNER, { teams: [{ ...A, name: "Renamed" }, B], teamPhotos: { [A.id]: a } })).toBe(200);
+        expect(await photos()).toEqual({ [A.id]: a });
+      });
+      it("a guest and a member get the photos in their snapshot", async () => {
+        const a = await file();
+        expect(await save(OWNER, { teamPhotos: { [A.id]: a } })).toBe(200);
+        for (const who of [GUEST, MEMBER]) {
+          const res = await snapshotRoute.GET(new Request(`${ORIGIN}/api/w/${SLUG}/snapshot`, { headers: { cookie: cookies[who] } }), params({ ws: SLUG }));
+          expect(((await res.json()) as { wsSettings: { teamPhotos: unknown } }).wsSettings.teamPhotos, who).toEqual({ [A.id]: a });
+        }
+      });
     });
     it("own settings go to the caller's membership only, and only name, title and picture tell everyone", async () => {
       expect((await call(GUEST, "me.settings", { title: "Consultant", dateFmt: "dmy", notif: { assign: true, mention: false, like: true, comment: true, due: true, status: false } })).status).toBe(200);

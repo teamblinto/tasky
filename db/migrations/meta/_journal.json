@@ -71,6 +71,13 @@
       "when": 1798022365471,
       "tag": "0009_repo_columns",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798434772259,
+      "tag": "0010_team_photo",
+      "breakpoints": true
     }
   ]
 }

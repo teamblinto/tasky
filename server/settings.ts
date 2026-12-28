@@ -11,6 +11,7 @@ import * as schema from "../db/schema.ts";
 import { createId } from "../lib/ids.ts";
 import {
   deptRemap,
+  mergeTeamPhotos,
   SETTINGS_SCHEMAS,
   sprintRulesError,
   validateWorkSchedule,
@@ -44,8 +45,8 @@ function assertKeys(ctx: MemberCtx, section: string, input: Record<string, unkno
   if (!keys.length || keys.some((k) => !canEditSetting(ctx.role, section, k))) throw forbidden();
 }
 
-/** A file id given as a logo or an avatar must be a live file uploaded for exactly that. */
-async function assertFile(tx: Tx, ctx: MemberCtx, id: string, ownerType: "logo" | "avatar", ownerId: string) {
+/** A file id given as a logo, an avatar or a team photo must be a live file uploaded for exactly that. */
+async function assertFile(tx: Tx, ctx: MemberCtx, id: string, ownerType: "logo" | "avatar" | "teamphoto", ownerId: string) {
   if (!id) return;
   const [f] = await tx
     .select({ id: schema.files.id })
@@ -112,9 +113,10 @@ const settingsSprints = sectionMutation("settings.sprints", async (tx, ctx, merg
 });
 
 /**
- * Settings → Team → Teams: custom teams and the default team's name and
- * colour. A team lists people by email; only emails on the team list stay.
- * Emits: settings.
+ * Settings → Team → Teams: custom teams, the default team's name and
+ * colour, and team photos. A team lists people by email; only emails on the
+ * team list stay. Photos merge into the saved ones, team by team; each new
+ * one is a file uploaded as a team photo. Emits: settings.
  */
 const settingsTeams = defineMutation({
   name: "settings.teams",
@@ -123,7 +125,12 @@ const settingsTeams = defineMutation({
   run: async ({ ctx, input, tx, emit }) => {
     assertKeys(ctx, "team", input);
     const { settings } = await loadSettings(tx, ctx.workspaceId);
-    const patch: Record<string, unknown> = { ...input };
+    const { teamPhotos, ...rest } = input;
+    const patch: Record<string, unknown> = { ...rest };
+    // One already saved isn't checked again: a file removed since must not block other changes.
+    for (const [team, file] of Object.entries(teamPhotos ?? {})) if (file !== settings.teamPhotos[team]) await assertFile(tx, ctx, file, "teamphoto", ctx.workspaceId);
+    const photos = mergeTeamPhotos(settings.teamPhotos, teamPhotos ?? {}, (input.teams ?? settings.teams).map((t) => t.id));
+    if (teamPhotos || Object.keys(photos).length < Object.keys(settings.teamPhotos).length) patch.teamPhotos = photos;
     if (input.teams) {
       if (new Set(input.teams.map((t) => t.id)).size !== input.teams.length) throw invalid();
       const listed = new Set(

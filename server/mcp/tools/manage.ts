@@ -318,6 +318,7 @@ export const MANAGE_TOOLS: ToolDef[] = [
   }),
   settingsTool("settings.teams", "set_teams", "Set teams", "Sets the whole list of teams, each with all its members (email addresses). Read it first with get_settings and keep each team's id; a new team needs a new one.", {
     kind: "danger",
+    omit: ["teamPhotos"],
     fields: { allow_removal: removalArg },
     fill: (s, { allow_removal, ...a }) => {
       if (a.teams) checkRemoved("teams", s.wsSettings.teams.filter((t) => !(a.teams as { id: string }[]).some((x) => x.id === t.id)).map((t) => t.name), allow_removal);

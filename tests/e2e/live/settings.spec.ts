@@ -115,6 +115,59 @@ test.describe("settings and members (new app only)", () => {
     }
   });
 
+  test("a manager's team photo shows in a member's open window after Save, also from a phone; members have no control", async ({ browser }, testInfo) => {
+    const { APP_URL } = testInfo.project.metadata as Record<string, string>;
+    const db = database();
+    await db.connect();
+    const before = await db.query("select settings from workspaces where id = $1", [WS]);
+    const manager = await signedIn(browser, APP_URL, "manager", "/settings/team");
+    const member = await signedIn(browser, APP_URL, "member", "/settings/team");
+    const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+    const row = (page: Page) => page.locator(".zt-settings-team-row", { hasText: /Studio Team/ }); // a RegExp: the default team is "Noor Studio team"
+    /** The team's round picture in its row (the first; the people's come after it). */
+    const photo = (page: Page) => row(page).locator(":scope > span").first().locator("img");
+    try {
+      for (const { page } of [manager, member]) {
+        await page.getByRole("tab", { name: /^Teams/ }).click();
+        await row(page).focus();
+        await page.keyboard.press("Enter");
+        await expect(row(page)).toHaveAttribute("aria-expanded", "true");
+      }
+      const input = manager.page.getByLabel("Upload photo for Studio Team");
+      await expect(input).toHaveCount(1);
+      await expect(member.page.getByLabel(/^Upload photo for/)).toHaveCount(0);
+
+      await input.setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("text") });
+      await expect(manager.page.getByRole("alert").filter({ hasText: "Choose a PNG, JPEG or WebP picture up to 2 MB." })).toBeVisible();
+      await expect(manager.page.getByRole("button", { name: "Save changes" })).toHaveCount(0);
+
+      await input.setInputFiles({ name: "team.png", mimeType: "image/png", buffer: PNG });
+      await expect(photo(manager.page)).toBeVisible();
+      await expect(photo(member.page), "nothing changes for others before Save").toHaveCount(0);
+      await manager.page.getByRole("button", { name: "Save changes" }).click();
+      await expect(photo(member.page)).toBeVisible({ timeout: 5000 });
+      await expect.poll(() => photo(member.page).evaluate((el: HTMLImageElement) => el.naturalWidth)).toBe(160);
+
+      await manager.page.reload();
+      await manager.page.setViewportSize({ width: 390, height: 844 });
+      await manager.page.getByRole("tab", { name: /^Teams/ }).click();
+      await expect(photo(manager.page)).toBeVisible();
+      await row(manager.page).focus();
+      await manager.page.keyboard.press("Enter");
+      const remove = manager.page.getByRole("button", { name: "Remove photo of Studio Team" });
+      await expect(remove).toBeInViewport({ ratio: 1 });
+      await remove.click();
+      await expect(remove).toHaveCount(0);
+      await manager.page.getByRole("button", { name: "Save changes" }).click();
+      await expect(photo(member.page)).toHaveCount(0, { timeout: 5000 });
+    } finally {
+      await db.query("update workspaces set settings = $2 where id = $1", [WS, before.rows[0].settings]);
+      await db.query("delete from files where workspace_id = $1 and owner_type = 'teamphoto'", [WS]);
+      await db.end();
+      await Promise.all([manager.context.close(), member.context.close()]);
+    }
+  });
+
   test("Remove from workspace closes the person's collaboration socket in under a second", async ({ browser }, testInfo) => {
     const { APP_URL } = testInfo.project.metadata as Record<string, string>;
     const db = database();

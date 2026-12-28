@@ -59,6 +59,8 @@ export type WsSettings = {
   teams: Team[];
   defTeamName: string;
   defTeamColor: string;
+  /** Team photos: team id ("default" for the default team) to file id. Apart from `teams`, which is saved whole. */
+  teamPhotos: Record<string, string>;
   workDays: number[];
   workStart: string;
   workEnd: string;
@@ -107,6 +109,7 @@ export function wsSettingsOf(stored: unknown): WsSettings {
     teams,
     defTeamName: str(s.defTeamName),
     defTeamColor: str(s.defTeamColor, "blue"),
+    teamPhotos: strMap(s.teamPhotos),
     workDays: workDays.length ? workDays : [1, 2, 3, 4, 5],
     workStart: str(s.workStart, "09:00"),
     workEnd: str(s.workEnd, "18:00"),
@@ -275,12 +278,19 @@ export const SETTINGS_SCHEMAS = {
       fullHours: z.record(ref, durationText).optional(),
     })
     .strict(),
-  /** Settings → Team → Teams: custom teams (members by email) and the default team's name and colour. */
+  /**
+   * Settings → Team → Teams: custom teams (members by email), the default
+   * team's name and colour, and the photos that changed (mergeTeamPhotos).
+   */
   "settings.teams": z
     .object({
       teams: z.array(z.object({ id: ref, name: z.string().max(100), color, members: z.array(email).max(1000) }).strict()).max(200).optional(),
       defTeamName: z.string().max(100).optional(),
       defTeamColor: color.optional(),
+      teamPhotos: z
+        .record(ref, fileRef)
+        .refine((p) => Object.keys(p).length <= 201)
+        .optional(),
     })
     .strict(),
   /** Profile, Notifications and Preferences: the caller's own (PERSONAL_SETTING_KEYS). */
@@ -316,6 +326,16 @@ export function deptRemap(before: Dept[], after: { name: string; prev: string | 
   for (const d of after) if (d.prev !== null && d.prev !== d.name) map.set(d.prev, d.name);
   for (const d of before) if (!kept.has(d.name)) map.set(d.name, "");
   return map;
+}
+
+/**
+ * The team photos after a save: a team missing from `change` keeps its
+ * photo, "" removes it and a file id sets it. Only the default team and
+ * `teamIds` have one, so a deleted team's goes.
+ */
+export function mergeTeamPhotos(before: Record<string, string>, change: Record<string, string>, teamIds: string[]): Record<string, string> {
+  const ids = new Set(["default", ...teamIds]);
+  return Object.fromEntries(Object.entries({ ...before, ...change }).filter(([id, file]) => !!file && ids.has(id)));
 }
 
 /** A person's own settings as the app reads them (Profile, Notifications, Preferences). */
@@ -358,5 +378,5 @@ export function personalOf(profile: unknown, fallback: { name?: string; title?: 
   };
 }
 
-/** A stored file's URL (logo, avatar); "" for none. */
+/** A stored file's URL (logo, avatar, team photo); "" for none. */
 export const fileUrl = (id: string) => (id ? `/api/files/${encodeURIComponent(id)}` : "");
