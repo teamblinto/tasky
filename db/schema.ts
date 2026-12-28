@@ -307,7 +307,7 @@ export const favoriteTargetEnum = pgEnum("favorite_target", ["task", "space", "f
 export const sprintStatusEnum = pgEnum("sprint_status", ["planned", "active", "done"]);
 export const noteKindEnum = pgEnum("note_kind", ["personal", "project"]);
 export const trashTypeEnum = pgEnum("trash_type", ["task", "note", "projnote"]);
-export const fileOwnerTypeEnum = pgEnum("file_owner_type", ["task", "comment", "note", "taskdesc", "logo", "avatar"]);
+export const fileOwnerTypeEnum = pgEnum("file_owner_type", ["task", "comment", "note", "taskdesc", "logo", "avatar", "teamphoto"]);
 export const auditViaEnum = pgEnum("audit_via", ["session", "token", "job", "mcp", "ai"]);
 
 // ---------------------------------------------------------------------------

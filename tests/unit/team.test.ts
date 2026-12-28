@@ -101,6 +101,14 @@ describe("teams", () => {
     // An unknown team id shows the list too.
     expect(selectTeam(snap(), tv(), "nope", today).isList).toBe(true);
   });
+  it("a team's photo in the list and the header; the letter without one", () => {
+    const ws = { teamPhotos: { default: "photo00001", tA: "photo00002" } };
+    const l = selectTeam(snap({ ws }), tv(), null, today) as TeamListData;
+    expect(l.teams.map((t) => t.photo)).toEqual(["/api/files/photo00001", "/api/files/photo00002"]);
+    expect(detail({}, { ws }).photo).toBe("/api/files/photo00002");
+    expect(detail({}, { ws }, "default").photo).toBe("/api/files/photo00001");
+    expect(detail({}, { ws: { teamPhotos: {} } })).toMatchObject({ photo: "", ini: "D" });
+  });
   it("cards: the first five avatars, then +N; an empty team", () => {
     const people = Array.from({ length: 7 }, (_, i) => ({ id: "p" + i, name: "P" + i, image: null, role: "member", email: `p${i}@x.com`, title: "" })) as Snapshot["people"];
     const l = selectTeam(snap({ people, teams: [{ id: "e", name: "", color: "teal", members: [] }] }), tv(), null, today) as TeamListData;

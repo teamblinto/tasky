@@ -33,6 +33,8 @@ export type SettingsDeps = {
   uploadAvatar: (file: File) => Promise<string | null>;
   /** Uploads the workspace's new logo (a 160 px JPEG); its file id, or null. */
   uploadLogo: (file: File) => Promise<string | null>;
+  /** Uploads a team's new photo (a 160 px JPEG); its file id, "" when the picture can't be read, or null when the upload fails. */
+  uploadTeamPhoto: (file: File) => Promise<string | null>;
   /** The button the open Settings menu came from, and a way to set it. */
   anchor: HTMLElement | null;
   setAnchor: (el: HTMLElement) => void;

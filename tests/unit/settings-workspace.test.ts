@@ -1,13 +1,17 @@
 // Phase 9 D: the workspace tabs' pure pieces, without React: department
 // rows and their sort ids, the member mutations' optimistic applies, and
 // the status editor opened on the workspace (Settings → Tasks).
+import type { ChangeEvent } from "react";
 import { describe, expect, it } from "vitest";
-import { wsSettingsOf } from "@/lib/settings";
+import { PICTURE_LIMIT } from "@/lib/files";
+import { mergeTeamPhotos, SETTINGS_SCHEMAS, wsSettingsOf } from "@/lib/settings";
 import { DEFAULT_STATUSES, type StatusPlaces } from "@/lib/tasks";
 import { inheritedStatuses, statusEditorNote, statusEditorStart } from "@/lib/statusEditor";
 import type { Snapshot } from "@/server/snapshot";
 import { editDraft, memberMutation, saveMutation, savedOf } from "@/ui/settings/settingsModel";
-import { deptRowKeys, deptRowsOf } from "@/ui/settings/workspaceValues";
+import type { SettingsDeps } from "@/ui/settings/settingsValues";
+import { deptRowKeys, deptRowsOf, workspaceValues } from "@/ui/settings/workspaceValues";
+import { SG_UI, type UiState } from "@/ui/shell/viewModel";
 
 const server = {
   me: { id: "o", name: "Omar", email: "omar@example.test", image: null },
@@ -73,6 +77,125 @@ describe("member mutations act at once (differences.md #42, #47)", () => {
     expect(m.args).toEqual({ email: "yusuf@example.test" });
     expect(m.apply(server).people.map((p) => p.id)).toEqual(["o"]);
     expect(memberMutation("member.remove", { email: "new@example.test" }).apply(server).invites).toEqual([]);
+  });
+});
+
+describe("team photos (Settings → Team and roles → Teams)", () => {
+  const TEAM = { id: "design0001", name: "Design", color: "purple", members: [] };
+  type Role = Snapshot["membership"]["role"];
+  /** The tab over a small store: `row(id)` reads it again after every change. */
+  function tab({ photos = {}, role = "manager", uploaded = "newphoto01" }: { photos?: Record<string, string>; role?: Role; uploaded?: string | null | Promise<string | null> } = {}) {
+    const s = { ...server, tasks: {}, membership: { ...server.membership, role }, wsSettings: wsSettingsOf({ company: "Noor", teams: [TEAM], teamPhotos: photos }) } as unknown as Snapshot;
+    const v = { server: s, ui: { menu: null, settingsDrafts: {}, sgUi: SG_UI } as unknown as UiState };
+    const sent: File[] = [];
+    const deps = {
+      store: { getView: () => v, setUi: (p: Partial<UiState>) => void (v.ui = { ...v.ui, ...p }), mutate: () => {} },
+      uploadTeamPhoto: async (f: File) => {
+        sent.push(f);
+        return uploaded;
+      },
+      setAnchor: () => {},
+      anchor: null,
+    } as unknown as SettingsDeps;
+    const values = () => workspaceValues(v.server, v.ui, deps, { ini: "O", photo: "" });
+    const row = (id: string) => values().teamRows.find((t) => t.id === id)!;
+    const pick = (id: string, type = "image/png", size = 10) => {
+      const target = { files: [{ type, size, name: "p" }], value: "p" };
+      return row(id).upload({ target } as unknown as ChangeEvent<HTMLInputElement>);
+    };
+    return { v, sent, values, row, pick, draft: () => v.ui.settingsDrafts.team };
+  }
+
+  it("the merge: not sent is unchanged, \"\" removes, an id sets, and teams that are gone lose theirs", () => {
+    expect(mergeTeamPhotos({ default: "a", x: "b", gone: "c" }, { x: "", y: "d", stranger: "e" }, ["x", "y"])).toEqual({ default: "a", y: "d" });
+    expect(mergeTeamPhotos({ x: "b" }, {}, ["x"])).toEqual({ x: "b" });
+  });
+  it("the schema takes file ids and \"\" only", () => {
+    const ok = (teamPhotos: unknown) => SETTINGS_SCHEMAS["settings.teams"].safeParse({ teamPhotos }).success;
+    expect(ok({ default: "newphoto01", [TEAM.id]: "" })).toBe(true);
+    expect(ok({ default: "https://example.test/x.png" })).toBe(false);
+    expect(ok({ default: null })).toBe(false);
+    expect(ok(Object.fromEntries(Array.from({ length: 202 }, (_, i) => ["t" + i, ""])))).toBe(false);
+  });
+  it.each(["default", TEAM.id])("add, change and remove on %s; the draft holds only what changed", async (id) => {
+    const t = tab({ photos: { default: "oldphoto01", [TEAM.id]: "oldphoto02" } });
+    const old = t.row(id).photo;
+    expect(old).toMatch(/^\/api\/files\/oldphoto0/);
+    await t.pick(id);
+    expect(t.row(id)).toMatchObject({ photo: "/api/files/newphoto01", hasPhoto: true, noPhoto: false, photoBusy: false, photoError: "" });
+    expect(t.draft()).toEqual({ teamPhotos: { [id]: "newphoto01" } });
+    t.row(id).removePhoto();
+    expect(t.row(id)).toMatchObject({ photo: "", hasPhoto: false, noPhoto: true });
+    expect(t.draft()).toEqual({ teamPhotos: { [id]: "" } });
+  });
+  it("back at the saved value, the tab is clean again", async () => {
+    const t = tab();
+    expect(t.row("default")).toMatchObject({ hasPhoto: false, ini: "N" });
+    await t.pick("default");
+    expect(t.draft()).toBeTruthy();
+    t.row("default").removePhoto();
+    expect(t.draft()).toBeUndefined();
+  });
+  it("a team not saved yet can have one; deleting that team takes it out of the draft", async () => {
+    const t = tab();
+    t.values().setNewTeam({ target: { value: "SEO" } } as ChangeEvent<HTMLInputElement>);
+    t.values().addTeam();
+    const id = t.v.ui.sgUi.teamOpen!;
+    await t.pick(id);
+    expect(t.draft()).toMatchObject({ teamPhotos: { [id]: "newphoto01" } });
+    t.v.ui = { ...t.v.ui, menu: { type: "teammenu", id } } as UiState;
+    t.values().tmmDelete();
+    expect(t.draft()).toBeUndefined();
+  });
+  it("an upload that ends after its team was deleted changes nothing", async () => {
+    let end: (id: string) => void = () => {};
+    const t = tab({ uploaded: new Promise((r) => (end = r)) });
+    const done = t.pick(TEAM.id);
+    expect(t.row(TEAM.id).photoBusy).toBe(true);
+    // A second pick while the first is uploading is ignored.
+    await t.pick(TEAM.id);
+    expect(t.sent).toHaveLength(1);
+    t.v.ui = { ...t.v.ui, menu: { type: "teammenu", id: TEAM.id } } as UiState;
+    t.values().tmmDelete();
+    end("newphoto01");
+    await done;
+    expect(t.draft()).toEqual({ teams: [] });
+  });
+  it("a wrong type, one too large, an unreadable picture and a failed upload each say so and change nothing", async () => {
+    const choose = "Choose a PNG, JPEG or WebP picture up to 2 MB.";
+    for (const [type, size, uploaded, says, sent] of [
+      ["application/pdf", 10, "newphoto01", choose, 0],
+      ["image/gif", 10, "newphoto01", choose, 0],
+      ["image/png", PICTURE_LIMIT + 1, "newphoto01", choose, 0],
+      ["image/png", PICTURE_LIMIT, "", choose, 1],
+      ["image/png", 10, null, "The photo couldn't be uploaded. Check your connection and try again.", 1],
+    ] as const) {
+      const t = tab({ photos: { default: "oldphoto01" }, uploaded });
+      await t.pick("default", type, size);
+      expect(t.row("default")).toMatchObject({ photo: "/api/files/oldphoto01", photoError: says, photoBusy: false });
+      expect(t.row(TEAM.id).photoError).toBe("");
+      expect(t.draft()).toBeUndefined();
+      expect(t.sent).toHaveLength(sent);
+    }
+  });
+  it("members and guests see the photo, have no control and can't draft one", async () => {
+    for (const role of ["member", "guest"] as const) {
+      const t = tab({ role, photos: { default: "oldphoto01" } });
+      expect(t.row("default")).toMatchObject({ photo: "/api/files/oldphoto01", canPhoto: false });
+      await t.pick("default");
+      t.row("default").removePhoto();
+      expect(t.sent).toEqual([]);
+      expect(t.draft()).toBeUndefined();
+    }
+    for (const role of ["owner", "manager"] as const) expect(tab({ role }).row(TEAM.id).canPhoto).toBe(true);
+  });
+  it("saving sends only the changes and applies them as the server's merge does", () => {
+    const { v } = tab({ photos: { default: "oldphoto01", [TEAM.id]: "oldphoto02" } });
+    const m = saveMutation("team", { teamPhotos: { default: "" } });
+    expect(m).toMatchObject({ name: "settings.teams", args: { teamPhotos: { default: "" } } });
+    expect(m.apply(v.server).wsSettings.teamPhotos).toEqual({ [TEAM.id]: "oldphoto02" });
+    expect(saveMutation("team", { teams: [] }).apply(v.server).wsSettings.teamPhotos).toEqual({ default: "oldphoto01" });
+    expect(saveMutation("team", { defTeamName: "All" }).apply(v.server).wsSettings.teamPhotos).toEqual({ default: "oldphoto01", [TEAM.id]: "oldphoto02" });
   });
 });
 

@@ -64,6 +64,7 @@ describe("names and limits", () => {
     expect(uploadRule("taskdesc", false)).toEqual({ limit: 1024 * 1024, imagesOnly: true });
     expect(uploadRule("note", false)).toEqual({ limit: 1024 * 1024, imagesOnly: true });
     expect(uploadRule("avatar", false)).toEqual({ limit: 2 * 1024 * 1024, imagesOnly: true });
+    expect(uploadRule("teamphoto", false)).toEqual({ limit: 2 * 1024 * 1024, imagesOnly: true });
   });
 });
 
@@ -114,6 +115,11 @@ describe("canFile: a file follows its owner (SEC-1 file rows)", () => {
     expect(can(owner, "write", { type: "logo" })).toBe(true);
     expect(can(member, "write", { type: "avatar", userId: "member" })).toBe(true);
     expect(can(owner, "write", { type: "avatar", userId: "member" })).toBe(false);
+  });
+  it("team photos: everyone in the workspace sees them, owners and managers change them", () => {
+    for (const a of [owner, who("manager"), member, guest]) expect(can(a, "read", { type: "teamphoto" })).toBe(true);
+    expect([owner, who("manager"), member, guest].map((a) => can(a, "write", { type: "teamphoto" }))).toEqual([true, true, false, false]);
+    expect(canFile(null, "read", { type: "teamphoto" }, data)).toBe(false);
   });
   it("a gone owner or a removed user: nothing", () => {
     expect(can(owner, "read", null)).toBe(false);

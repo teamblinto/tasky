@@ -66,6 +66,12 @@ const flag = (color: string) => (
   </svg>
 );
 
+/** A team's photo, or its letter. The name is beside it, so the picture has no text of its own. */
+function TeamFace({ photo, ini }: { photo: string; ini: string }) {
+  // eslint-disable-next-line @next/next/no-img-element -- a stored file, as the avatars
+  return photo ? <img className="w-full h-full object-cover" src={photo} alt="" /> : ini;
+}
+
 export function TeamView({ tp }: { tp: TeamVals }) {
   const detail = tp.show && tp.isDetail ? tp : null;
   const cmpDays = (detail?.cmp?.days || []).length;
@@ -93,10 +99,10 @@ export function TeamView({ tp }: { tp: TeamVals }) {
               >
                 <span className="flex items-center [gap:12px]">
                   <span
-                    className="[width:40px] [height:40px] shrink-0 [border-radius:10px] [font-size:17px] font-bold flex items-center justify-center"
+                    className="[width:40px] [height:40px] shrink-0 [border-radius:10px] overflow-hidden [font-size:17px] font-bold flex items-center justify-center"
                     style={{ background: t.icBg, color: t.icFg }}
                   >
-                    {t.ini}
+                    <TeamFace photo={t.photo} ini={t.ini} />
                   </span>
                   <span className="min-w-0 flex flex-col [gap:2px]">
                     <span className="flex items-center [gap:8px]">
@@ -150,10 +156,10 @@ export function TeamView({ tp }: { tp: TeamVals }) {
             )}
             <div className="flex items-center [gap:12px]">
               <span
-                className="[width:36px] [height:36px] shrink-0 [border-radius:9px] [font-size:16px] font-bold flex items-center justify-center"
+                className="[width:36px] [height:36px] shrink-0 [border-radius:9px] overflow-hidden [font-size:16px] font-bold flex items-center justify-center"
                 style={{ background: detail.icBg, color: detail.icFg }}
               >
-                {detail.ini}
+                <TeamFace photo={detail.photo} ini={detail.ini} />
               </span>
               <span className="flex flex-col [gap:1px]">
                 <h1 className="[margin:0] [font-size:20px] font-semibold [letter-spacing:-0.01em] [color:#111827]">{detail.name}</h1>

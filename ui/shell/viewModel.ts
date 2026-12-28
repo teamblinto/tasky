@@ -91,11 +91,13 @@ export type SgUi = {
   teamOpen: string | null;
   teamEdit: string | null;
   pkQ: string;
+  /** Team photos being uploaded, or why the last try failed, by team id. */
+  teamUploads: Record<string, { busy: boolean; error: string }>;
   /** Work schedule: the "Different break on" panel opened with no day picked yet. */
   brShow: boolean;
 };
 
-export const SG_UI: SgUi = { tmTab: "members", tmNew: "", tmRole: "member", tmErr: "", newDept: "", newDeptCol: "", newTeam: "", teamOpen: null, teamEdit: null, pkQ: "", brShow: false };
+export const SG_UI: SgUi = { tmTab: "members", tmNew: "", tmRole: "member", tmErr: "", newDept: "", newDeptCol: "", newTeam: "", teamOpen: null, teamEdit: null, pkQ: "", teamUploads: {}, brShow: false };
 
 /** A note composer (the prototype's `keep._c` / `pnc`): local until it closes. */
 export type NoteDraft = { id: string; title: string; body: string; color: string; colorChanged: boolean; pinned: boolean; projectId: string };

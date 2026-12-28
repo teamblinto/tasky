@@ -17,7 +17,7 @@ export const SETTINGS_SECTIONS = {
   depts: ["depts"],
   work: ["workDays", "workStart", "workEnd", "breakDuration", "breakStart", "breakEnd", "breakMode", "breakDays", "breaks"],
   sprints: ["sprintDays", "planMin", "planMax", "workHours", "fullHours"],
-  team: ["members", "teams", "defTeamName", "defTeamColor"],
+  team: ["members", "teams", "defTeamName", "defTeamColor", "teamPhotos"],
 } as const;
 export type SettingsSection = keyof typeof SETTINGS_SECTIONS;
 

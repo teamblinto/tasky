@@ -3,7 +3,7 @@
 // components/shared/SprintRulesSection.jsx): General, Tasks, Departments,
 // Work schedule, Sprints, and Team and roles. Markup, class strings, copy,
 // data-* and ARIA are the prototype's; values come from workspaceValues.ts.
-import { useState, type KeyboardEvent } from "react";
+import { useState, type ChangeEvent, type KeyboardEvent } from "react";
 import { InfoTip } from "@/ui/InfoTip";
 import { SelectMenu } from "@/ui/SelectMenu";
 import { SortableList } from "@/ui/SortableList";
@@ -85,6 +85,33 @@ function Face({ a }: { a: Pic }) {
   );
 }
 
+const REMOVE_PICTURE =
+  "zt-cell zt-rmph [align-self:flex-start] [height:26px] [margin:4px_0_0_-6px] [padding:0_6px] [border:0] [border-radius:6px] [background:transparent] font-sans [font-size:12px] font-medium [color:#6B7280] cursor-pointer";
+
+/** The round picture that picks a new one (the logo, a team's photo). */
+function PictureInput({ a, bg, fg, tip, label, upload }: { a: Pic; bg: string; fg: string; tip: string; label: string; upload: (event: ChangeEvent<HTMLInputElement>) => Promise<void> }) {
+  return (
+    <label className="zt-avup relative [width:72px] [height:72px] shrink-0 cursor-pointer" data-tip={tip}>
+      <span className="[width:72px] [height:72px] box-border [border-radius:50%] overflow-hidden [font-size:24px] font-bold flex items-center justify-center" style={{ background: bg, color: fg }}>
+        <Face a={a} />
+      </span>
+      <span className="zt-avcam absolute [right:-2px] [bottom:-2px] [width:28px] [height:28px] box-border [border-radius:50%] [border:1px_solid_#E5E7EB] [background:#FFFFFF] [box-shadow:0_1px_3px_rgba(17,_24,_39,_0.12)] [color:#374151] flex items-center justify-center">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z" />
+          <circle cx="12" cy="13.5" r="3.5" />
+        </svg>
+      </span>
+      <input
+        className="absolute [width:1px] [height:1px] [opacity:0] overflow-hidden"
+        type="file"
+        accept="image/png, image/jpeg, image/webp"
+        onChange={(event) => void upload(event)}
+        aria-label={label}
+      />
+    </label>
+  );
+}
+
 /** Segmented buttons (Default priority, Subtask levels). */
 type SegItem = { label: string; bg: string; shadow: string; weight: number; onStr: "true" | "false"; pick: () => void };
 
@@ -100,33 +127,12 @@ export function CompanyTab({ sg }: { sg: SettingsVals }) {
       <fieldset className="zt-fs" disabled={sg.roOwner}>
         <div className="[padding:20px_24px_24px] [border-top:1px_solid_#F3F4F6] flex flex-col [gap:20px]">
           <div className="flex items-center [gap:16px]">
-            <label className="zt-avup relative [width:72px] [height:72px] shrink-0 cursor-pointer" data-tip="Change logo">
-              <span className="[width:72px] [height:72px] box-border [border-radius:50%] overflow-hidden [background:#E6F4FF] [color:#0060AD] [font-size:24px] font-bold flex items-center justify-center">
-                <Face a={co} />
-              </span>
-              <span className="zt-avcam absolute [right:-2px] [bottom:-2px] [width:28px] [height:28px] box-border [border-radius:50%] [border:1px_solid_#E5E7EB] [background:#FFFFFF] [box-shadow:0_1px_3px_rgba(17,_24,_39,_0.12)] [color:#374151] flex items-center justify-center">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  <path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Z" />
-                  <circle cx="12" cy="13.5" r="3.5" />
-                </svg>
-              </span>
-              <input
-                className="absolute [width:1px] [height:1px] [opacity:0] overflow-hidden"
-                type="file"
-                accept="image/png, image/jpeg, image/webp"
-                onChange={(event) => void co.upload(event)}
-                aria-label="Upload agency logo"
-              />
-            </label>
+            <PictureInput a={co} bg="#E6F4FF" fg="#0060AD" tip="Change logo" label="Upload agency logo" upload={co.upload} />
             <span className="min-w-0 flex flex-col [gap:2px]">
               <span className="[font-size:18px] font-semibold [color:#111827]">{co.nameShow}</span>
               <span className="[font-size:13px] [color:#6B7280]">{co.sub}</span>
               {co.custom && (
-                <button
-                  className="zt-cell zt-rmph [align-self:flex-start] [height:26px] [margin:4px_0_0_-6px] [padding:0_6px] [border:0] [border-radius:6px] [background:transparent] font-sans [font-size:12px] font-medium [color:#6B7280] cursor-pointer"
-                  type="button"
-                  onClick={co.removePhoto}
-                >
+                <button className={REMOVE_PICTURE} type="button" onClick={co.removePhoto}>
                   Remove logo
                 </button>
               )}
@@ -773,8 +779,8 @@ function TeamRows({ sg }: { sg: SettingsVals }) {
               >
                 <path d="m9 6 6 6-6 6" />
               </svg>
-              <span className="[width:32px] [height:32px] shrink-0 [border-radius:50%] [font-size:13px] font-bold flex items-center justify-center" style={{ background: t.bg, color: t.fg }}>
-                {t.ini}
+              <span className="[width:32px] [height:32px] shrink-0 [border-radius:50%] overflow-hidden [font-size:13px] font-bold flex items-center justify-center" style={{ background: t.bg, color: t.fg }}>
+                <Face a={t} />
               </span>
               <span className="min-w-0 grow flex flex-col [gap:1px]">
                 {t.editing && (
@@ -844,6 +850,27 @@ function TeamRows({ sg }: { sg: SettingsVals }) {
           </div>
           {t.open && (
             <div className="[margin:0_16px_14px_50px] [border:1px_solid_#EEF0F3] [border-radius:10px] [background:#FAFBFC] [padding:6px_6px_8px]">
+              {t.canPhoto && (
+                <div className="flex items-center [gap:16px] [padding:8px_8px_12px]">
+                  <PictureInput a={t} bg={t.bg} fg={t.fg} tip="Change photo" label={"Upload photo for " + t.name} upload={t.upload} />
+                  <span className="min-w-0 flex flex-col [gap:2px]">
+                    <span className="[font-size:13px] font-medium [color:#111827]">Team photo</span>
+                    <span className="[font-size:12px] [color:#6B7280]" role="status">
+                      {t.photoBusy ? "Uploading…" : "PNG, JPEG or WebP, up to 2 MB"}
+                    </span>
+                    {t.photoError && (
+                      <span className="[font-size:12px] [color:#B91C1C]" role="alert">
+                        {t.photoError}
+                      </span>
+                    )}
+                    {t.hasPhoto && !t.photoBusy && (
+                      <button className={REMOVE_PICTURE} type="button" onClick={t.removePhoto} aria-label={"Remove photo of " + t.name}>
+                        Remove photo
+                      </button>
+                    )}
+                  </span>
+                </div>
+              )}
               {t.people.map((a) => (
                 <div key={a.id} className="[min-height:44px] box-border [padding:6px_6px_6px_8px] flex items-center [gap:10px]">
                   <span className="[width:28px] [height:28px] shrink-0 [border-radius:50%] overflow-hidden [font-size:11px] font-semibold flex items-center justify-center" style={{ background: a.avBg, color: a.avFg }}>

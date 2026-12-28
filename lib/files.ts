@@ -3,7 +3,7 @@
 // prototype's lib/attachments.js. Pure: the server's upload route and the
 // client both use it.
 
-export const OWNER_TYPES = ["task", "comment", "note", "taskdesc", "logo", "avatar"] as const;
+export const OWNER_TYPES = ["task", "comment", "note", "taskdesc", "logo", "avatar", "teamphoto"] as const;
 export type OwnerType = (typeof OWNER_TYPES)[number];
 
 const MiB = 1024 * 1024;
@@ -11,18 +11,18 @@ const MiB = 1024 * 1024;
 export const ATTACHMENT_LIMIT = 25 * MiB;
 /** O10: 1 MiB per editor image (the prototype's ATTACHMENT_INLINE_LIMIT, attachments.js:8). */
 export const INLINE_IMAGE_LIMIT = MiB;
-/** security.md §8.7: 2 MB for avatars (and the logo). */
+/** security.md §8.7: 2 MB for avatars, the logo and team photos. */
 export const PICTURE_LIMIT = 2 * MiB;
 
 /** Shown inline (`<img>`, the lightbox); every other type downloads. */
 export const INLINE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
 
 /** Owners whose files are pictures in text or profiles: images only, and the smaller limit. */
-const PICTURE_OWNERS = new Set<OwnerType>(["note", "taskdesc", "logo", "avatar"]);
+const PICTURE_OWNERS = new Set<OwnerType>(["note", "taskdesc", "logo", "avatar", "teamphoto"]);
 
 /** The size limit and whether only images are allowed, for an upload. */
 export function uploadRule(ownerType: OwnerType, inline: boolean): { limit: number; imagesOnly: boolean } {
-  if (ownerType === "logo" || ownerType === "avatar") return { limit: PICTURE_LIMIT, imagesOnly: true };
+  if (ownerType === "logo" || ownerType === "avatar" || ownerType === "teamphoto") return { limit: PICTURE_LIMIT, imagesOnly: true };
   if (inline || PICTURE_OWNERS.has(ownerType)) return { limit: INLINE_IMAGE_LIMIT, imagesOnly: true };
   return { limit: ATTACHMENT_LIMIT, imagesOnly: false };
 }

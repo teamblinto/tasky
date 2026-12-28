@@ -4,7 +4,7 @@
 import { generateKeyPairSync, sign as signBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { Client } from "@modelcontextprotocol/client";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { closePool, getDb } from "@/db/client";
 import * as schema from "@/db/schema";
@@ -759,6 +759,16 @@ describe.skipIf(!hasDb)("MCP", () => {
       await ok(client, "set_departments", { depts: [...depts, { name: "Brand new", color: depts[0].color }] });
       expect(Object.values((await snapOf(OWNER)).tasks).filter((x) => x.dept).length).toBe(used);
       await refused("set_departments", { depts: depts.slice(1) }, "allow_removal");
+
+      // Teams: a list sent without the photos keeps them, and the tool can't set them.
+      const { teams } = (await snapOf(OWNER)).wsSettings;
+      expect(teams.length).toBeGreaterThan(0);
+      const photos = { default: "zzphoto001", [teams[0].id]: "zzphoto002" };
+      await db().update(schema.workspaces).set({ settings: sql`${schema.workspaces.settings} || ${JSON.stringify({ teamPhotos: photos })}::jsonb` }).where(eq(schema.workspaces.id, WS));
+      await ok(client, "set_teams", { teams: teams.map((x, i) => (i ? x : { ...x, name: "Renamed" })) });
+      expect((await snapOf(OWNER)).wsSettings).toMatchObject({ teams: [{ name: "Renamed" }, ...teams.slice(1).map((x) => ({ id: x.id }))], teamPhotos: photos });
+      const setTeams = (await client.listTools()).tools.find((x) => x.name === "set_teams")!;
+      expect(Object.keys(setTeams.inputSchema.properties ?? {})).not.toContain("teamPhotos");
 
       // Maps are merged.
       await ok(client, "update_sprint_settings", { workHours: { [MEMBER]: "4h" } });

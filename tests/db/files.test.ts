@@ -12,7 +12,7 @@ import { closePool, getDb } from "@/db/client";
 import * as schema from "@/db/schema";
 import { deleteWorkspace, insertRows } from "@/db/seed/db";
 import { SEED_WORKSPACE_ID, seedToRows, type SeedFile } from "@/db/seed/mapping";
-import { ATTACHMENT_LIMIT, INLINE_IMAGE_LIMIT } from "@/lib/files";
+import { ATTACHMENT_LIMIT, INLINE_IMAGE_LIMIT, PICTURE_LIMIT } from "@/lib/files";
 import type { DetailResult, TaskDetail } from "@/lib/taskDetail";
 import type { Routed } from "@/server/events";
 import { objectsOf } from "./bucketObjects";
@@ -290,6 +290,24 @@ describe.skipIf(!hasDb || !hasS3)("Phase 7: files (SEC-19)", () => {
       expect((await download(GUEST, avatar.id)).status).toBe(200);
       expect((await upload(MEMBER, PNG, { ownerType: "avatar", ownerId: OWNER })).res.status).toBe(403);
       expect((await upload(MEMBER, text("plain text"), { ownerType: "avatar", ownerId: MEMBER, name: "me.txt" })).res.status).toBe(415);
+    });
+    it("a team photo is the owner's and managers' to upload and everyone's to see; pictures up to 2 MB only", async () => {
+      const own = { ownerType: "teamphoto", ownerId: SEED_WORKSPACE_ID };
+      for (const who of [OWNER, MANAGER]) {
+        const up = await upload(who, PNG, own);
+        expect(up.res.status, who).toBe(200);
+        for (const reader of [MEMBER, GUEST]) expect((await download(reader, up.id)).status, reader).toBe(200);
+      }
+      for (const who of [MEMBER, GUEST]) {
+        const denied = await upload(who, PNG, own);
+        expect(denied.res.status, who).toBe(403);
+        await nothingStored(denied.id);
+      }
+      expect((await upload(MANAGER, PNG, { ...own, ownerId: "otherwsid1" })).res.status).toBe(404);
+      expect((await upload(MANAGER, text("plain text"), { ...own, name: "team.txt" })).res.status).toBe(415);
+      const big = await upload(MANAGER, pngStream(16), { ...own, length: PICTURE_LIMIT + 1 });
+      expect(big.res.status).toBe(413);
+      await nothingStored(big.id);
     });
   });
 

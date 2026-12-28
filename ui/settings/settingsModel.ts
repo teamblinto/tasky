@@ -10,6 +10,7 @@
 import type { SettingsTab } from "@/lib/routes";
 import type { Mutation } from "@/lib/store";
 import {
+  mergeTeamPhotos,
   personalOf,
   sprintRulesError,
   validateWorkSchedule,
@@ -36,7 +37,7 @@ export const TAB_KEYS: Record<DraftTab, readonly string[]> = {
   depts: ["depts"],
   work: ["workDays", "workStart", "workEnd", "breakDuration", "breakStart", "breakEnd", "breakMode", "breakDays", "breaks"],
   sprints: ["sprintDays", "planMin", "planMax", "workHours", "fullHours"],
-  team: ["teams", "defTeamName", "defTeamColor"],
+  team: ["teams", "defTeamName", "defTeamColor", "teamPhotos"],
 };
 const PERSONAL: ReadonlySet<DraftTab> = new Set(["profile", "notif", "prefs"]);
 const SECTION: Record<DraftTab, string> = { profile: "profile", notif: "notif", prefs: "prefs", company: "company", tasks: "tasks", depts: "depts", work: "work", sprints: "sprints", team: "team" };
@@ -73,13 +74,15 @@ const copy = <T>(v: T): T => (v === undefined ? v : (JSON.parse(JSON.stringify(v
 /**
  * editSettings (Model:241-268): `patch` into the tab's draft. Keys the tab
  * doesn't save, or the role may not change, are dropped; a key back at its
- * saved value leaves the draft.
+ * saved value leaves the draft. `teamPhotos` holds only the photos that
+ * changed, so it leaves the draft when it is empty.
  */
 export function editDraft(drafts: SettingsDrafts, tab: DraftTab, patch: Record<string, unknown>, saved: Saved, role: Role): SettingsDrafts {
   const next = { ...(drafts[tab] ?? {}) };
   for (const [key, value] of Object.entries(patch)) {
     if (!canEditKey(role, tab, key)) continue;
-    if (same(key === "depts" ? plainDepts(value) : value, (saved as Record<string, unknown>)[key])) delete next[key];
+    const clean = key === "teamPhotos" ? !Object.keys(value as object).length : same(key === "depts" ? plainDepts(value) : value, (saved as Record<string, unknown>)[key]);
+    if (clean) delete next[key];
     else next[key] = copy(value);
   }
   const out = { ...drafts };
@@ -88,8 +91,12 @@ export function editDraft(drafts: SettingsDrafts, tab: DraftTab, patch: Record<s
   return out;
 }
 
-/** The values a tab shows: saved, with its draft over them. */
-export const currentOf = (saved: Saved, drafts: SettingsDrafts, tab: DraftTab): Saved => ({ ...saved, ...(drafts[tab] ?? {}) }) as Saved;
+/** The team photos the draft changes: team id to file id, or "" for one taken away. */
+export const draftPhotos = (drafts: SettingsDrafts) => (drafts.team?.teamPhotos ?? {}) as Record<string, string>;
+
+/** The values a tab shows: saved, with its draft over them (team photos one by one). */
+export const currentOf = (saved: Saved, drafts: SettingsDrafts, tab: DraftTab): Saved =>
+  ({ ...saved, ...(drafts[tab] ?? {}), ...(tab === "team" ? { teamPhotos: { ...saved.teamPhotos, ...draftPhotos(drafts) } } : {}) }) as Saved;
 
 export const tabDirty = (drafts: SettingsDrafts, tab: SettingsTab | null) => isDraftTab(tab) && Object.keys(drafts[tab] ?? {}).length > 0;
 export const anyDirty = (drafts: SettingsDrafts) => DRAFT_TABS.some((t) => Object.keys(drafts[t] ?? {}).length > 0);
@@ -129,6 +136,8 @@ function applyPersonal(patch: Record<string, unknown>) {
 function applyWorkspace(patch: Record<string, unknown>) {
   return (s: Snapshot): Snapshot => {
     const ws = { ...s.wsSettings, ...patch, ...(patch.depts ? { depts: plainDepts(patch.depts) } : {}) } as WsSettings;
+    // As the server merges them (server/settings.ts settingsTeams).
+    if (patch.teams || patch.teamPhotos) ws.teamPhotos = mergeTeamPhotos(s.wsSettings.teamPhotos, (patch.teamPhotos ?? {}) as Record<string, string>, ws.teams.map((t) => t.id));
     return {
       ...s,
       wsSettings: ws,
